@@ -68,18 +68,22 @@ describe("Cloudflare Workers playback resilience", () => {
     });
   });
 
-  it("uses 10 MB Range chunks on Cloudflare Workers and 3.5 MB on Node/Vercel", async () => {
-    const nodeRange = boundMunowatchProxyRange("bytes=1000000-");
-    expect(nodeRange).toBe(`bytes=1000000-${1_000_000 + 3_670_016 - 1}`);
+  it("uses progressive play-as-it-loads Range chunks (64 KB probe, 1.5 MB startup, 2 MB mid-file, 8 MB Workers EOF moov)", async () => {
+    expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=1000000-")).toBe(`bytes=1000000-${1_000_000 + 1_572_864 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 2_097_152 - 1}`);
 
     await withWorkersUserAgent(() => {
-      const workersRange = boundMunowatchProxyRange("bytes=1000000-");
-      expect(workersRange).toBe(`bytes=1000000-${1_000_000 + 10 * 1024 * 1024 - 1}`);
       expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
+      expect(boundMunowatchProxyRange("bytes=40-")).toBe(`bytes=40-${40 + 1_572_864 - 1}`);
+      expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 2_097_152 - 1}`);
+      expect(boundMunowatchProxyRange("bytes=1955642303-")).toBe(
+        `bytes=1955642303-${1_955_642_303 + 8 * 1024 * 1024 - 1}`,
+      );
     });
   });
 
-  it("passes an AbortSignal with timeout to fetchMunowatchMediaSafe so stalled origins never hang indefinitely", async () => {
+  it("uses a headers-only AbortSignal timeout in fetchMunowatchMediaSafe so stalled origins fail fast without aborting active streams", async () => {
     const originalFetch = globalThis.fetch;
     let capturedSignal: AbortSignal | undefined;
     globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -101,6 +105,7 @@ describe("Cloudflare Workers playback resilience", () => {
       expect(res.status).toBe(206);
       expect(capturedSignal).toBeDefined();
       expect(capturedSignal).not.toBe(ac.signal);
+      expect(capturedSignal?.aborted).toBe(false);
     } finally {
       globalThis.fetch = originalFetch;
     }

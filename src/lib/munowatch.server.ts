@@ -803,17 +803,44 @@ export function attachMunowatchApiKeyIfNeeded(
  * - Attaches `?api_key=...` strictly on Munowatch API-origin hops and follows off-origin
  *   redirects manually so the API key never leaks to third-party CDNs.
  */
-const MUNOWATCH_MEDIA_HOP_TIMEOUT_MS = 15_000;
+const MUNOWATCH_MEDIA_HEADER_TIMEOUT_MS = 15_000;
 
-function combineMediaAbortSignals(callerSignal?: AbortSignal): AbortSignal {
-  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
-    const timeoutSignal = AbortSignal.timeout(MUNOWATCH_MEDIA_HOP_TIMEOUT_MS);
-    if (callerSignal && typeof AbortSignal.any === "function") {
-      return AbortSignal.any([callerSignal, timeoutSignal]);
+async function fetchWithHeaderTimeout(
+  url: string,
+  init: Omit<RequestInit, "signal">,
+  callerSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController();
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
     }
-    return timeoutSignal;
   }
-  return callerSignal ?? new AbortController().signal;
+  const timer = setTimeout(() => {
+    const err = new Error("Upstream media response headers timed out");
+    err.name = "TimeoutError";
+    controller.abort(err);
+  }, MUNOWATCH_MEDIA_HEADER_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    // Clear TTFB timer as soon as response headers arrive so streaming video chunks are NEVER aborted mid-stream
+    clearTimeout(timer);
+    return res;
+  } catch (err) {
+    clearTimeout(timer);
+    if (controller.signal.aborted && controller.signal.reason instanceof Error) {
+      throw controller.signal.reason;
+    }
+    throw err;
+  } finally {
+    if (callerSignal) {
+      callerSignal.removeEventListener("abort", onCallerAbort);
+    }
+  }
 }
 
 export async function fetchMunowatchMediaSafe(
@@ -834,12 +861,15 @@ export async function fetchMunowatchMediaSafe(
     const hopUrl = onApiOrigin ? attachMunowatchApiKeyIfNeeded(targetUrl, baseUrl) : targetUrl;
     const apiKey = onApiOrigin ? munowatchApiKey() : null;
     const hopHeaders = apiKey ? { ...extraHeaders, "X-Api-Key": apiKey } : extraHeaders;
-    const res = await fetch(hopUrl, {
-      method,
-      headers: hopHeaders,
-      redirect: onApiOrigin ? "manual" : "follow",
-      signal: combineMediaAbortSignals(signal),
-    });
+    const res = await fetchWithHeaderTimeout(
+      hopUrl,
+      {
+        method,
+        headers: hopHeaders,
+        redirect: onApiOrigin ? "manual" : "follow",
+      },
+      signal,
+    );
     if (onApiOrigin) captureQuotaFromHeaders(res.headers);
 
     if (onApiOrigin && res.status >= 300 && res.status < 400) {
@@ -857,12 +887,15 @@ export async function fetchMunowatchMediaSafe(
             : nextUrl;
           const secondHeaders =
             nextOnApiOrigin && apiKey ? { ...extraHeaders, "X-Api-Key": apiKey } : extraHeaders;
-          return fetch(secondUrl, {
-            method,
-            headers: secondHeaders,
-            redirect: "follow",
-            signal: combineMediaAbortSignals(signal),
-          });
+          return fetchWithHeaderTimeout(
+            secondUrl,
+            {
+              method,
+              headers: secondHeaders,
+              redirect: "follow",
+            },
+            signal,
+          );
         }
       }
     }
@@ -2070,23 +2103,26 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
   };
 }
 
-const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom 4x faster on slow links without wasting 256 KB
+const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom fast
+const MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES = 1_572_864; // 1.5 MB startup mdat slice lets video start playing immediately as it loads
+const MUNOWATCH_PROGRESSIVE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB incremental progressive streaming slices
 const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
-const MUNOWATCH_WORKERS_MAX_PROXY_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB streaming chunks on Cloudflare Workers fetch 5–6 MB EOF moov atoms in 1 HTTP 206 round-trip
+const MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB on Cloudflare Workers for EOF moov reads / explicit bounded ranges
+const MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES = 16 * 1024 * 1024;
+const MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES = 100 * 1024 * 1024;
 
-function maxProxyChunkBytesForRuntime(): number {
-  const isWorkersRuntime =
-    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
-  return isWorkersRuntime
-    ? MUNOWATCH_WORKERS_MAX_PROXY_CHUNK_BYTES
-    : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
+function isCloudflareWorkersRuntime(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 }
 
 /**
- * Bounds incoming browser `Range` headers for the Munowatch server proxy so open-ended
- * requests (`Range: bytes=0-` or missing `Range`) fetch only a fast 64 KB initial probe
- * (letting EOF-moov MP4s jump to the moov atom immediately) and runtime-appropriate
- * `206 Partial Content` chunks (10 MB on Cloudflare Workers, 3.5 MB on Vercel/Node).
+ * Bounds incoming browser `Range` headers for the Munowatch server proxy so the browser
+ * NEVER downloads the whole video before playback:
+ * - Byte-0 probe (`bytes=0-` or missing `Range`): 64 KB header probe
+ * - Startup `mdat` slices (`start < 16 MB`): 1.5 MB so playback begins immediately while loading
+ * - Mid-stream open-ended slices: 2 MB incremental streaming chunks
+ * - High-offset EOF `moov` reads (`start >= 100 MB` on Workers): up to 8 MB (3.5 MB on Vercel)
+ *   so non-faststart MP4 metadata resolves in a single HTTP 206 round-trip.
  */
 export function boundMunowatchProxyRange(rawRange: string | null | undefined): string {
   const trimmed = rawRange?.trim() ?? "";
@@ -2094,14 +2130,26 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
     return `bytes=0-${MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES - 1}`;
   }
 
-  const maxChunkBytes = maxProxyChunkBytesForRuntime();
+  const isWorkers = isCloudflareWorkersRuntime();
+  const maxExplicitChunk = isWorkers
+    ? MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES
+    : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
 
   // Open-ended range: `bytes=START-`
   const openMatch = /^bytes=(\d+)-$/i.exec(trimmed);
   if (openMatch) {
     const start = Number(openMatch[1]);
     if (Number.isFinite(start) && start >= 0) {
-      const chunkSize = start === 0 ? MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES : maxChunkBytes;
+      let chunkSize: number;
+      if (start === 0) {
+        chunkSize = MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES;
+      } else if (start < MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES) {
+        chunkSize = MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES;
+      } else if (isWorkers && start >= MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES) {
+        chunkSize = MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES;
+      } else {
+        chunkSize = MUNOWATCH_PROGRESSIVE_CHUNK_BYTES;
+      }
       return `bytes=${start}-${start + chunkSize - 1}`;
     }
   }
@@ -2112,7 +2160,7 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
     const start = Number(boundedMatch[1]);
     const end = Number(boundedMatch[2]);
     if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start) {
-      const maxEnd = start + maxChunkBytes - 1;
+      const maxEnd = start + maxExplicitChunk - 1;
       return `bytes=${start}-${Math.min(end, maxEnd)}`;
     }
   }

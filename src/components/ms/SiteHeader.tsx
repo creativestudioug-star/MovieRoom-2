@@ -9,6 +9,7 @@ import {
   Globe2,
   Home,
   Languages,
+  Layers,
   LayoutDashboard,
   ListVideo,
   Loader2,
@@ -68,6 +69,7 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
   { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
   { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
+  { key: "scrphd", to: "/scrphd", label: "Scrp HD", icon: Layers },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
 
@@ -90,6 +92,7 @@ const NON_TRANSLATED_NAV: NavItem[] = [
   { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
   { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
   { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
+  { key: "scrphd", to: "/scrphd", label: "Scrp HD", icon: Layers },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
 

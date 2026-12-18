@@ -259,6 +259,8 @@ export const EXPECTED_ENV_VARS = [
   "PUBLIC_SITE_URL",
   "CRON_SECRET",
   "REQUIRE_ADMIN_MFA",
+  "SCRAPERAPI_BASE_URL",
+  "SCRAPERAPI_KEY",
 ] as const;
 
 export type ExpectedEnvVar = (typeof EXPECTED_ENV_VARS)[number];
@@ -295,6 +297,7 @@ export const SENSITIVE_SERVER_ENV_VARS = [
   "DOWNLOAD_TICKET_SECRET",
   "DEVICE_TOKEN_SECRET",
   "LOCAL_AUTH_SECRET",
+  "SCRAPERAPI_KEY",
 ] as const;
 
 export class MissingServerEnvError extends Error {

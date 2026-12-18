@@ -543,25 +543,6 @@ export function BunnyStreamPlayer({
           <div className="h-full w-full bg-black" />
         )}
 
-        {/* Loading overlay */}
-        {loading && !errorMsg && !locked && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/90 px-6 text-center">
-            {poster && (
-              <img
-                src={poster}
-                alt=""
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-25"
-              />
-            )}
-            <div className="relative z-10 flex flex-col items-center gap-3">
-              <div className="size-11 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-              <p className="text-sm font-medium text-white/90">
-                Loading {title}…
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Offline / error overlay */}
         {(errorMsg || offline) && !locked && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/92 px-6 text-center backdrop-blur-sm">

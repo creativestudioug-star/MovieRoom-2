@@ -14,6 +14,7 @@ interface BackButtonProps {
     | "/sports"
     | "/rivestream"
     | "/vidsrc"
+    | "/scrphd"
     | "/categories"
     | "/search"
     | "/plans"

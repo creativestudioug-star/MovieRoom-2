@@ -161,8 +161,8 @@ describe("RiveStreamEmbedPlayer", () => {
       />,
     );
 
-    // Loading indicator is shown before iframe load completes
-    expect(screen.getByTestId("rivestream-loading-overlay")).toBeInTheDocument();
+    // No blocking playback loader overlay is rendered
+    expect(screen.queryByTestId("rivestream-loading-overlay")).toBeNull();
 
     const iframe1 = screen.getByTestId("rivestream-embed-iframe") as HTMLIFrameElement;
     expect(iframe1.src).toBe(

@@ -28,9 +28,12 @@ import {
   buildAvailablePlaybackSources,
   extractRiveStreamMode,
   getPrimaryProviderLabel,
+  isScrpHdSource,
   isVidSrcSource,
   useRiveStreamConfig,
   useRiveStreamPlayback,
+  useScrpHdConfig,
+  useScrpHdPlayback,
   useVidSrcConfig,
   useVidSrcPlayback,
   type PlaybackSourceId,
@@ -180,6 +183,10 @@ function WatchMovie() {
     },
   });
   const resolvedMovieUuid = movie?.id ?? (stream.data?.ok ? stream.data.movieId : undefined);
+  const downloadTarget = useMemo(
+    () => (resolvedMovieUuid ? { movieId: resolvedMovieUuid } : undefined),
+    [resolvedMovieUuid],
+  );
   const save = useSaveProgress(userId, { movieId: resolvedMovieUuid });
 
   const handleSourceExpired = useCallback(() => {
@@ -214,6 +221,7 @@ function WatchMovie() {
 
   const riveConfigQuery = useRiveStreamConfig();
   const vidsrcConfigQuery = useVidSrcConfig();
+  const scrpHdConfigQuery = useScrpHdConfig();
   const movieTmdbId =
     typeof (movie as { tmdb_id?: number | null } | null | undefined)?.tmdb_id === "number"
       ? (movie as { tmdb_id?: number | null }).tmdb_id ?? null
@@ -230,17 +238,29 @@ function WatchMovie() {
         tmdbId: movieTmdbId,
         riveConfig: riveConfigQuery.data,
         vidsrcConfig: vidsrcConfigQuery.data,
+        scrpHdConfig: scrpHdConfigQuery.data,
       }),
-    [movieTmdbId, primaryProviderLabel, riveConfigQuery.data, stream.data?.ok, vidsrcConfigQuery.data],
+    [
+      movieTmdbId,
+      primaryProviderLabel,
+      riveConfigQuery.data,
+      scrpHdConfigQuery.data,
+      stream.data?.ok,
+      vidsrcConfigQuery.data,
+    ],
   );
   const fallbackEmbedSource =
     !stream.isLoading && stream.data && !stream.data.ok && activeSource === "primary"
       ? (availableSources.find(
-          (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+          (src) =>
+            src.provider === "rivestream" ||
+            src.provider === "vidsrc" ||
+            src.provider === "scrphd",
         )?.id ?? "primary")
       : activeSource;
   const selectedRiveMode = extractRiveStreamMode(fallbackEmbedSource);
   const selectedVidSrc = isVidSrcSource(fallbackEmbedSource);
+  const selectedScrpHd = isScrpHdSource(fallbackEmbedSource);
   const rivePlaybackQuery = useRiveStreamPlayback({
     enabled: selectedRiveMode !== null,
     type: "movie",
@@ -258,6 +278,12 @@ function WatchMovie() {
     dsLang: "en",
     subUrl: stream.data?.ok ? stream.data.subtitleUrl : undefined,
     subLabel: stream.data?.ok ? stream.data.subtitleLabel : undefined,
+  });
+  const scrpHdPlaybackQuery = useScrpHdPlayback({
+    enabled: selectedScrpHd,
+    type: "movie",
+    tmdbId: movieTmdbId,
+    title: movie?.title,
   });
 
   const telemetryContext = useMemo(
@@ -339,7 +365,8 @@ function WatchMovie() {
     );
   }
   const canUseEmbedFallback = availableSources.some(
-    (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+    (src) =>
+      src.provider === "rivestream" || src.provider === "vidsrc" || src.provider === "scrphd",
   );
 
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
@@ -353,17 +380,21 @@ function WatchMovie() {
     );
   }
 
-  // If primary stream failed/missing but RiveStream or VidSrc is enabled & matched for this movie, allow switching
+  // If primary stream failed/missing but RiveStream, VidSrc, or Scrp HD is enabled & matched for this movie, allow switching
   const effectiveSource: PlaybackSourceId =
     !s.ok && canUseEmbedFallback && activeSource === "primary"
       ? (availableSources.find(
-          (src) => src.provider === "rivestream" || src.provider === "vidsrc",
+          (src) =>
+            src.provider === "rivestream" ||
+            src.provider === "vidsrc" ||
+            src.provider === "scrphd",
         )?.id ?? "primary")
       : activeSource;
   const effectiveRiveMode = extractRiveStreamMode(effectiveSource);
   const effectiveVidSrc = isVidSrcSource(effectiveSource);
+  const effectiveScrpHd = isScrpHdSource(effectiveSource);
 
-  if (!s.ok && !effectiveRiveMode && !effectiveVidSrc) {
+  if (!s.ok && !effectiveRiveMode && !effectiveVidSrc && !effectiveScrpHd) {
     const errMsg =
       s.reason === "provider-error"
         ? s.message || "The video stream server couldn't be reached right now."
@@ -414,7 +445,15 @@ function WatchMovie() {
                   data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action },
                 }),
             }
-          : undefined;
+          : scrpHdPlaybackQuery.data?.success && scrpHdPlaybackQuery.data.previewRemaining !== null
+            ? {
+                remaining: scrpHdPlaybackQuery.data.previewRemaining,
+                beat: (action: "start" | "tick" | "pause") =>
+                  beat({
+                    data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action },
+                  }),
+              }
+            : undefined;
 
   const sourceSelectorNode = (
     <PlaybackSourceSelector
@@ -504,6 +543,95 @@ function WatchMovie() {
     );
   }
 
+  if (effectiveScrpHd) {
+    const scrpData = scrpHdPlaybackQuery.data;
+    if (
+      scrpData &&
+      !scrpData.success &&
+      (scrpData.code === "PREVIEW_USED" || scrpData.code === "PROMO_EXPIRED")
+    ) {
+      return (
+        <Paywall
+          title={displayTitle}
+          backdrop={movie?.backdrop_url || movie?.poster_url}
+          backTo={`/movie/${displaySlug}`}
+          variant={scrpData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
+        />
+      );
+    }
+
+    if (scrpHdPlaybackQuery.isLoading || (scrpHdPlaybackQuery.isFetching && !scrpData)) {
+      return (
+        <PlayerLoading
+          backdrop={movie?.backdrop_url || movie?.poster_url}
+          title={displayTitle}
+          subtitle={displaySubtitle}
+          backTo={`/movie/${displaySlug}`}
+          stage="Resolving Scrp HD stream…"
+        />
+      );
+    }
+
+    if (!scrpData || !scrpData.success || !scrpData.primaryUrl) {
+      const scrpError =
+        scrpData && !scrpData.success
+          ? scrpData.error
+          : "No browser-playable stream was returned by Scrp HD for this title.";
+      return (
+        <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
+          <div className="mb-4">{sourceSelectorNode}</div>
+          <p className="text-base font-medium text-foreground">Scrp HD stream unavailable</p>
+          <p className="mt-1.5 text-sm text-muted-foreground">{scrpError}</p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <Button
+              variant="hero"
+              disabled={scrpHdPlaybackQuery.isFetching}
+              onClick={() => void scrpHdPlaybackQuery.refetch()}
+            >
+              <RefreshCw className={`size-4 ${scrpHdPlaybackQuery.isFetching ? "animate-spin" : ""}`} />
+              {scrpHdPlaybackQuery.isFetching ? "Retrying…" : "Retry Scrp HD"}
+            </Button>
+            {s.ok && (
+              <Button variant="secondary" onClick={() => setActiveSource("primary")}>
+                Switch to {primaryProviderLabel}
+              </Button>
+            )}
+            <Button asChild variant="glass">
+              <Link to="/movie/$slug" params={{ slug: displaySlug }}>
+                Back to movie
+              </Link>
+            </Button>
+          </div>
+        </div>
+      );
+    }
+
+    const scrpFallbacks = scrpData.sources
+      .filter((item) => item.playableInBrowser && item.url !== scrpData.primaryUrl)
+      .map((item) => item.url);
+    const primarySubtitle = scrpData.subtitles[0];
+
+    return (
+      <VideoPlayer
+        key={`scrphd-${displaySlug}-${scrpData.primaryUrl}`}
+        src={scrpData.primaryUrl}
+        fallbackUrls={scrpFallbacks}
+        movieId={resolvedMovieUuid}
+        title={displayTitle}
+        subtitle={displaySubtitle ? `${displaySubtitle} · Scrp HD` : "Scrp HD"}
+        poster={displayPoster}
+        startAt={pipResumeAt ?? (s.ok ? s.resumePosition ?? 0 : 0)}
+        subtitleUrl={primarySubtitle?.url ?? (s.ok ? s.subtitleUrl : undefined)}
+        subtitleLabel={primarySubtitle?.label ?? (s.ok ? s.subtitleLabel : undefined)}
+        onProgress={save}
+        backTo={`/movie/${displaySlug}`}
+        watchUrl={watchUrl}
+        preview={previewConfig}
+        headerActions={sourceSelectorNode}
+      />
+    );
+  }
+
   if (!s.ok) return <div className="p-20 text-center">This title isn&apos;t available to stream yet.</div>;
 
   if (s.embedUrl) {
@@ -517,7 +645,7 @@ function WatchMovie() {
         startAt={s.resumePosition ?? 0}
         onProgress={save}
         backTo={`/movie/${displaySlug}`}
-        downloadTarget={resolvedMovieUuid ? { movieId: resolvedMovieUuid } : undefined}
+        downloadTarget={downloadTarget}
         preview={previewConfig}
         headerActions={sourceSelectorNode}
       />
@@ -543,7 +671,7 @@ function WatchMovie() {
       onSourceExpired={handleSourceExpired}
       backTo={`/movie/${displaySlug}`}
       watchUrl={watchUrl}
-      downloadTarget={resolvedMovieUuid ? { movieId: resolvedMovieUuid } : undefined}
+      downloadTarget={downloadTarget}
       preview={previewConfig}
       telemetryContext={telemetryContext}
       headerActions={sourceSelectorNode}

@@ -16,6 +16,10 @@ import type {
   RiveStreamPublicConfig,
 } from "@/lib/rivestream.functions";
 import type { VidSrcContentType, VidSrcPublicConfig } from "@/lib/vidsrc.functions";
+import type {
+  ScrpHdAuthorizedPlaybackResult,
+  ScrpHdPublicConfig,
+} from "@/lib/scrphd.functions";
 import { cn } from "@/lib/utils";
 
 export type PlaybackSourceId =
@@ -23,7 +27,10 @@ export type PlaybackSourceId =
   | "rivestream:standard"
   | "rivestream:aggregator"
   | "rivestream:torrent"
-  | "vidsrc";
+  | "vidsrc"
+  | "scrphd";
+
+export type ScrpHdPlayApiResponse = ScrpHdAuthorizedPlaybackResult;
 
 export type PlaybackSourceOption = {
   id: PlaybackSourceId;
@@ -107,6 +114,10 @@ export function isVidSrcSource(source: PlaybackSourceId): boolean {
   return source === "vidsrc";
 }
 
+export function isScrpHdSource(source: PlaybackSourceId): boolean {
+  return source === "scrphd";
+}
+
 export function buildAvailablePlaybackSources(params: {
   primaryLabel: string;
   hasPrimarySource: boolean;
@@ -115,6 +126,7 @@ export function buildAvailablePlaybackSources(params: {
   imdbId?: string | null | undefined;
   riveConfig: RiveStreamPublicConfig | null | undefined;
   vidsrcConfig?: VidSrcPublicConfig | null | undefined;
+  scrpHdConfig?: ScrpHdPublicConfig | null | undefined;
 }): PlaybackSourceOption[] {
   const options: PlaybackSourceOption[] = [];
 
@@ -192,6 +204,24 @@ export function buildAvailablePlaybackSources(params: {
       label: "Server 4 (HD)",
       description: "Multi-server HD playback",
       provider: "vidsrc",
+    });
+  }
+
+  const scrpHdAvailable = Boolean(
+    validTmdbId &&
+      params.scrpHdConfig?.enabled &&
+      params.scrpHdConfig.apiKeyConfigured &&
+      (params.contentType === "movie"
+        ? params.scrpHdConfig.movieEnabled
+        : params.scrpHdConfig.tvEnabled),
+  );
+
+  if (scrpHdAvailable) {
+    options.push({
+      id: "scrphd",
+      label: "Scrp HD",
+      description: "Multi-source HD direct stream",
+      provider: "scrphd",
     });
   }
 
@@ -534,6 +564,150 @@ export function useVidSrcPlayback(params: {
           provider: "vidsrc",
           code: "VALIDATION_ERROR",
           error: "Network error while preparing playback. Tap Retry or switch servers.",
+        };
+      }
+    },
+  });
+}
+
+/**
+ * Non-blocking query for Scrp HD public provider config.
+ * Cached for 60s so it never delays primary playback startup.
+ */
+export function useScrpHdConfig() {
+  return useQuery<ScrpHdPublicConfig | null>({
+    queryKey: ["scrphd-config"],
+    staleTime: 60_000,
+    gcTime: 300_000,
+    retry: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/scrphd/config", { method: "GET" });
+        if (!res.ok) return null;
+        const json = (await res.json()) as { success?: boolean } & ScrpHdPublicConfig;
+        if (!json || json.success === false) return null;
+        return {
+          provider: "scrphd",
+          label: "Scrp HD",
+          enabled: Boolean(json.enabled),
+          movieEnabled: Boolean(json.movieEnabled),
+          tvEnabled: Boolean(json.tvEnabled),
+          downloadsEnabled: Boolean(json.downloadsEnabled),
+          apiKeyConfigured: Boolean(json.apiKeyConfigured),
+          defaultCatalogProvider: json.defaultCatalogProvider || "netmirror",
+          providers: Array.isArray(json.providers) ? json.providers : [],
+        };
+      } catch {
+        return null;
+      }
+    },
+  });
+}
+
+/**
+ * Fetches an authorized Scrp HD direct stream from `/api/scrphd/play` (Castel TMDB endpoint)
+ * ONLY when Scrp HD is actively selected in the source switcher.
+ */
+export function useScrpHdPlayback(params: {
+  enabled: boolean;
+  type: "movie" | "tv";
+  tmdbId: number | null | undefined;
+  season?: number | undefined;
+  episode?: number | undefined;
+  title?: string | undefined;
+}) {
+  const validTmdb =
+    typeof params.tmdbId === "number" && Number.isInteger(params.tmdbId) && params.tmdbId > 0;
+  const validTv =
+    params.type === "movie" ||
+    (typeof params.season === "number" &&
+      params.season >= 1 &&
+      typeof params.episode === "number" &&
+      params.episode >= 1);
+
+  const shouldFetch = Boolean(params.enabled && validTmdb && validTv);
+
+  return useQuery<ScrpHdPlayApiResponse>({
+    queryKey: [
+      "scrphd-play",
+      params.type,
+      params.tmdbId ?? 0,
+      params.type === "tv" ? params.season ?? 0 : 0,
+      params.type === "tv" ? params.episode ?? 0 : 0,
+    ],
+    enabled: shouldFetch,
+    staleTime: 1000 * 60 * 4,
+    gcTime: 1000 * 60 * 10,
+    retry: 0,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      const { data: sessionData } = await supabase.auth.getSession();
+      let accessToken = sessionData.session?.access_token;
+      if (!accessToken) {
+        const refreshed = await supabase.auth.refreshSession().catch(() => null);
+        accessToken = refreshed?.data?.session?.access_token;
+      }
+      if (!accessToken) {
+        return {
+          success: false,
+          provider: "scrphd",
+          code: "UNAUTHORIZED",
+          status: 401,
+          error: "Please sign in to play videos on MovieStream.",
+        };
+      }
+
+      const qs = new URLSearchParams();
+      qs.set("provider", "castel");
+      qs.set("type", params.type);
+      qs.set("tmdbId", String(params.tmdbId));
+      if (params.type === "tv" && params.season && params.episode) {
+        qs.set("season", String(params.season));
+        qs.set("episode", String(params.episode));
+      }
+      if (params.title) {
+        qs.set("title", params.title);
+      }
+
+      const requestUrl = `/api/scrphd/play?${qs.toString()}`;
+      try {
+        let res = await fetch(requestUrl, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+        });
+        if (res.status === 401) {
+          const refreshed = await supabase.auth.refreshSession().catch(() => null);
+          const nextToken = refreshed?.data?.session?.access_token;
+          if (nextToken && nextToken !== accessToken) {
+            res = await fetch(requestUrl, {
+              method: "GET",
+              headers: {
+                Authorization: `Bearer ${nextToken}`,
+              },
+            });
+          }
+        }
+        const json = (await res.json().catch(() => null)) as ScrpHdPlayApiResponse | null;
+        if (!json) {
+          return {
+            success: false,
+            provider: "scrphd",
+            code: "UPSTREAM_ERROR",
+            status: res.status || 502,
+            error: "Unable to reach Scrp HD playback service. Please try again.",
+          };
+        }
+        return json;
+      } catch {
+        return {
+          success: false,
+          provider: "scrphd",
+          code: "UPSTREAM_ERROR",
+          status: 502,
+          error: "Network error while preparing Scrp HD playback. Tap Retry or switch servers.",
         };
       }
     },

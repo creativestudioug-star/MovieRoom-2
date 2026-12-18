@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, dehydrate, hydrate } from "@tanstack/react-query";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { PlayerLoading } from "@/components/ms/WatchGate";
 import { preconnectMediaOrigin, resetStreamWarmState } from "@/lib/stream-warm";
@@ -135,31 +135,73 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
     expect(preconnects[0]?.getAttribute("href")).toBe("https://media-cdn.example.com");
   });
 
-  it("shows a loading skeleton before the first frame and a mid-playback buffering overlay on subsequent stalls", async () => {
+  it("streams progressively with preload='metadata' and renders no blocking playback loaders", async () => {
     const { container } = render(
       <VideoPlayer src="https://example.com/munowatch-movie.mp4" title="Munowatch Movie" />,
     );
 
     const video = container.querySelector("video") as HTMLVideoElement;
-    expect(screen.getByTestId("player-loading-skeleton")).toBeTruthy();
-    expect(screen.getByText("Connecting to video stream…")).toBeTruthy();
+    expect(video.preload).toBe("metadata");
+    expect(video.autoplay).toBe(true);
+    expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
+    expect(screen.queryByTestId("player-buffering-indicator")).toBeNull();
 
     fireEvent.playing(video);
+    fireEvent.waiting(video);
 
     await waitFor(() => {
       expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
       expect(screen.queryByTestId("player-buffering-indicator")).toBeNull();
     });
-
-    fireEvent.waiting(video);
-
-    await waitFor(() => {
-      expect(screen.getByTestId("player-buffering-indicator")).toBeTruthy();
-      expect(screen.getByText("Buffering…")).toBeTruthy();
-    });
   });
 
-  it("renders a full PlayerLoading resolving skeleton with title, subtitle, stage, and cancel control", () => {
+  it("does not reload or tear down <video> when parent re-renders with fresh object/array props", () => {
+    const loadSpy = vi.fn();
+    HTMLMediaElement.prototype.load = loadSpy;
+    const qc = new QueryClient();
+
+    const { container, rerender } = render(
+      <QueryClientProvider client={qc}>
+        <VideoPlayer
+          src="https://example.com/progressive-movie.mp4"
+          fallbackUrls={["https://backup.example.com/progressive-movie.mp4"]}
+          downloadTarget={{ movieId: "movie-123" }}
+          title="Stable Playback Movie"
+        />
+      </QueryClientProvider>,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    expect(video.getAttribute("src")).toBe("https://example.com/progressive-movie.mp4");
+    expect(loadSpy).not.toHaveBeenCalled();
+
+    // Simulate parent re-renders passing brand-new downloadTarget and fallbackUrls references
+    rerender(
+      <QueryClientProvider client={qc}>
+        <VideoPlayer
+          src="https://example.com/progressive-movie.mp4"
+          fallbackUrls={["https://backup.example.com/progressive-movie.mp4"]}
+          downloadTarget={{ movieId: "movie-123" }}
+          title="Stable Playback Movie"
+        />
+      </QueryClientProvider>,
+    );
+    rerender(
+      <QueryClientProvider client={qc}>
+        <VideoPlayer
+          src="https://example.com/progressive-movie.mp4"
+          fallbackUrls={["https://backup.example.com/progressive-movie.mp4"]}
+          downloadTarget={{ movieId: "movie-123" }}
+          title="Stable Playback Movie"
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(video.getAttribute("src")).toBe("https://example.com/progressive-movie.mp4");
+    expect(loadSpy).not.toHaveBeenCalled();
+  });
+
+  it("renders PlayerLoading without a blocking spinner while keeping title, subtitle, and Back control", () => {
     const onCancel = vi.fn();
     render(
       <PlayerLoading
@@ -170,16 +212,15 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
       />,
     );
 
-    expect(screen.getByTestId("player-resolving-skeleton")).toBeTruthy();
+    expect(screen.queryByTestId("player-resolving-skeleton")).toBeNull();
     expect(screen.getByText("Munowatch Action")).toBeTruthy();
     expect(screen.getByText("HD · VJ Junior")).toBeTruthy();
-    expect(screen.getByText("Resolving live Munowatch stream…")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
-  it("clears the loading spinner and shows Tap to play when autoplay is blocked after metadata loads", async () => {
+  it("shows Tap to play when autoplay is blocked after metadata loads", async () => {
     const notAllowed = Object.assign(new Error("play() failed because the user didn't interact"), {
       name: "NotAllowedError",
     });
@@ -240,7 +281,7 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
     });
   });
 
-  it("terminates the loading spinner with an actionable Retry error if no first frame arrives after loadedmetadata", async () => {
+  it("shows an actionable Retry error if no first frame arrives after loadedmetadata", async () => {
     vi.useFakeTimers();
     try {
       const { container } = render(
@@ -253,14 +294,13 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
       Object.defineProperty(video, "paused", { value: false, configurable: true });
 
       fireEvent.loadedMetadata(video);
-      expect(screen.getByTestId("player-loading-skeleton")).toBeTruthy();
+      expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
 
       // Advance past the post-metadata first-frame watchdog (12s)
       await act(async () => {
         await vi.advanceTimersByTimeAsync(15_000);
       });
 
-      expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
       expect(screen.getByRole("button", { name: /Retry playback/i })).toBeTruthy();
     } finally {
       vi.useRealTimers();

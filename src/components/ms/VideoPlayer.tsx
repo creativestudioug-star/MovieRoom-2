@@ -256,10 +256,6 @@ export function VideoPlayer({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number } | null>(null);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
-  const [longBuffering, setLongBuffering] = useState(false);
-  const [hasFirstFrame, setHasFirstFrame] = useState(false);
-  const [retrying, setRetrying] = useState(false);
-  const [retryAttemptUi, setRetryAttemptUi] = useState(0);
   const [fallbackIndex, setFallbackIndex] = useState(-1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -269,7 +265,6 @@ export function VideoPlayer({
 
   volumeRef.current = volume;
   mutedRef.current = muted;
-  hasFirstFrameRef.current = hasFirstFrame;
 
   // Deterministic ordered list of authorized alternative CDN URLs (never randomly rotated or mutated)
   const orderedFallbacks = useMemo(() => {
@@ -283,7 +278,6 @@ export function VideoPlayer({
     return out;
   }, [src, fallbackUrl, fallbackUrls]);
 
-  const useFallback = fallbackIndex >= 0;
   const currentFallbackSrc =
     fallbackIndex >= 0 && fallbackIndex < orderedFallbacks.length
       ? orderedFallbacks[fallbackIndex] ?? null
@@ -332,14 +326,12 @@ export function VideoPlayer({
     }
     rebufferCountRef.current = 0;
     setAutoStepDownUrl(lighter.url);
-    setLongBuffering(false);
     toast.info(`Switched to ${lighter.label} for smoother playback`);
     return true;
   }, [selectedExternalQualityUrl, qualitySources, activeQualityObj?.resolution, activeSrc]);
 
   useEffect(() => {
     setFallbackIndex(-1);
-    setRetryAttemptUi(0);
     setSelectedExternalQualityUrl(null);
     setAutoStepDownUrl(null);
     setActiveAltAudioId(null);
@@ -354,7 +346,6 @@ export function VideoPlayer({
     setAutoHlsHeight(null);
     reportedFailureKeysRef.current.clear();
     if (!isLive) {
-      setHasFirstFrame(false);
       hasFirstFrameRef.current = false;
     }
     sourceExpiredTriggeredRef.current = false;
@@ -483,6 +474,11 @@ export function VideoPlayer({
     };
   }, []);
 
+  // Keep metadata in a ref so parent re-renders passing fresh object literals (e.g. downloadTarget)
+  // NEVER change reportPlaybackFailureToServer's identity or re-run the <video> source-attachment effect.
+  const failureReportMetaRef = useRef({ downloadTarget, externalMovieId, movieId, title });
+  failureReportMetaRef.current = { downloadTarget, externalMovieId, movieId, title };
+
   // Non-blocking playback failure reporter for Admin Streaming Dashboard diagnostics
   const reportPlaybackFailureToServer = useCallback(
     (failedUrl: string, errorCode: string, errorMessage: string) => {
@@ -497,6 +493,7 @@ export function VideoPlayer({
       const isMobileUa =
         typeof navigator !== "undefined" && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
       const pos = Math.max(0, Math.floor(video.current?.currentTime ?? lastKnownTimeRef.current ?? 0));
+      const meta = failureReportMetaRef.current;
 
       void fetch("/api/movies/playback-failure", {
         method: "POST",
@@ -506,10 +503,10 @@ export function VideoPlayer({
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          movieId: movieId ?? (downloadTarget && "movieId" in downloadTarget ? downloadTarget.movieId : null),
-          episodeId: downloadTarget && "episodeId" in downloadTarget ? downloadTarget.episodeId : null,
-          externalMovieId: externalMovieId ?? null,
-          title,
+          movieId: meta.movieId ?? (meta.downloadTarget && "movieId" in meta.downloadTarget ? meta.downloadTarget.movieId : null),
+          episodeId: meta.downloadTarget && "episodeId" in meta.downloadTarget ? meta.downloadTarget.episodeId : null,
+          externalMovieId: meta.externalMovieId ?? null,
+          title: meta.title,
           playbackUrl: failedUrl,
           provider: telemetryCtxRef.current?.provider ?? "direct",
           errorCode,
@@ -520,7 +517,7 @@ export function VideoPlayer({
         }),
       }).catch(() => {});
     },
-    [downloadTarget, externalMovieId, movieId, title],
+    [],
   );
 
   const applyServerBeat = useCallback((res: { remaining: number; unlimited: boolean }) => {
@@ -637,7 +634,6 @@ export function VideoPlayer({
     }
     setPlaying(false);
     setLoading(false);
-    setRetrying(false);
     setShowUi(true);
     void exitAllFullscreen();
   }, [locked, exitAllFullscreen]);
@@ -694,8 +690,6 @@ export function VideoPlayer({
         errorCode: errCode,
       });
       setLoading(false);
-      setRetrying(false);
-      setLongBuffering(false);
       setError(userMessage);
     },
     [activeSrc],
@@ -705,7 +699,6 @@ export function VideoPlayer({
     (reason: string, fallbackErrorMessage: string): boolean => {
       if (!onSourceExpired || sourceExpiredTriggeredRef.current) return false;
       sourceExpiredTriggeredRef.current = true;
-      setRetrying(true);
       setLoading(true);
       logPlaybackStage({
         stage: "source_refresh",
@@ -825,7 +818,6 @@ export function VideoPlayer({
                       if (v.readyState >= 1) {
                         window.clearTimeout(stallTimer.current);
                         setLoading(false);
-                        setRetrying(false);
                         setShowUi(true);
                       }
                     }
@@ -849,7 +841,6 @@ export function VideoPlayer({
             if (v.readyState >= 1) {
               window.clearTimeout(stallTimer.current);
               setLoading(false);
-              setRetrying(false);
               setShowUi(true);
             }
             return;
@@ -859,6 +850,20 @@ export function VideoPlayer({
     },
     [activeSrc],
   );
+
+  // Store callback/array references in refs so parent re-renders NEVER tear down or reload <video>
+  const orderedFallbacksRef = useRef(orderedFallbacks);
+  orderedFallbacksRef.current = orderedFallbacks;
+  const attemptPlayWithAudioRef = useRef(attemptPlayWithAudio);
+  attemptPlayWithAudioRef.current = attemptPlayWithAudio;
+  const syncNativeAudioTracksRef = useRef(syncNativeAudioTracks);
+  syncNativeAudioTracksRef.current = syncNativeAudioTracks;
+  const reportPlaybackFailureRef = useRef(reportPlaybackFailureToServer);
+  reportPlaybackFailureRef.current = reportPlaybackFailureToServer;
+  const failPlaybackRef = useRef(failPlayback);
+  failPlaybackRef.current = failPlayback;
+  const requestSourceRefreshRef = useRef(requestSourceRefresh);
+  requestSourceRefreshRef.current = requestSourceRefresh;
 
   // Load source with preloaded hls.js, fast ABR startup, automatic fallbackUrl failover, and resilient audio recovery
   useEffect(() => {
@@ -876,7 +881,6 @@ export function VideoPlayer({
     autoplayBlockedRef.current = false;
     setAutoplayBlocked(false);
     setError(null);
-    setRetrying(false);
     setLoading(true);
     setAudioLostBanner(false);
     wantsToPlayRef.current = true;
@@ -914,11 +918,10 @@ export function VideoPlayer({
 
     const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
     const nextFallbackIdx = fallbackIndex + 1;
-    const hasMoreFallbacks = !activeAltAudioId && nextFallbackIdx < orderedFallbacks.length;
+    const hasMoreFallbacks = () => !activeAltAudioId && nextFallbackIdx < orderedFallbacksRef.current.length;
 
     // Post-metadata first-frame watchdog: prevents the exact "duration appeared (e.g. 1:38:44)
-    // but player remains stuck on Connecting to video stream…" freeze when initial media frames
-    // stall or play() never progressed past HAVE_METADATA (readyState === 1).
+    // but video never plays" freeze when initial media frames stall or play() never progressed past HAVE_METADATA.
     const armFirstFrameWatchdog = () => {
       window.clearTimeout(stallTimer.current);
       if (cancelled || hasFirstFrameRef.current || autoplayBlockedRef.current) return;
@@ -932,27 +935,25 @@ export function VideoPlayer({
           video: cur,
           detail: {
             fallbackIndex,
-            fallbacksTotal: orderedFallbacks.length,
+            fallbacksTotal: orderedFallbacksRef.current.length,
             autoplayBlocked: autoplayBlockedRef.current,
             wantsToPlay: wantsToPlayRef.current,
           },
         });
         if (cur.readyState >= 2) {
           if (cur.paused && wantsToPlayRef.current && !autoplayBlockedRef.current) {
-            attemptPlayWithAudio(cur, "first_frame_watchdog");
+            attemptPlayWithAudioRef.current(cur, "first_frame_watchdog");
           }
-          setHasFirstFrame(true);
+          hasFirstFrameRef.current = true;
           setLoading(false);
-          setRetrying(false);
           return;
         }
         if (autoplayBlockedRef.current) {
           setLoading(false);
-          setRetrying(false);
           setShowUi(true);
           return;
         }
-        if (hasMoreFallbacks) {
+        if (hasMoreFallbacks()) {
           logPlaybackStage({
             stage: "failover",
             startedAtPerf: loadStartPerfRef.current,
@@ -960,24 +961,23 @@ export function VideoPlayer({
             video: cur,
             detail: { reason: "post_metadata_first_frame_timeout", nextFallbackIdx },
           });
-          reportPlaybackFailureToServer(
+          reportPlaybackFailureRef.current(
             activeSrc,
             "first_frame_timeout",
             "Video metadata loaded but initial frames stalled for 12s; failing over to backup source.",
           );
-          setRetrying(true);
           setFallbackIndex(nextFallbackIdx);
           return;
         }
         if (
-          requestSourceRefresh(
+          requestSourceRefreshRef.current(
             "post_metadata_first_frame_timeout",
             "Video loaded metadata but couldn't buffer initial frames. Check your connection and try again.",
           )
         ) {
           return;
         }
-        failPlayback(
+        failPlaybackRef.current(
           "first_frame_timeout",
           "Video loaded metadata but couldn't buffer initial frames. Check your connection and try again.",
         );
@@ -990,7 +990,7 @@ export function VideoPlayer({
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
         playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
       }
-      syncNativeAudioTracks(v);
+      syncNativeAudioTracksRef.current(v);
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
           v.currentTime = resumeTarget;
@@ -1000,15 +1000,14 @@ export function VideoPlayer({
       }
       if (autoplayBlockedRef.current) {
         setLoading(false);
-        setRetrying(false);
         setShowUi(true);
         return;
       }
       // Critical recovery: if the initial play() at readyState===0 failed transiently (e.g. AbortError
       // while the browser sought to the EOF moov atom), retry play() now that metadata is ready so
-      // Safari/Chrome do not stop buffering mdat frames in a paused state.
+      // Safari/Chrome immediately begin streaming and playing mdat frames.
       if (v.paused && wantsToPlayRef.current) {
-        attemptPlayWithAudio(v, "loadedmetadata");
+        attemptPlayWithAudioRef.current(v, "loadedmetadata");
       }
       if (v.readyState < 2 && !hasFirstFrameRef.current) {
         armFirstFrameWatchdog();
@@ -1018,7 +1017,7 @@ export function VideoPlayer({
     // Track whether the CDN is actively delivering bytes (e.g. downloading an EOF `moov` atom on a
     // 1–3 GB non-faststart MP4). Fail over fast at 6s when ZERO bytes arrive (dead/blocked host),
     // allow up to 15s when bytes are actively streaming, and ALWAYS run a terminal watchdog even on
-    // the final/only source so the spinner can never hang indefinitely.
+    // the final/only source so playback can never hang indefinitely.
     let receivedProgress = false;
     const markStartupProgress = () => {
       receivedProgress = true;
@@ -1029,7 +1028,7 @@ export function VideoPlayer({
       if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
         return;
       }
-      if (hasMoreFallbacks) {
+      if (hasMoreFallbacks()) {
         logPlaybackStage({
           stage: "failover",
           startedAtPerf: loadStartPerfRef.current,
@@ -1037,21 +1036,20 @@ export function VideoPlayer({
           video: video.current,
           detail: { reason, nextFallbackIdx },
         });
-        reportPlaybackFailureToServer(activeSrc, reason, message);
-        setRetrying(true);
+        reportPlaybackFailureRef.current(activeSrc, reason, message);
         setFallbackIndex(nextFallbackIdx);
         return;
       }
-      reportPlaybackFailureToServer(activeSrc, reason, message);
+      reportPlaybackFailureRef.current(activeSrc, reason, message);
       if (
-        requestSourceRefresh(
+        requestSourceRefreshRef.current(
           reason,
           "The video stream took too long to respond. Tap Retry playback to try again.",
         )
       ) {
         return;
       }
-      failPlayback(
+      failPlaybackRef.current(
         reason,
         "The video stream took too long to respond. Tap Retry playback to try again.",
       );
@@ -1067,7 +1065,7 @@ export function VideoPlayer({
         return;
       }
       const activelyDownloading = receivedProgress || video.current.buffered.length > 0;
-      if ((activelyDownloading && !isHls) || !hasMoreFallbacks) {
+      if ((activelyDownloading && !isHls) || !hasMoreFallbacks()) {
         stallTimer.current = window.setTimeout(() => {
           if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
             return;
@@ -1099,9 +1097,10 @@ export function VideoPlayer({
         .then((HlsLib) => {
           if (cancelled || !video.current) return;
           if (!HlsLib.isSupported()) {
+            v.preload = "metadata";
             v.src = activeSrc;
             v.addEventListener("loadedmetadata", seek, { once: true });
-            attemptPlayWithAudio(v);
+            attemptPlayWithAudioRef.current(v, "hls_fallback");
             return;
           }
 
@@ -1152,7 +1151,7 @@ export function VideoPlayer({
               }
             }
             seek();
-            attemptPlayWithAudio(v);
+            attemptPlayWithAudioRef.current(v, "hls_manifest");
           });
 
           hls.on(HlsLib.Events.LEVEL_SWITCHED, (_e, d) => {
@@ -1223,27 +1222,24 @@ export function VideoPlayer({
             }
             if (d.type === HlsLib.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
               networkRetries++;
-              setRetrying(true);
               setLoading(true);
               retryTimer.current = window.setTimeout(() => {
                 if (!cancelled) hls.startLoad();
               }, computeRetryBackoffMs(networkRetries));
               return;
             }
-            if (!activeAltAudioId && fallbackIndex + 1 < orderedFallbacks.length) {
-              reportPlaybackFailureToServer(
+            if (!activeAltAudioId && fallbackIndex + 1 < orderedFallbacksRef.current.length) {
+              reportPlaybackFailureRef.current(
                 activeSrc,
                 String(d.details || d.type || "hls_fatal").slice(0, 64),
                 "HLS stream fatal error; failing over to authorized backup CDN.",
               );
-              setRetrying(true);
               setLoading(true);
               setFallbackIndex((idx) => idx + 1);
               return;
             }
             if (d.type === HlsLib.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
               mediaRetries++;
-              setRetrying(true);
               setLoading(true);
               // Second media recovery swaps audio codec (official hls.js fix for audio-decode failures)
               if (mediaRetries === 2 && !hlsAudioSwapAttemptedRef.current) {
@@ -1264,7 +1260,6 @@ export function VideoPlayer({
               resolution: activeResolutionRef.current,
               errorCode: String(d.details || d.type || "hls_fatal").slice(0, 64),
             });
-            setRetrying(false);
             setLoading(false);
             setError("Playback was interrupted. Check your connection and try again.");
           });
@@ -1290,9 +1285,10 @@ export function VideoPlayer({
       };
     }
 
-    // Native MP4 (HTTP Range streaming) or Safari native HLS — zero hls.js download!
-    // Use aggressive preloading on explicit watch pages so browsers pipeline Range reads immediately.
-    v.preload = "auto";
+    // Native MP4 (progressive HTTP Range streaming) or Safari native HLS — zero hls.js download.
+    // Use preload="metadata" + play() so the browser only fetches the container header + initial
+    // playable frames and streams subsequent Range chunks progressively as the video plays.
+    v.preload = "metadata";
     v.src = activeSrc;
     logPlaybackStage({
       stage: "source_attached",
@@ -1302,12 +1298,12 @@ export function VideoPlayer({
       detail: {
         mode: nativeHlsSupported ? "native-hls" : "progressive-mp4",
         fallbackIndex,
-        fallbacksTotal: orderedFallbacks.length,
+        fallbacksTotal: orderedFallbacksRef.current.length,
         resumeTarget,
       },
     });
     v.addEventListener("loadedmetadata", seek, { once: true });
-    attemptPlayWithAudio(v, "source_attached");
+    attemptPlayWithAudioRef.current(v, "source_attached");
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer.current);
@@ -1322,7 +1318,7 @@ export function VideoPlayer({
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, activeAltAudioId, orderedFallbacks, fallbackIndex, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks, reportPlaybackFailureToServer, failPlayback, requestSourceRefresh]);
+  }, [activeSrc, activeAltAudioId, fallbackIndex, isLive, locked, reloadNonce]);
 
   useEffect(() => {
     const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
@@ -1635,17 +1631,14 @@ export function VideoPlayer({
       const v = video.current;
       if (!v) return;
       if (hlsRef.current) {
-        setRetrying(true);
         hlsRef.current.startLoad();
         void v.play().catch(() => {});
         return;
       }
       if (v.error || v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
-        setRetrying(true);
         setError(null);
         setReloadNonce((n) => n + 1);
       } else if (v.paused || v.readyState < 3) {
-        setRetrying(true);
         void v.play().catch(() => {});
       }
     };
@@ -1713,9 +1706,7 @@ export function VideoPlayer({
     autoplayBlockedRef.current = false;
     setAutoplayBlocked(false);
     setFallbackIndex(-1);
-    setRetryAttemptUi(0);
     setError(null);
-    setRetrying(false);
     setLoading(true);
     setReloadNonce((n) => n + 1);
   }, []);
@@ -2072,10 +2063,8 @@ export function VideoPlayer({
     window.clearTimeout(networkStallTimer.current);
     window.clearTimeout(persistentStallTimer.current);
     window.clearTimeout(longBufferingTimer.current);
-    setLongBuffering(false);
 
     if (hlsRef.current) {
-      setRetrying(true);
       setLoading(true);
       hlsRef.current.startLoad();
       return;
@@ -2083,16 +2072,12 @@ export function VideoPlayer({
 
     if (mp4RetryCountRef.current < 2) {
       mp4RetryCountRef.current += 1;
-      setRetryAttemptUi(mp4RetryCountRef.current);
-      setRetrying(true);
       setLoading(true);
       setReloadNonce((n) => n + 1);
       return;
     }
     if (fallbackIndex + 1 < orderedFallbacks.length) {
       mp4RetryCountRef.current = 0;
-      setRetryAttemptUi(0);
-      setRetrying(true);
       setLoading(true);
       setFallbackIndex((idx) => idx + 1);
       return;
@@ -2134,7 +2119,8 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
-        preload="auto"
+        preload="metadata"
+        autoPlay
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
@@ -2179,7 +2165,6 @@ export function VideoPlayer({
           wantsToPlayRef.current = true;
           setPlaying(true);
           setEnded(false);
-          setRetrying(false);
           scheduleAutoHide();
         }}
         onPause={(e) => {
@@ -2195,7 +2180,6 @@ export function VideoPlayer({
           });
           setPlaying(false);
           setLoading(false);
-          setLongBuffering(false);
           setShowUi(true);
           window.clearTimeout(hideTimer.current);
           save(true);
@@ -2212,7 +2196,6 @@ export function VideoPlayer({
             setLoading(true);
             return;
           }
-          // Debounce mid-playback buffering spinner by 350ms so brief seek/chunk transitions don't flicker
           window.clearTimeout(bufferingDelayTimer.current);
           bufferingDelayTimer.current = window.setTimeout(() => {
             const v = video.current;
@@ -2226,10 +2209,9 @@ export function VideoPlayer({
               longBufferingTimer.current = window.setTimeout(() => {
                 const cur = video.current;
                 if (cur && (wantsToPlayRef.current || !cur.paused) && cur.readyState < 3 && !locked) {
-                  if (!hlsRef.current && stepDownExternalQuality()) {
-                    return;
+                  if (!hlsRef.current) {
+                    stepDownExternalQuality();
                   }
-                  setLongBuffering(true);
                 }
               }, 5_500);
             }
@@ -2302,10 +2284,7 @@ export function VideoPlayer({
             });
           }
           hasFirstFrameRef.current = true;
-          setHasFirstFrame(true);
           setLoading(false);
-          setLongBuffering(false);
-          setRetrying(false);
           syncNativeAudioTracks(e.currentTarget);
         }}
         onCanPlay={(e) => {
@@ -2323,8 +2302,6 @@ export function VideoPlayer({
             video: el,
           });
           setLoading(false);
-          setLongBuffering(false);
-          setRetrying(false);
           if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
             attemptPlayWithAudio(el, "canplay");
           }
@@ -2338,8 +2315,6 @@ export function VideoPlayer({
             video: el,
           });
           setLoading(false);
-          setLongBuffering(false);
-          setRetrying(false);
           if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
             attemptPlayWithAudio(el, "canplaythrough");
           }
@@ -2375,10 +2350,7 @@ export function VideoPlayer({
               });
             }
             hasFirstFrameRef.current = true;
-            setHasFirstFrame(true);
             setLoading(false);
-            setLongBuffering(false);
-            setRetrying(false);
             if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
               attemptPlayWithAudio(el, "loadeddata");
             }
@@ -2417,7 +2389,6 @@ export function VideoPlayer({
           if (autoplayBlockedRef.current) {
             window.clearTimeout(stallTimer.current);
             setLoading(false);
-            setRetrying(false);
             setShowUi(true);
             return;
           }
@@ -2445,9 +2416,7 @@ export function VideoPlayer({
           });
           if (el.readyState >= 2 && !hasFirstFrameRef.current) {
             hasFirstFrameRef.current = true;
-            setHasFirstFrame(true);
             setLoading(false);
-            setRetrying(false);
             if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
               attemptPlayWithAudio(el, "seeked");
             }
@@ -2509,8 +2478,6 @@ export function VideoPlayer({
             mediaErrCode === undefined;
           if (hasFallback && isImmediateFailoverErr) {
             mp4RetryCountRef.current = 0;
-            setRetryAttemptUi(0);
-            setRetrying(true);
             setLoading(true);
             setFallbackIndex((idx) => idx + 1);
             return;
@@ -2521,8 +2488,6 @@ export function VideoPlayer({
             mp4RetryCountRef.current++;
             const attempt = mp4RetryCountRef.current;
             const backoffMs = computeRetryBackoffMs(attempt);
-            setRetryAttemptUi(attempt);
-            setRetrying(true);
             setLoading(true);
             window.clearTimeout(retryTimer.current);
             retryTimer.current = window.setTimeout(() => {
@@ -2534,8 +2499,6 @@ export function VideoPlayer({
           // 3. Deterministic failover to next authorized alternative CDN/proxy URL
           if (hasFallback) {
             mp4RetryCountRef.current = 0;
-            setRetryAttemptUi(0);
-            setRetrying(true);
             setLoading(true);
             setFallbackIndex((idx) => idx + 1);
             return;
@@ -2570,7 +2533,6 @@ export function VideoPlayer({
           const v = e.currentTarget;
           if (!v.paused && v.readyState >= 2 && v.currentTime > 0 && !hasFirstFrameRef.current) {
             hasFirstFrameRef.current = true;
-            setHasFirstFrame(true);
             setLoading(false);
             setPlaying(true);
             autoplayBlockedRef.current = false;
@@ -2624,98 +2586,8 @@ export function VideoPlayer({
         ))}
       </video>
 
-      {/* Initial loading skeleton screen (before first frame renders) & mid-playback buffering overlay */}
-      {loading && !error && !locked && (
-        !hasFirstFrame ? (
-          <div
-            role="status"
-            aria-live="polite"
-            aria-busy="true"
-            data-testid="player-loading-skeleton"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center overflow-hidden bg-black/90 px-6 text-center"
-          >
-            {poster && (
-              <img
-                src={poster}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 size-full scale-105 object-cover opacity-25 blur-md"
-              />
-            )}
-            <div aria-hidden="true" className="absolute inset-0 shimmer opacity-25" />
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/40 to-black/85"
-            />
-            <div className="relative flex flex-col items-center">
-              <div className="relative flex size-16 items-center justify-center sm:size-20">
-                <div aria-hidden="true" className="absolute inset-0 rounded-full bg-primary/20 blur-xl" />
-                <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
-                <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
-              </div>
-              <span className="mt-5 text-sm font-semibold tracking-wide text-white sm:text-base">
-                {retrying
-                  ? useFallback
-                    ? `Switching to backup CDN (${fallbackIndex + 1}/${orderedFallbacks.length})…`
-                    : retryAttemptUi > 0
-                      ? `Reconnecting stream (attempt ${retryAttemptUi}/2)…`
-                      : "Reconnecting stream…"
-                  : "Connecting to video stream…"}
-              </span>
-              <span className="mt-1 text-xs text-white/60">
-                {useFallback ? "Direct CDN failover active" : "Loading video metadata & initial frames"}
-              </span>
-              <div
-                aria-hidden="true"
-                className="mt-4 h-1.5 w-44 overflow-hidden rounded-full bg-white/15 sm:w-56"
-              >
-                <div className="h-full w-full rounded-full shimmer bg-primary/60" />
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            role="status"
-            aria-live="polite"
-            aria-busy="true"
-            data-testid="player-buffering-indicator"
-            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/40"
-          >
-            <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/85 px-6 py-4 shadow-lg">
-              <div className="relative flex size-11 items-center justify-center">
-                <div className="absolute inset-0 rounded-full border-[3px] border-white/15" />
-                <div className="size-full animate-spin rounded-full border-[3px] border-transparent border-t-primary border-r-primary/60" />
-              </div>
-              <span className="text-xs font-semibold tracking-wide text-white/95 sm:text-sm">
-                {retrying
-                  ? useFallback
-                    ? "Switching to backup server…"
-                    : "Reconnecting stream…"
-                  : "Buffering…"}
-              </span>
-              <div aria-hidden="true" className="h-1 w-28 overflow-hidden rounded-full bg-white/15">
-                <div className="h-full w-full rounded-full shimmer bg-primary/60" />
-              </div>
-              {longBuffering && (
-                <button
-                  type="button"
-                  onClick={(ev) => {
-                    ev.stopPropagation();
-                    triggerRangeReconnect();
-                  }}
-                  className="pointer-events-auto mt-1 inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-white/20"
-                >
-                  <RefreshCw className="size-3" />
-                  Reconnect
-                </button>
-              )}
-            </div>
-          </div>
-        )
-      )}
-
       {/* Explicit Play overlay when browser autoplay policy pauses video after metadata loads */}
-      {autoplayBlocked && !playing && !loading && !error && !locked && (
+      {autoplayBlocked && !playing && !error && !locked && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45">
           <button
             type="button"
@@ -2744,7 +2616,7 @@ export function VideoPlayer({
       )}
 
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
-      {!loading && !error && !locked && !autoplayBlocked && (
+      {!error && !locked && !autoplayBlocked && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-7 transition-opacity duration-200 sm:hidden",
@@ -2958,22 +2830,10 @@ export function VideoPlayer({
         )}
       >
         <div className="relative py-1">
-          {loading && !hasFirstFrame ? (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-y-0 left-0 my-auto h-1 w-full overflow-hidden rounded-full bg-white/20"
-            >
-              <div className="h-full w-full shimmer bg-primary/50" />
-            </div>
-          ) : (
-            <div
-              className={cn(
-                "pointer-events-none absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-white/30",
-                loading && "animate-pulse",
-              )}
-              style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }}
-            />
-          )}
+          <div
+            className="pointer-events-none absolute inset-y-0 left-0 my-auto h-1 rounded-full bg-white/30"
+            style={{ width: `${duration ? (buffered / duration) * 100 : 0}%` }}
+          />
           <Slider
             value={[time]}
             max={duration || 1}

@@ -153,8 +153,8 @@ function buildTargetUrl(payload: PlaybackTicketPayload, audioType: "translated" 
 //   and jumps to EOF, while still carrying complete headers for faststart MP4s).
 // - Non-zero probes (`bytes=N-`, including 6–7 MB EOF moov reads) are capped to 10 MB so the entire
 //   moov atom arrives in a single HTTP 206 round-trip instead of splitting across two proxy requests.
-export const INITIAL_RANGE_CAP_BYTES = 512 * 1024; // 512 KB for initial probe at byte 0
-export const STREAM_RANGE_CAP_BYTES = 10 * 1024 * 1024; // 10 MB for subsequent open-ended slices
+export const INITIAL_RANGE_CAP_BYTES = 64 * 1024; // 64 KB fast header probe at byte 0
+export const STREAM_RANGE_CAP_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
 const UPSTREAM_CDN_TIMEOUT_MS = 20_000;
 
 export function isHlsPlaylistUrl(rawUrl: string | null | undefined): boolean {
@@ -187,15 +187,37 @@ export function capOpenEndedRangeHeader(range: string | null): { header: string 
   return { header: `bytes=${start}-${start + span - 1}`, capped: true };
 }
 
-function withUpstreamTimeout(parent: AbortSignal, timeoutMs = UPSTREAM_CDN_TIMEOUT_MS): AbortSignal {
-  if (typeof AbortSignal === "undefined" || typeof AbortSignal.timeout !== "function") {
-    return parent;
+async function fetchWithHeaderTimeout(
+  url: string,
+  init: Omit<RequestInit, "signal">,
+  parent: AbortSignal,
+  timeoutMs = UPSTREAM_CDN_TIMEOUT_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort(parent.reason);
+  if (parent.aborted) {
+    controller.abort(parent.reason);
+  } else {
+    parent.addEventListener("abort", onParentAbort, { once: true });
   }
-  const timer = AbortSignal.timeout(timeoutMs);
-  if (typeof AbortSignal.any === "function") {
-    return AbortSignal.any([parent, timer]);
+  const timer = setTimeout(() => {
+    const err = new Error("Upstream CDN headers timed out");
+    err.name = "TimeoutError";
+    controller.abort(err);
+  }, timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    clearTimeout(timer);
+    return res;
+  } catch (err) {
+    clearTimeout(timer);
+    if (controller.signal.aborted && controller.signal.reason instanceof Error) {
+      throw controller.signal.reason;
+    }
+    throw err;
+  } finally {
+    parent.removeEventListener("abort", onParentAbort);
   }
-  return parent;
 }
 
 const TRANSIENT_CDN_STATUSES = new Set([502, 503, 504]);
@@ -209,12 +231,15 @@ async function fetchDirectCdnVideo(
   let attempt = 0;
   while (true) {
     attempt++;
-    const res = await fetch(cdnUrl, {
-      method: reqMethod,
-      headers: extraHeaders,
-      redirect: "follow",
-      signal: withUpstreamTimeout(signal),
-    });
+    const res = await fetchWithHeaderTimeout(
+      cdnUrl,
+      {
+        method: reqMethod,
+        headers: extraHeaders,
+        redirect: "follow",
+      },
+      signal,
+    );
     if (TRANSIENT_CDN_STATUSES.has(res.status) && attempt < 2 && !signal.aborted) {
       await res.body?.cancel().catch(() => {});
       await new Promise((r) => setTimeout(r, 250));
@@ -222,12 +247,15 @@ async function fetchDirectCdnVideo(
     }
     if (reqMethod === "HEAD" && (res.status === 405 || res.status === 501)) {
       await res.body?.cancel().catch(() => {});
-      return fetch(cdnUrl, {
-        method: "GET",
-        headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
-        redirect: "follow",
-        signal: withUpstreamTimeout(signal),
-      });
+      return fetchWithHeaderTimeout(
+        cdnUrl,
+        {
+          method: "GET",
+          headers: { ...extraHeaders, Range: extraHeaders["Range"] || "bytes=0-0" },
+          redirect: "follow",
+        },
+        signal,
+      );
     }
     return res;
   }

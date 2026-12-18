@@ -713,33 +713,6 @@ export function RiveStreamEmbedPlayer({
           <div className="h-full w-full bg-black" />
         )}
 
-        {/* Loading overlay while resolving backend URL or initializing iframe */}
-        {(isResolving || iframeLoading) && !effectiveError && !locked && (
-          <div
-            data-testid="rivestream-loading-overlay"
-            className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/90 px-6 text-center"
-          >
-            {poster && (
-              <img
-                src={poster}
-                alt=""
-                className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-20"
-              />
-            )}
-            <div className="relative z-10 flex flex-col items-center gap-3">
-              <div className="size-11 animate-spin rounded-full border-2 border-primary/30 border-t-primary" />
-              <p className="text-sm font-medium text-white/90">
-                {isResolving
-                  ? `Preparing ${effectiveModeLabel}…`
-                  : `Initializing ${effectiveModeLabel} player…`}
-              </p>
-              <p className="max-w-xs text-xs text-white/60">
-                You can switch playback sources anytime using the selector above.
-              </p>
-            </div>
-          </div>
-        )}
-
         {/* Cross-origin awareness dismissible tip once loaded */}
         {showCrossOriginTip && !effectiveError && !iframeLoading && !isResolving && !locked && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-4">
