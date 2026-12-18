@@ -2488,6 +2488,7 @@ export function triggerAutoBunnyMirrorOnPlay(params: {
   sourceUrl: string;
 }): void {
   if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
   ensureBunnyMirrorAutoScheduler();
   if (!isBunnyMirrorAutoEnabled()) return;
 

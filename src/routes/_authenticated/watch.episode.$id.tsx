@@ -6,6 +6,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { supabase } from "@/integrations/supabase/client";
 import { toCdnAssetUrl } from "@/lib/cdn";
+import { logPlaybackStage } from "@/lib/playback-diagnostics";
 import { reportPlaybackMetric } from "@/lib/playback-metrics";
 import {
   consumePlayClickStart,
@@ -98,12 +99,41 @@ function WatchEpisode() {
     refetchOnReconnect: false,
     queryFn: async () => {
       const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+      logPlaybackStage({
+        stage: "stream_api_start",
+        title: id,
+        detail: { route: "watch.episode.$id", refreshNonce },
+      });
       try {
         const res = await fetchStream({
           data: { episodeId: id, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
         });
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
         setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
+        if (res.ok) {
+          logPlaybackStage({
+            stage: "stream_api_resolved",
+            title: id,
+            src: res.url,
+            elapsedMs: elapsed,
+            detail: {
+              ok: true,
+              provider: res.provider,
+              format: res.videoFormat,
+              sourceCount: (res.sources?.length ?? 0) + (res.fallbackUrl ? 1 : 0) + 1,
+              resolveMs: res.resolveMs ?? null,
+              hasProxyFallback: Boolean(res.fallbackUrl?.startsWith("/api/")),
+            },
+          });
+        } else {
+          logPlaybackStage({
+            stage: "stream_api_resolved",
+            title: id,
+            elapsedMs: elapsed,
+            level: "warn",
+            detail: { ok: false, reason: res.reason },
+          });
+        }
         if (res.ok && res.url.startsWith("https://")) {
           preconnectMediaOrigin(res.url, { cors: res.videoFormat === "hls" });
         }
@@ -118,6 +148,13 @@ function WatchEpisode() {
         }
         return res;
       } catch (err) {
+        logPlaybackStage({
+          stage: "stream_api_error",
+          title: id,
+          elapsedMs: Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)),
+          level: "error",
+          detail: { message: err instanceof Error ? err.message : String(err) },
+        });
         if (!isUnauthorizedAuthError(err)) {
           reportPlaybackMetric({
             kind: "stream-fail",
@@ -134,9 +171,10 @@ function WatchEpisode() {
   const save = useSaveProgress(userId, { episodeId: id });
 
   const handleSourceExpired = useCallback(() => {
-    if (autoRefreshCountRef.current >= 2) return;
+    if (autoRefreshCountRef.current >= 2) return false;
     autoRefreshCountRef.current += 1;
     setRefreshNonce((n) => n + 1);
+    return true;
   }, []);
 
   const isAuthErr = isUnauthorizedAuthError(stream.error);
@@ -316,14 +354,33 @@ function WatchEpisode() {
   const effectiveVidSrc = isVidSrcSource(effectiveSource);
 
   if (!s.ok && !effectiveRiveMode && !effectiveVidSrc) {
-    if (s.reason === "provider-error") {
-      return (
-        <div className="p-20 text-center text-muted-foreground">
-          {s.message || "Streaming provider error."}
+    const errMsg =
+      s.reason === "provider-error"
+        ? s.message || "The video stream server couldn't be reached right now."
+        : "This episode isn't available to stream yet.";
+    return (
+      <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
+        <p className="text-base font-medium text-foreground">Playback unavailable</p>
+        <p className="mt-1.5 text-sm text-muted-foreground">{errMsg}</p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          {s.reason === "provider-error" && (
+            <Button
+              variant="hero"
+              disabled={stream.isFetching}
+              onClick={() => setRefreshNonce((n) => n + 1)}
+            >
+              <RefreshCw className={`size-4 ${stream.isFetching ? "animate-spin" : ""}`} />
+              {stream.isFetching ? "Retrying…" : "Try again"}
+            </Button>
+          )}
+          <Button asChild variant="glass">
+            <Link to="/series/$slug" params={{ slug: e.series.slug }}>
+              Back to series
+            </Link>
+          </Button>
         </div>
-      );
-    }
-    return <div className="p-20 text-center">This episode isn&apos;t available to stream yet.</div>;
+      </div>
+    );
   }
 
   const list = [...(e.series.episodes ?? [])].sort((a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number);

@@ -1589,8 +1589,8 @@ export async function getAxisStream(params: {
           ? `/api/tv/${encodeURIComponent(cleanPath)}?season=${season}&episode=${episode}`
           : `/api/movie/${encodeURIComponent(cleanPath)}`;
       const raw = await axisFetchJson<Record<string, unknown>>(endpoint, {
-        retries: 2,
-        timeoutMs: 30_000,
+        retries: 1,
+        timeoutMs: 12_000,
       });
       const qualities = (Array.isArray(raw["qualities"]) ? raw["qualities"] : [])
         .map(normalizeQuality)

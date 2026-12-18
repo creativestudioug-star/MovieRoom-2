@@ -803,6 +803,19 @@ export function attachMunowatchApiKeyIfNeeded(
  * - Attaches `?api_key=...` strictly on Munowatch API-origin hops and follows off-origin
  *   redirects manually so the API key never leaks to third-party CDNs.
  */
+const MUNOWATCH_MEDIA_HOP_TIMEOUT_MS = 15_000;
+
+function combineMediaAbortSignals(callerSignal?: AbortSignal): AbortSignal {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    const timeoutSignal = AbortSignal.timeout(MUNOWATCH_MEDIA_HOP_TIMEOUT_MS);
+    if (callerSignal && typeof AbortSignal.any === "function") {
+      return AbortSignal.any([callerSignal, timeoutSignal]);
+    }
+    return timeoutSignal;
+  }
+  return callerSignal ?? new AbortController().signal;
+}
+
 export async function fetchMunowatchMediaSafe(
   mediaUrl: string,
   extraHeaders: Record<string, string>,
@@ -825,7 +838,7 @@ export async function fetchMunowatchMediaSafe(
       method,
       headers: hopHeaders,
       redirect: onApiOrigin ? "manual" : "follow",
-      signal,
+      signal: combineMediaAbortSignals(signal),
     });
     if (onApiOrigin) captureQuotaFromHeaders(res.headers);
 
@@ -848,7 +861,7 @@ export async function fetchMunowatchMediaSafe(
             method,
             headers: secondHeaders,
             redirect: "follow",
-            signal,
+            signal: combineMediaAbortSignals(signal),
           });
         }
       }
@@ -2059,12 +2072,21 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
 
 const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom 4x faster on slow links without wasting 256 KB
 const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
+const MUNOWATCH_WORKERS_MAX_PROXY_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB streaming chunks on Cloudflare Workers fetch 5–6 MB EOF moov atoms in 1 HTTP 206 round-trip
+
+function maxProxyChunkBytesForRuntime(): number {
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  return isWorkersRuntime
+    ? MUNOWATCH_WORKERS_MAX_PROXY_CHUNK_BYTES
+    : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
+}
 
 /**
  * Bounds incoming browser `Range` headers for the Munowatch server proxy so open-ended
  * requests (`Range: bytes=0-` or missing `Range`) fetch only a fast 64 KB initial probe
- * (letting EOF-moov MP4s jump to the moov atom immediately) and 3.5 MB `206 Partial Content`
- * chunks for subsequent slices without hitting serverless payload limits.
+ * (letting EOF-moov MP4s jump to the moov atom immediately) and runtime-appropriate
+ * `206 Partial Content` chunks (10 MB on Cloudflare Workers, 3.5 MB on Vercel/Node).
  */
 export function boundMunowatchProxyRange(rawRange: string | null | undefined): string {
   const trimmed = rawRange?.trim() ?? "";
@@ -2072,13 +2094,14 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
     return `bytes=0-${MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES - 1}`;
   }
 
+  const maxChunkBytes = maxProxyChunkBytesForRuntime();
+
   // Open-ended range: `bytes=START-`
   const openMatch = /^bytes=(\d+)-$/i.exec(trimmed);
   if (openMatch) {
     const start = Number(openMatch[1]);
     if (Number.isFinite(start) && start >= 0) {
-      const chunkSize =
-        start === 0 ? MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
+      const chunkSize = start === 0 ? MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES : maxChunkBytes;
       return `bytes=${start}-${start + chunkSize - 1}`;
     }
   }
@@ -2089,7 +2112,7 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
     const start = Number(boundedMatch[1]);
     const end = Number(boundedMatch[2]);
     if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end >= start) {
-      const maxEnd = start + MUNOWATCH_MAX_PROXY_CHUNK_BYTES - 1;
+      const maxEnd = start + maxChunkBytes - 1;
       return `bytes=${start}-${Math.min(end, maxEnd)}`;
     }
   }
@@ -2932,6 +2955,9 @@ let ephemeralDevMunowatchSecret: string | null = null;
 let warnedMissingExplicitTicketSecret = false;
 
 function isServerlessProductionRuntime(): boolean {
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
+    return true;
+  }
   if (typeof process === "undefined" || !process.env) return false;
   if (process.env["VITEST"]) return false;
   return (

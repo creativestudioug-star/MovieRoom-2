@@ -35,6 +35,7 @@ import {
   selectAdaptiveMp4Quality,
   type PlaybackTelemetryContext,
 } from "@/lib/playback-metrics";
+import { logPlaybackStage } from "@/lib/playback-diagnostics";
 import type { StreamAudioSource } from "@/lib/stream.functions";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
@@ -162,8 +163,8 @@ export function VideoPlayer({
   subtitleUrl?: string | null;
   subtitleLabel?: string | null;
   onProgress?: (position: number, duration: number) => void;
-  /** Optional callback invoked when a direct expiring link fails mid-playback so the host route can fetch a fresh URL. */
-  onSourceExpired?: (() => Promise<void> | void) | undefined;
+  /** Optional callback invoked when a direct expiring link fails mid-playback so the host route can fetch a fresh URL. Return `false` if refreshes are exhausted. */
+  onSourceExpired?: (() => Promise<boolean | void> | boolean | void) | undefined;
   next?: { label: string; episodeId: string } | undefined;
   /** Optional arbitrary link for "Up next" (used by YoCinema Axis TV episodes). */
   nextHref?: { label: string; href: string } | undefined;
@@ -195,6 +196,9 @@ export function VideoPlayer({
   const networkStallTimer = useRef<number | undefined>(undefined);
   const persistentStallTimer = useRef<number | undefined>(undefined);
   const longBufferingTimer = useRef<number | undefined>(undefined);
+  const sourceRefreshTimer = useRef<number | undefined>(undefined);
+  const playAttemptInFlightRef = useRef(false);
+  const autoplayBlockedRef = useRef(false);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
   const lastKnownTimeRef = useRef(0);
@@ -229,6 +233,7 @@ export function VideoPlayer({
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [autoplayMuted, setAutoplayMuted] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [selectedAudioTrack, setSelectedAudioTrack] = useState<string>("primary");
   const [activeAltAudioId, setActiveAltAudioId] = useState<string | null>(null);
@@ -343,6 +348,9 @@ export function VideoPlayer({
     setAudioLostBanner(false);
     setAudioRecovering(false);
     setAutoplayMuted(false);
+    autoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
+    window.clearTimeout(sourceRefreshTimer.current);
     setAutoHlsHeight(null);
     reportedFailureKeysRef.current.clear();
     if (!isLive) {
@@ -657,23 +665,200 @@ export function VideoPlayer({
   }, []);
 
   // Attempt unmuted playback first; if blocked by browser autoplay policy, start muted with a clear unmute button
-  const attemptPlayWithAudio = useCallback((v: HTMLVideoElement) => {
-    const desiredVolume = volumeRef.current > 0 ? volumeRef.current : 1;
-    v.volume = desiredVolume;
-    v.muted = mutedRef.current;
-    const playPromise = v.play();
-    if (!playPromise || typeof playPromise.catch !== "function") return;
-    playPromise.catch((err: unknown) => {
-      const name = err instanceof Error ? err.name : "";
-      if (name === "NotAllowedError" && !v.muted) {
-        v.muted = true;
-        mutedRef.current = true;
-        setMuted(true);
-        setAutoplayMuted(true);
-        void v.play().catch(() => {});
-      }
-    });
-  }, []);
+  const failPlayback = useCallback(
+    (errCode: string, userMessage: string) => {
+      window.clearTimeout(stallTimer.current);
+      window.clearTimeout(retryTimer.current);
+      window.clearTimeout(sourceRefreshTimer.current);
+      window.clearTimeout(bufferingDelayTimer.current);
+      window.clearTimeout(networkStallTimer.current);
+      window.clearTimeout(persistentStallTimer.current);
+      window.clearTimeout(longBufferingTimer.current);
+      logPlaybackStage({
+        stage: "playback_failed",
+        startedAtPerf: loadStartPerfRef.current,
+        src: activeSrc,
+        video: video.current,
+        level: "error",
+        detail: { errCode, message: userMessage },
+      });
+      reportPlaybackMetric({
+        kind: "error",
+        provider: telemetryCtxRef.current?.provider ?? "unknown",
+        format: /\.m3u8($|\?)/i.test(activeSrc) ? "hls" : "mp4",
+        streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
+        playerInitMs: playerInitMsRef.current,
+        rebufferCount: rebufferCountRef.current,
+        rebufferDurationMs: rebufferDurationMsRef.current,
+        resolution: activeResolutionRef.current,
+        errorCode: errCode,
+      });
+      setLoading(false);
+      setRetrying(false);
+      setLongBuffering(false);
+      setError(userMessage);
+    },
+    [activeSrc],
+  );
+
+  const requestSourceRefresh = useCallback(
+    (reason: string, fallbackErrorMessage: string): boolean => {
+      if (!onSourceExpired || sourceExpiredTriggeredRef.current) return false;
+      sourceExpiredTriggeredRef.current = true;
+      setRetrying(true);
+      setLoading(true);
+      logPlaybackStage({
+        stage: "source_refresh",
+        startedAtPerf: loadStartPerfRef.current,
+        src: activeSrc,
+        video: video.current,
+        detail: { reason },
+      });
+      window.clearTimeout(sourceRefreshTimer.current);
+      sourceRefreshTimer.current = window.setTimeout(() => {
+        if (!hasFirstFrameRef.current || !video.current || video.current.readyState < 2) {
+          failPlayback("source_refresh_timeout", fallbackErrorMessage);
+        }
+      }, 14_000);
+      void Promise.resolve(onSourceExpired())
+        .then((accepted) => {
+          if (accepted === false) {
+            window.clearTimeout(sourceRefreshTimer.current);
+            failPlayback("source_refresh_exhausted", fallbackErrorMessage);
+          }
+        })
+        .catch(() => {
+          window.clearTimeout(sourceRefreshTimer.current);
+          failPlayback("source_refresh_failed", fallbackErrorMessage);
+        });
+      return true;
+    },
+    [activeSrc, failPlayback, onSourceExpired],
+  );
+
+  const attemptPlayWithAudio = useCallback(
+    (v: HTMLVideoElement, trigger = "initial") => {
+      if (playAttemptInFlightRef.current) return;
+      const desiredVolume = volumeRef.current > 0 ? volumeRef.current : 1;
+      v.volume = desiredVolume;
+      v.muted = mutedRef.current;
+      logPlaybackStage({
+        stage: "play_attempt",
+        startedAtPerf: loadStartPerfRef.current,
+        src: activeSrc,
+        video: v,
+        detail: { trigger, muted: v.muted },
+      });
+      const playPromise = v.play();
+      if (!playPromise || typeof playPromise.then !== "function") return;
+      playAttemptInFlightRef.current = true;
+      playPromise
+        .then(() => {
+          playAttemptInFlightRef.current = false;
+          autoplayBlockedRef.current = false;
+          setAutoplayBlocked(false);
+          logPlaybackStage({
+            stage: "play_resolved",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: v,
+            detail: { trigger, muted: v.muted },
+          });
+        })
+        .catch((err: unknown) => {
+          const name = err instanceof Error ? err.name : "UnknownPlayError";
+          const msg = err instanceof Error ? err.message : String(err);
+          logPlaybackStage({
+            stage: "play_rejected",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: v,
+            detail: { trigger, name, message: msg, muted: v.muted },
+          });
+          if (name === "NotAllowedError") {
+            if (!v.muted) {
+              v.muted = true;
+              mutedRef.current = true;
+              setMuted(true);
+              setAutoplayMuted(true);
+              const mutedAttempt = v.play();
+              if (mutedAttempt && typeof mutedAttempt.then === "function") {
+                mutedAttempt
+                  .then(() => {
+                    playAttemptInFlightRef.current = false;
+                    autoplayBlockedRef.current = false;
+                    setAutoplayBlocked(false);
+                    logPlaybackStage({
+                      stage: "play_resolved",
+                      startedAtPerf: loadStartPerfRef.current,
+                      src: activeSrc,
+                      video: v,
+                      detail: { trigger: `${trigger}_muted_fallback`, muted: true },
+                    });
+                  })
+                  .catch((mutedErr: unknown) => {
+                    playAttemptInFlightRef.current = false;
+                    const mutedName = mutedErr instanceof Error ? mutedErr.name : "UnknownPlayError";
+                    logPlaybackStage({
+                      stage: "play_rejected",
+                      startedAtPerf: loadStartPerfRef.current,
+                      src: activeSrc,
+                      video: v,
+                      detail: { trigger: `${trigger}_muted_fallback`, name: mutedName, muted: true },
+                    });
+                    if (mutedName === "NotAllowedError") {
+                      v.muted = false;
+                      mutedRef.current = false;
+                      setMuted(false);
+                      setAutoplayMuted(false);
+                      autoplayBlockedRef.current = true;
+                      setAutoplayBlocked(true);
+                      wantsToPlayRef.current = false;
+                      logPlaybackStage({
+                        stage: "autoplay_blocked",
+                        startedAtPerf: loadStartPerfRef.current,
+                        src: activeSrc,
+                        video: v,
+                        level: "warn",
+                        detail: { trigger: `${trigger}_muted_fallback` },
+                      });
+                      if (v.readyState >= 1) {
+                        window.clearTimeout(stallTimer.current);
+                        setLoading(false);
+                        setRetrying(false);
+                        setShowUi(true);
+                      }
+                    }
+                  });
+                return;
+              }
+            }
+            playAttemptInFlightRef.current = false;
+            setAutoplayMuted(false);
+            autoplayBlockedRef.current = true;
+            setAutoplayBlocked(true);
+            wantsToPlayRef.current = false;
+            logPlaybackStage({
+              stage: "autoplay_blocked",
+              startedAtPerf: loadStartPerfRef.current,
+              src: activeSrc,
+              video: v,
+              level: "warn",
+              detail: { trigger },
+            });
+            if (v.readyState >= 1) {
+              window.clearTimeout(stallTimer.current);
+              setLoading(false);
+              setRetrying(false);
+              setShowUi(true);
+            }
+            return;
+          }
+          playAttemptInFlightRef.current = false;
+        });
+    },
+    [activeSrc],
+  );
 
   // Load source with preloaded hls.js, fast ABR startup, automatic fallbackUrl failover, and resilient audio recovery
   useEffect(() => {
@@ -684,8 +869,12 @@ export function VideoPlayer({
     let cancelled = false;
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
+    window.clearTimeout(sourceRefreshTimer.current);
     window.clearTimeout(bufferingDelayTimer.current);
     window.clearTimeout(networkStallTimer.current);
+    playAttemptInFlightRef.current = false;
+    autoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
     setError(null);
     setRetrying(false);
     setLoading(true);
@@ -724,6 +913,76 @@ export function VideoPlayer({
     maxWatchedRef.current = Math.max(maxWatchedRef.current, startTarget);
 
     const nativeHlsSupported = isHls && Boolean(v.canPlayType("application/vnd.apple.mpegurl"));
+    const nextFallbackIdx = fallbackIndex + 1;
+    const hasMoreFallbacks = !activeAltAudioId && nextFallbackIdx < orderedFallbacks.length;
+
+    // Post-metadata first-frame watchdog: prevents the exact "duration appeared (e.g. 1:38:44)
+    // but player remains stuck on Connecting to video stream…" freeze when initial media frames
+    // stall or play() never progressed past HAVE_METADATA (readyState === 1).
+    const armFirstFrameWatchdog = () => {
+      window.clearTimeout(stallTimer.current);
+      if (cancelled || hasFirstFrameRef.current || autoplayBlockedRef.current) return;
+      stallTimer.current = window.setTimeout(() => {
+        const cur = video.current;
+        if (cancelled || !cur || hasFirstFrameRef.current) return;
+        logPlaybackStage({
+          stage: "first_frame_watchdog",
+          startedAtPerf: loadStartPerfRef.current,
+          src: activeSrc,
+          video: cur,
+          detail: {
+            fallbackIndex,
+            fallbacksTotal: orderedFallbacks.length,
+            autoplayBlocked: autoplayBlockedRef.current,
+            wantsToPlay: wantsToPlayRef.current,
+          },
+        });
+        if (cur.readyState >= 2) {
+          if (cur.paused && wantsToPlayRef.current && !autoplayBlockedRef.current) {
+            attemptPlayWithAudio(cur, "first_frame_watchdog");
+          }
+          setHasFirstFrame(true);
+          setLoading(false);
+          setRetrying(false);
+          return;
+        }
+        if (autoplayBlockedRef.current) {
+          setLoading(false);
+          setRetrying(false);
+          setShowUi(true);
+          return;
+        }
+        if (hasMoreFallbacks) {
+          logPlaybackStage({
+            stage: "failover",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: cur,
+            detail: { reason: "post_metadata_first_frame_timeout", nextFallbackIdx },
+          });
+          reportPlaybackFailureToServer(
+            activeSrc,
+            "first_frame_timeout",
+            "Video metadata loaded but initial frames stalled for 12s; failing over to backup source.",
+          );
+          setRetrying(true);
+          setFallbackIndex(nextFallbackIdx);
+          return;
+        }
+        if (
+          requestSourceRefresh(
+            "post_metadata_first_frame_timeout",
+            "Video loaded metadata but couldn't buffer initial frames. Check your connection and try again.",
+          )
+        ) {
+          return;
+        }
+        failPlayback(
+          "first_frame_timeout",
+          "Video loaded metadata but couldn't buffer initial frames. Check your connection and try again.",
+        );
+      }, 12_000);
+    };
 
     const seek = () => {
       window.clearTimeout(stallTimer.current);
@@ -739,48 +998,96 @@ export function VideoPlayer({
           // Ignore seek errors before media is seekable
         }
       }
+      if (autoplayBlockedRef.current) {
+        setLoading(false);
+        setRetrying(false);
+        setShowUi(true);
+        return;
+      }
+      // Critical recovery: if the initial play() at readyState===0 failed transiently (e.g. AbortError
+      // while the browser sought to the EOF moov atom), retry play() now that metadata is ready so
+      // Safari/Chrome do not stop buffering mdat frames in a paused state.
+      if (v.paused && wantsToPlayRef.current) {
+        attemptPlayWithAudio(v, "loadedmetadata");
+      }
+      if (v.readyState < 2 && !hasFirstFrameRef.current) {
+        armFirstFrameWatchdog();
+      }
     };
 
     // Track whether the CDN is actively delivering bytes (e.g. downloading an EOF `moov` atom on a
-    // 1–3 GB non-faststart MP4). Fail over fast at 5s when ZERO bytes arrive (dead/blocked host),
-    // but allow a 14s grace window when bytes are actively streaming so we don't abort a healthy
-    // direct BunnyCDN download right before `loadedmetadata` and restart from scratch via the proxy.
+    // 1–3 GB non-faststart MP4). Fail over fast at 6s when ZERO bytes arrive (dead/blocked host),
+    // allow up to 15s when bytes are actively streaming, and ALWAYS run a terminal watchdog even on
+    // the final/only source so the spinner can never hang indefinitely.
     let receivedProgress = false;
     const markStartupProgress = () => {
       receivedProgress = true;
     };
     v.addEventListener("progress", markStartupProgress);
 
-    const nextFallbackIdx = fallbackIndex + 1;
-    if (!activeAltAudioId && nextFallbackIdx < orderedFallbacks.length) {
-      stallTimer.current = window.setTimeout(() => {
-        if (!cancelled && video.current && video.current.readyState < 1) {
-          const activelyDownloading =
-            receivedProgress || video.current.buffered.length > 0;
-          if (activelyDownloading && !isHls) {
-            stallTimer.current = window.setTimeout(() => {
-              if (!cancelled && video.current && video.current.readyState < 1) {
-                reportPlaybackFailureToServer(
-                  activeSrc,
-                  "startup_timeout",
-                  "CDN took longer than 14 seconds to deliver video metadata; failing over to authorized backup source.",
-                );
-                setRetrying(true);
-                setFallbackIndex(nextFallbackIdx);
-              }
-            }, 9_000);
+    const handleStartupTimeout = (reason: string, message: string) => {
+      if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
+        return;
+      }
+      if (hasMoreFallbacks) {
+        logPlaybackStage({
+          stage: "failover",
+          startedAtPerf: loadStartPerfRef.current,
+          src: activeSrc,
+          video: video.current,
+          detail: { reason, nextFallbackIdx },
+        });
+        reportPlaybackFailureToServer(activeSrc, reason, message);
+        setRetrying(true);
+        setFallbackIndex(nextFallbackIdx);
+        return;
+      }
+      reportPlaybackFailureToServer(activeSrc, reason, message);
+      if (
+        requestSourceRefresh(
+          reason,
+          "The video stream took too long to respond. Tap Retry playback to try again.",
+        )
+      ) {
+        return;
+      }
+      failPlayback(
+        reason,
+        "The video stream took too long to respond. Tap Retry playback to try again.",
+      );
+    };
+
+    stallTimer.current = window.setTimeout(() => {
+      if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
+        return;
+      }
+      if (video.current.readyState >= 1) {
+        // Metadata arrived already; arm the post-metadata first-frame watchdog if needed
+        armFirstFrameWatchdog();
+        return;
+      }
+      const activelyDownloading = receivedProgress || video.current.buffered.length > 0;
+      if ((activelyDownloading && !isHls) || !hasMoreFallbacks) {
+        stallTimer.current = window.setTimeout(() => {
+          if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
             return;
           }
-          reportPlaybackFailureToServer(
-            activeSrc,
+          if (video.current.readyState >= 1) {
+            armFirstFrameWatchdog();
+            return;
+          }
+          handleStartupTimeout(
             "startup_timeout",
-            "CDN failed to deliver metadata within 5 seconds; failing over to authorized backup source.",
+            "Stream took longer than 15 seconds to deliver video metadata.",
           );
-          setRetrying(true);
-          setFallbackIndex(nextFallbackIdx);
-        }
-      }, 5_000);
-    }
+        }, 9_000);
+        return;
+      }
+      handleStartupTimeout(
+        "startup_timeout",
+        "CDN failed to deliver metadata within 6 seconds; failing over to authorized backup source.",
+      );
+    }, 6_000);
 
     if (isHls && !nativeHlsSupported) {
       let localHls: Hls | null = null;
@@ -987,12 +1294,25 @@ export function VideoPlayer({
     // Use aggressive preloading on explicit watch pages so browsers pipeline Range reads immediately.
     v.preload = "auto";
     v.src = activeSrc;
+    logPlaybackStage({
+      stage: "source_attached",
+      startedAtPerf: loadStartPerfRef.current,
+      src: activeSrc,
+      video: v,
+      detail: {
+        mode: nativeHlsSupported ? "native-hls" : "progressive-mp4",
+        fallbackIndex,
+        fallbacksTotal: orderedFallbacks.length,
+        resumeTarget,
+      },
+    });
     v.addEventListener("loadedmetadata", seek, { once: true });
-    attemptPlayWithAudio(v);
+    attemptPlayWithAudio(v, "source_attached");
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer.current);
       window.clearTimeout(stallTimer.current);
+      window.clearTimeout(sourceRefreshTimer.current);
       window.clearTimeout(bufferingDelayTimer.current);
       window.clearTimeout(networkStallTimer.current);
       window.clearTimeout(persistentStallTimer.current);
@@ -1002,7 +1322,7 @@ export function VideoPlayer({
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, activeAltAudioId, orderedFallbacks, fallbackIndex, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks, reportPlaybackFailureToServer]);
+  }, [activeSrc, activeAltAudioId, orderedFallbacks, fallbackIndex, isLive, locked, reloadNonce, attemptPlayWithAudio, syncNativeAudioTracks, reportPlaybackFailureToServer, failPlayback, requestSourceRefresh]);
 
   useEffect(() => {
     const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
@@ -1385,6 +1705,15 @@ export function VideoPlayer({
   }, [duration, isFreePreview, locked, notifySeekBlocked]);
 
   const handleRetryPlayback = useCallback(() => {
+    window.clearTimeout(stallTimer.current);
+    window.clearTimeout(retryTimer.current);
+    window.clearTimeout(sourceRefreshTimer.current);
+    mp4RetryCountRef.current = 0;
+    sourceExpiredTriggeredRef.current = false;
+    autoplayBlockedRef.current = false;
+    setAutoplayBlocked(false);
+    setFallbackIndex(-1);
+    setRetryAttemptUi(0);
     setError(null);
     setRetrying(false);
     setLoading(true);
@@ -1768,17 +2097,16 @@ export function VideoPlayer({
       setFallbackIndex((idx) => idx + 1);
       return;
     }
-    if (onSourceExpired && !sourceExpiredTriggeredRef.current) {
-      sourceExpiredTriggeredRef.current = true;
-      setRetrying(true);
-      setLoading(true);
-      void Promise.resolve(onSourceExpired()).catch(() => {});
+    if (
+      requestSourceRefresh(
+        "range_reconnect_exhausted",
+        "The video stream stalled. Tap Retry playback to reconnect.",
+      )
+    ) {
       return;
     }
-    setRetrying(true);
-    setLoading(true);
-    setReloadNonce((n) => n + 1);
-  }, [fallbackIndex, orderedFallbacks.length, onSourceExpired]);
+    failPlayback("range_reconnect_exhausted", "The video stream stalled. Tap Retry playback to reconnect.");
+  }, [fallbackIndex, orderedFallbacks.length, requestSourceRefresh, failPlayback]);
 
   const containerDimensions =
     pseudoFull && viewportSize
@@ -1817,22 +2145,54 @@ export function VideoPlayer({
         onDoubleClick={() => {
           if (lastPointerTypeRef.current !== "touch") void toggleFull();
         }}
+        onLoadStart={(e) => {
+          logPlaybackStage({
+            stage: "loadstart",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+          });
+        }}
+        onSuspend={(e) => {
+          logPlaybackStage({
+            stage: "suspend",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+          });
+        }}
+        onEmptied={(e) => {
+          logPlaybackStage({
+            stage: "emptied",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+          });
+        }}
         onPlay={(e) => {
           if (locked) {
             e.currentTarget.pause();
             return;
           }
+          autoplayBlockedRef.current = false;
+          setAutoplayBlocked(false);
           wantsToPlayRef.current = true;
           setPlaying(true);
           setEnded(false);
           setRetrying(false);
           scheduleAutoHide();
         }}
-        onPause={() => {
+        onPause={(e) => {
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
           window.clearTimeout(longBufferingTimer.current);
+          logPlaybackStage({
+            stage: "pause",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+          });
           setPlaying(false);
           setLoading(false);
           setLongBuffering(false);
@@ -1840,7 +2200,14 @@ export function VideoPlayer({
           window.clearTimeout(hideTimer.current);
           save(true);
         }}
-        onWaiting={() => {
+        onWaiting={(e) => {
+          logPlaybackStage({
+            stage: "waiting",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+            detail: { hasFirstFrame: hasFirstFrameRef.current },
+          });
           if (!hasFirstFrameRef.current) {
             setLoading(true);
             return;
@@ -1868,7 +2235,14 @@ export function VideoPlayer({
             }
           }, 350);
         }}
-        onStalled={() => {
+        onStalled={(e) => {
+          logPlaybackStage({
+            stage: "stalled",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+            detail: { hasFirstFrame: hasFirstFrameRef.current },
+          });
           if (locked || !wantsToPlayRef.current) return;
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
@@ -1894,10 +2268,19 @@ export function VideoPlayer({
         }}
         onPlaying={(e) => {
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(sourceRefreshTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
           window.clearTimeout(longBufferingTimer.current);
+          autoplayBlockedRef.current = false;
+          setAutoplayBlocked(false);
+          logPlaybackStage({
+            stage: "playing",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+          });
           if (rebufferStartedAtRef.current !== null) {
             rebufferDurationMsRef.current += Math.max(0, Date.now() - rebufferStartedAtRef.current);
             rebufferStartedAtRef.current = null;
@@ -1918,28 +2301,63 @@ export function VideoPlayer({
               resolution: activeResolutionRef.current ?? (e.currentTarget.videoHeight || undefined),
             });
           }
+          hasFirstFrameRef.current = true;
           setHasFirstFrame(true);
           setLoading(false);
           setLongBuffering(false);
           setRetrying(false);
           syncNativeAudioTracks(e.currentTarget);
         }}
-        onCanPlay={() => {
+        onCanPlay={(e) => {
+          const el = e.currentTarget;
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(sourceRefreshTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
           window.clearTimeout(longBufferingTimer.current);
+          logPlaybackStage({
+            stage: "canplay",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: el,
+          });
           setLoading(false);
           setLongBuffering(false);
           setRetrying(false);
+          if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+            attemptPlayWithAudio(el, "canplay");
+          }
+        }}
+        onCanPlayThrough={(e) => {
+          const el = e.currentTarget;
+          logPlaybackStage({
+            stage: "canplaythrough",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: el,
+          });
+          setLoading(false);
+          setLongBuffering(false);
+          setRetrying(false);
+          if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+            attemptPlayWithAudio(el, "canplaythrough");
+          }
         }}
         onLoadedData={(e) => {
+          const el = e.currentTarget;
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(sourceRefreshTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(persistentStallTimer.current);
           window.clearTimeout(longBufferingTimer.current);
-          if (e.currentTarget.readyState >= 2) {
+          logPlaybackStage({
+            stage: "loadeddata",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: el,
+          });
+          if (el.readyState >= 2) {
             if (!startupReportedRef.current) {
               startupReportedRef.current = true;
               const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -1953,13 +2371,17 @@ export function VideoPlayer({
                 streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
                 playerInitMs: playerInitMsRef.current ?? Math.max(0, Math.round(now - loadStartPerfRef.current)),
                 timeToFirstFrameMs: ttff,
-                resolution: activeResolutionRef.current ?? (e.currentTarget.videoHeight || undefined),
+                resolution: activeResolutionRef.current ?? (el.videoHeight || undefined),
               });
             }
+            hasFirstFrameRef.current = true;
             setHasFirstFrame(true);
             setLoading(false);
             setLongBuffering(false);
             setRetrying(false);
+            if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+              attemptPlayWithAudio(el, "loadeddata");
+            }
           }
         }}
         onEnded={() => {
@@ -1971,16 +2393,37 @@ export function VideoPlayer({
           if (next?.episodeId) warmEpisodeStream(next.episodeId);
         }}
         onLoadedMetadata={(e) => {
-          window.clearTimeout(stallTimer.current);
+          const el = e.currentTarget;
           if (playerInitMsRef.current === undefined) {
             const now = typeof performance !== "undefined" ? performance.now() : Date.now();
             playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
           }
-          if (!activeResolutionRef.current && e.currentTarget.videoHeight > 0) {
-            activeResolutionRef.current = e.currentTarget.videoHeight;
+          if (!activeResolutionRef.current && el.videoHeight > 0) {
+            activeResolutionRef.current = el.videoHeight;
           }
-          setDuration(e.currentTarget.duration);
-          syncNativeAudioTracks(e.currentTarget);
+          setDuration(el.duration);
+          syncNativeAudioTracks(el);
+          logPlaybackStage({
+            stage: "loadedmetadata",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: el,
+            detail: {
+              videoWidth: el.videoWidth,
+              videoHeight: el.videoHeight,
+              autoplayBlocked: autoplayBlockedRef.current,
+            },
+          });
+          if (autoplayBlockedRef.current) {
+            window.clearTimeout(stallTimer.current);
+            setLoading(false);
+            setRetrying(false);
+            setShowUi(true);
+            return;
+          }
+          if (el.paused && wantsToPlayRef.current && !locked && !ended) {
+            attemptPlayWithAudio(el, "onLoadedMetadata");
+          }
         }}
         onVolumeChange={(e) => {
           const el = e.currentTarget;
@@ -1991,12 +2434,29 @@ export function VideoPlayer({
             audioBaselineRef.current = null;
           }
         }}
-        onSeeked={() => {
+        onSeeked={(e) => {
+          const el = e.currentTarget;
           audioBaselineRef.current = null;
+          logPlaybackStage({
+            stage: "seeked",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: el,
+          });
+          if (el.readyState >= 2 && !hasFirstFrameRef.current) {
+            hasFirstFrameRef.current = true;
+            setHasFirstFrame(true);
+            setLoading(false);
+            setRetrying(false);
+            if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+              attemptPlayWithAudio(el, "seeked");
+            }
+          }
         }}
         onError={(e) => {
           if (locked || hlsRef.current) return;
           window.clearTimeout(stallTimer.current);
+          window.clearTimeout(sourceRefreshTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           if (activeAltAudioId) {
@@ -2025,6 +2485,15 @@ export function VideoPlayer({
               : mediaErrCode === 2
                 ? "Network error while reading video byte range from CDN."
                 : "Playback error detected on direct CDN stream.");
+
+          logPlaybackStage({
+            stage: "media_error",
+            startedAtPerf: loadStartPerfRef.current,
+            src: activeSrc,
+            video: e.currentTarget,
+            level: "error",
+            detail: { errCodeStr, errMsgStr, fallbackIndex, fallbacksTotal: orderedFallbacks.length },
+          });
 
           // Report broken/expired URL diagnostics asynchronously to Admin Streaming Dashboard
           reportPlaybackFailureToServer(activeSrc, errCodeStr, errMsgStr);
@@ -2072,33 +2541,20 @@ export function VideoPlayer({
             return;
           }
 
-          // 3. Request fresh authorized playback URL if host route supports refresh (e.g. expired signed link)
-          if (onSourceExpired && !sourceExpiredTriggeredRef.current) {
-            sourceExpiredTriggeredRef.current = true;
-            setRetrying(true);
-            setLoading(true);
-            void Promise.resolve(onSourceExpired()).catch(() => {
-              setLoading(false);
-              setRetrying(false);
-              setError("This video couldn't be loaded right now. Check your connection and retry.");
-            });
+          // 4. Request fresh authorized playback URL if host route supports refresh (e.g. expired signed link)
+          if (
+            requestSourceRefresh(
+              errCodeStr,
+              "This video couldn't be loaded right now. Check your connection and retry.",
+            )
+          ) {
             return;
           }
 
-          reportPlaybackMetric({
-            kind: "error",
-            provider: telemetryCtxRef.current?.provider ?? "unknown",
-            format: /\.m3u8($|\?)/i.test(activeSrc) ? "hls" : "mp4",
-            streamFetchMs: telemetryCtxRef.current?.streamFetchMs,
-            playerInitMs: playerInitMsRef.current,
-            rebufferCount: rebufferCountRef.current,
-            rebufferDurationMs: rebufferDurationMsRef.current,
-            resolution: activeResolutionRef.current,
-            errorCode: errCodeStr,
-          });
-          setLoading(false);
-          setRetrying(false);
-          setError("This video couldn't be loaded right now. Check your connection and retry.");
+          failPlayback(
+            errCodeStr,
+            "This video couldn't be loaded right now. Check your connection and retry.",
+          );
         }}
         onSeeking={(e) => {
           if (!isFreePreview) return;
@@ -2112,6 +2568,18 @@ export function VideoPlayer({
         }}
         onTimeUpdate={(e) => {
           const v = e.currentTarget;
+          if (!v.paused && v.readyState >= 2 && v.currentTime > 0 && !hasFirstFrameRef.current) {
+            hasFirstFrameRef.current = true;
+            setHasFirstFrame(true);
+            setLoading(false);
+            setPlaying(true);
+            autoplayBlockedRef.current = false;
+            setAutoplayBlocked(false);
+            if (stallTimer.current) {
+              window.clearTimeout(stallTimer.current);
+              stallTimer.current = undefined;
+            }
+          }
           if (isFreePreview) {
             const ceiling = Math.min(FREE_PREVIEW_SECONDS, maxWatchedRef.current + 2.5);
             if (v.currentTime > ceiling) {
@@ -2246,8 +2714,37 @@ export function VideoPlayer({
         )
       )}
 
+      {/* Explicit Play overlay when browser autoplay policy pauses video after metadata loads */}
+      {autoplayBlocked && !playing && !loading && !error && !locked && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45">
+          <button
+            type="button"
+            data-testid="autoplay-blocked-play-btn"
+            onClick={(e) => {
+              e.stopPropagation();
+              autoplayBlockedRef.current = false;
+              setAutoplayBlocked(false);
+              wantsToPlayRef.current = true;
+              const v = video.current;
+              if (v) {
+                v.muted = false;
+                mutedRef.current = false;
+                setMuted(false);
+                setAutoplayMuted(false);
+                attemptPlayWithAudio(v, "user_tap_play");
+              }
+            }}
+            aria-label="Play video"
+            className="pointer-events-auto inline-flex items-center gap-3 rounded-full bg-primary px-6 py-3.5 text-sm font-semibold text-primary-foreground shadow-xl transition hover:bg-primary/90 active:scale-95 sm:text-base"
+          >
+            <Play className="size-5 fill-current" />
+            Tap to play
+          </button>
+        </div>
+      )}
+
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
-      {!loading && !error && !locked && (
+      {!loading && !error && !locked && !autoplayBlocked && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-7 transition-opacity duration-200 sm:hidden",

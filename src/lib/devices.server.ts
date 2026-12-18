@@ -238,7 +238,9 @@ async function getAdminClient() {
 
 export async function ensureDeviceSchema(): Promise<boolean> {
   if (_schemaVerified && _tablesAvailable) return true;
-  if (_inFlightDeviceCheck) return _inFlightDeviceCheck;
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (!isWorkersRuntime && _inFlightDeviceCheck) return _inFlightDeviceCheck;
 
   const runCheck = (async (): Promise<boolean> => {
     try {
@@ -270,6 +272,8 @@ export async function ensureDeviceSchema(): Promise<boolean> {
     _tablesAvailable = false;
     return false;
   })();
+
+  if (isWorkersRuntime) return runCheck;
 
   _inFlightDeviceCheck = runCheck.finally(() => {
     if (_inFlightDeviceCheck === runCheck) {

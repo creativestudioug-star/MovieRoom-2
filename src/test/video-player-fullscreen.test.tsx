@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, dehydrate, hydrate } from "@tanstack/react-query";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { PlayerLoading } from "@/components/ms/WatchGate";
@@ -177,5 +177,93 @@ describe("VideoPlayer mobile fullscreen & SSR hydration helpers", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the loading spinner and shows Tap to play when autoplay is blocked after metadata loads", async () => {
+    const notAllowed = Object.assign(new Error("play() failed because the user didn't interact"), {
+      name: "NotAllowedError",
+    });
+    HTMLMediaElement.prototype.play = vi.fn().mockRejectedValue(notAllowed);
+
+    const { container } = render(
+      <VideoPlayer src="https://munotech2.b-cdn.net/movies/sample.mp4" title="Autoplay Blocked Movie" />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", { value: 5924, configurable: true });
+    Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+
+    fireEvent.loadedMetadata(video);
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
+      expect(screen.getByTestId("autoplay-blocked-play-btn")).toBeTruthy();
+      expect(screen.queryByTestId("tap-to-unmute-btn")).toBeNull();
+      expect(screen.getByText(/1:38:44/)).toBeTruthy();
+    });
+
+    const diag = (window as Window & { __moviestreamPlaybackLog?: Array<{ stage: string }> })
+      .__moviestreamPlaybackLog;
+    expect(Array.isArray(diag)).toBe(true);
+    expect(diag?.some((e) => e.stage === "loadedmetadata")).toBe(true);
+    expect(diag?.some((e) => e.stage === "autoplay_blocked")).toBe(true);
+  });
+
+  it("retries play() on loadedmetadata when initial play() failed before metadata arrived", async () => {
+    const abortErr = Object.assign(new Error("The play() request was interrupted"), {
+      name: "AbortError",
+    });
+    const playMock = vi
+      .fn()
+      .mockRejectedValueOnce(abortErr)
+      .mockResolvedValue(undefined);
+    HTMLMediaElement.prototype.play = playMock;
+
+    const { container } = render(
+      <VideoPlayer src="https://munotech2.b-cdn.net/movies/sample.mp4" title="Paused Recovery Movie" />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "paused", { value: true, configurable: true });
+    Object.defineProperty(video, "duration", { value: 5924, configurable: true });
+    Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+
+    await waitFor(() => {
+      expect(playMock.mock.calls.length).toBeGreaterThanOrEqual(1);
+    });
+    const callsBeforeMetadata = playMock.mock.calls.length;
+
+    fireEvent.loadedMetadata(video);
+
+    await waitFor(() => {
+      expect(playMock.mock.calls.length).toBeGreaterThan(callsBeforeMetadata);
+    });
+  });
+
+  it("terminates the loading spinner with an actionable Retry error if no first frame arrives after loadedmetadata", async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(
+        <VideoPlayer src="https://munotech2.b-cdn.net/movies/stalled.mp4" title="Stalled After Metadata" />,
+      );
+
+      const video = container.querySelector("video") as HTMLVideoElement;
+      Object.defineProperty(video, "duration", { value: 5924, configurable: true });
+      Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+      Object.defineProperty(video, "paused", { value: false, configurable: true });
+
+      fireEvent.loadedMetadata(video);
+      expect(screen.getByTestId("player-loading-skeleton")).toBeTruthy();
+
+      // Advance past the post-metadata first-frame watchdog (12s)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+
+      expect(screen.queryByTestId("player-loading-skeleton")).toBeNull();
+      expect(screen.getByRole("button", { name: /Retry playback/i })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

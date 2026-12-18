@@ -305,7 +305,9 @@ async function runPromoSchemaSql(): Promise<{ ok: boolean; error: string | null 
 
 export async function ensurePromoSchema(options?: { force?: boolean }): Promise<boolean> {
   if (_schemaVerified && !options?.force) return true;
-  if (_inFlightSchemaCheck && !options?.force) return _inFlightSchemaCheck;
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (!isWorkersRuntime && _inFlightSchemaCheck && !options?.force) return _inFlightSchemaCheck;
 
   const task = (async () => {
     try {

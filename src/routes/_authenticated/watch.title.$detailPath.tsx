@@ -252,8 +252,12 @@ function WatchAxisTitlePage() {
     });
   }, [isAuthErr, detailPath, isTv, season, episode, search.title, navigate]);
 
+  const autoRefreshCountRef = useRef(0);
   const handleSourceExpired = useCallback(() => {
+    if (autoRefreshCountRef.current >= 2) return false;
+    autoRefreshCountRef.current += 1;
     setRefreshNonce((n) => n + 1);
+    return true;
   }, []);
 
   const subtitleTracks = useMemo(

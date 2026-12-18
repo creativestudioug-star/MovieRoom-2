@@ -280,8 +280,10 @@ export async function ensureReferralSchema(options?: { force?: boolean }): Promi
     return true;
   }
 
-  // Deduplicate concurrent in-flight checks, but NEVER permanently cache a failure
-  if (!force && _inFlightSchemaCheck) {
+  // Deduplicate concurrent in-flight checks on Node, but never share I/O Promises across Cloudflare Workers requests
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+  if (!force && !isWorkersRuntime && _inFlightSchemaCheck) {
     return _inFlightSchemaCheck;
   }
 

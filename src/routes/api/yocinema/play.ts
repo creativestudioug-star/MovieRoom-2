@@ -14,6 +14,20 @@ import {
 
 let ephemeralPlaybackSecret: string | null = null;
 
+function isWorkersOrProdRuntime(): boolean {
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
+    return true;
+  }
+  if (typeof process === "undefined" || !process.env) return false;
+  if (process.env["VITEST"]) return false;
+  return (
+    process.env["VERCEL"] === "1" ||
+    process.env["VERCEL_ENV"] === "production" ||
+    process.env["VERCEL_ENV"] === "preview" ||
+    process.env["NODE_ENV"] === "production"
+  );
+}
+
 function getPlaybackTicketSecret(): Buffer {
   const baseSecret =
     getServerEnv("PLAYBACK_TICKET_SECRET") ||
@@ -25,6 +39,11 @@ function getPlaybackTicketSecret(): Buffer {
       .createHmac("sha256", baseSecret)
       .update("moviestream:playback-ticket:v2")
       .digest();
+  }
+  if (isWorkersOrProdRuntime()) {
+    throw new Error(
+      "PLAYBACK_TICKET_SECRET (or SUPABASE_SERVICE_ROLE_KEY) must be configured in production/Cloudflare Workers.",
+    );
   }
   if (!ephemeralPlaybackSecret) {
     ephemeralPlaybackSecret = crypto.randomBytes(32).toString("hex");
@@ -232,7 +251,22 @@ async function handlePlay(request: Request): Promise<Response> {
   const reqStartedAt = Date.now();
   const u = new URL(request.url);
   const ticket = u.searchParams.get("ticket") ?? "";
-  const payload = verifyPlaybackTicket(ticket);
+  let payload: PlaybackTicketPayload | null = null;
+  try {
+    payload = verifyPlaybackTicket(ticket);
+  } catch (err) {
+    console.error("[YOCINEMA play proxy] ticket secret error:", err);
+    return new Response(
+      JSON.stringify({
+        error: "ticket_secret_unconfigured",
+        message: "Playback ticket verification is not configured on the server.",
+      }),
+      {
+        status: 500,
+        headers: { "content-type": "application/json", "cache-control": "no-store" },
+      },
+    );
+  }
   if (!payload) {
     logSecurityEvent({
       event: "video.invalid_ticket",
@@ -452,8 +486,11 @@ async function handlePlay(request: Request): Promise<Response> {
     if (isAbortError(err, request)) {
       return new Response(null, { status: 499 });
     }
+    const isTimeout = err instanceof Error && err.name === "TimeoutError";
     console.error("[YOCINEMA play proxy] error:", err);
-    return new Response("Playback unavailable", { status: 502 });
+    return new Response(isTimeout ? "Upstream media request timed out" : "Playback unavailable", {
+      status: isTimeout ? 504 : 502,
+    });
   }
 }
 

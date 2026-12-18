@@ -201,9 +201,12 @@ export async function handleAxisPosterRequest(
     });
   }
 
-  // 3. Deduplicate concurrent fetches for the same posterKey
+  // 3. Deduplicate concurrent fetches for the same posterKey (disabled on Cloudflare Workers
+  // to avoid cross-request I/O crashes when multiple requests await the same fetch Promise)
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
   const inFlight = getPosterInFlight();
-  let fetchPromise = inFlight.get(posterKey);
+  let fetchPromise = isWorkersRuntime ? undefined : inFlight.get(posterKey);
   if (!fetchPromise) {
     const initialSourceUrl = sourceUrl;
     fetchPromise = (async (): Promise<FetchedPosterResult> => {
@@ -266,12 +269,14 @@ export async function handleAxisPosterRequest(
         return { ok: false, status: 504, message: "Poster fetch timed out" };
       }
     })();
-    inFlight.set(posterKey, fetchPromise);
-    void fetchPromise.finally(() => {
-      if (inFlight.get(posterKey) === fetchPromise) {
-        inFlight.delete(posterKey);
-      }
-    });
+    if (!isWorkersRuntime) {
+      inFlight.set(posterKey, fetchPromise);
+      void fetchPromise.finally(() => {
+        if (inFlight.get(posterKey) === fetchPromise) {
+          inFlight.delete(posterKey);
+        }
+      });
+    }
   }
 
   const outcome = await fetchPromise;

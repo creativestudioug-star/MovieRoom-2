@@ -474,37 +474,16 @@ export const getStream = createServerFn({ method: "POST" })
     }
     const streamStartedAt = Date.now();
     const [
-      { assertProviderAccessForUserId },
       { supabaseAdmin },
       { verifyActiveSubscription, getRemainingPreviewSeconds },
     ] = await Promise.all([
-      import("./content-preference.server"),
       import("@/integrations/supabase/client.server"),
       import("./access.server"),
     ]);
 
-    // Start read-only subscription & preview checks in parallel with provider preference check
-    // (no SoftWatch/catalog/media lookup occurs until assertProviderAccessForUserId strictly passes).
+    // Start read-only subscription & preview checks immediately in parallel with stream lookup
     const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
     const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
-
-    try {
-      await assertProviderAccessForUserId(context.userId, "translated", {
-        requireChosen: true,
-        contextLabel: "getStream",
-      });
-    } catch (err) {
-      void accessPromise.catch(() => null);
-      void previewPromise.catch(() => null);
-      return {
-        ok: false,
-        reason: "provider-error",
-        message:
-          err instanceof Error
-            ? err.message
-            : "Switch to Translated Movies in Settings to play this title.",
-      };
-    }
 
     // Resolve slug or ID & published state in parallel with subscription, preview, media_sources, and watch_history checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
@@ -586,7 +565,15 @@ export const getStream = createServerFn({ method: "POST" })
         ).catch(() => ({ data: null })),
         new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
       ]);
-      const [acc, prev, bundle, histRes, liveHit] = await Promise.all([
+      const unpublishedModPromise = !HIDE_MUNOWATCH_CATALOG
+        ? import("./unpublished-movies.server")
+            .then(async (m) => ({
+              snap: await m.getUnpublishedMoviesSnapshot(),
+              isLiveMovieUnpublished: m.isLiveMovieUnpublished,
+            }))
+            .catch(() => null)
+        : Promise.resolve(null);
+      const [acc, prev, bundle, histRes, liveHit, unpublishedData] = await Promise.all([
         accessPromise,
         previewPromise,
         isLiveSlugHint
@@ -594,6 +581,7 @@ export const getStream = createServerFn({ method: "POST" })
           : loadCachedMovieStreamBundleById(resolvedMovieId, forceRefresh),
         historyPromise,
         liveLookupPromise,
+        unpublishedModPromise,
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
@@ -603,14 +591,12 @@ export const getStream = createServerFn({ method: "POST" })
       if (!movieMeta && liveHit) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveHit.playingurl ?? null;
-        const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
-          "./unpublished-movies.server"
-        );
-        const unpublishedSnap = await getUnpublishedMoviesSnapshot();
-        const isUnpublishedLive = isLiveMovieUnpublished(
-          { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
-          unpublishedSnap,
-        );
+        const isUnpublishedLive = unpublishedData
+          ? unpublishedData.isLiveMovieUnpublished(
+              { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+              unpublishedData.snap,
+            )
+          : false;
         movieMeta = {
           id: resolvedMovieId,
           published: !isUnpublishedLive,
@@ -640,13 +626,22 @@ export const getStream = createServerFn({ method: "POST" })
             })
             .catch(() => null)
         : Promise.resolve(null);
-      const [acc, prev, bundle, liveResolved] = await Promise.all([
+      const unpublishedModPromise = !HIDE_MUNOWATCH_CATALOG
+        ? import("./unpublished-movies.server")
+            .then(async (m) => ({
+              snap: await m.getUnpublishedMoviesSnapshot(),
+              isLiveMovieUnpublished: m.isLiveMovieUnpublished,
+            }))
+            .catch(() => null)
+        : Promise.resolve(null);
+      const [acc, prev, bundle, liveResolved, unpublishedData] = await Promise.all([
         accessPromise,
         previewPromise,
         isLiveSlugHint
           ? Promise.resolve({ movie: null, mediaSource: null })
           : loadCachedMovieStreamBundleBySlug(targetMovieSlug, forceRefresh),
         liveLookupPromise,
+        unpublishedModPromise,
       ]);
       verification = acc;
       rawPreviewRemaining = prev;
@@ -666,14 +661,12 @@ export const getStream = createServerFn({ method: "POST" })
       } else if (liveResolved) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveResolved.hit.playingurl ?? null;
-        const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
-          "./unpublished-movies.server"
-        );
-        const unpublishedSnap = await getUnpublishedMoviesSnapshot();
-        const isUnpublishedLive = isLiveMovieUnpublished(
-          { munowatch_id: liveResolved.hit.munowatchId, slug: liveResolved.hit.slug },
-          unpublishedSnap,
-        );
+        const isUnpublishedLive = unpublishedData
+          ? unpublishedData.isLiveMovieUnpublished(
+              { munowatch_id: liveResolved.hit.munowatchId, slug: liveResolved.hit.slug },
+              unpublishedData.snap,
+            )
+          : false;
         movieMeta = {
           id: liveResolved.uuid,
           published: !isUnpublishedLive,
@@ -1572,8 +1565,10 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!url && !embedUrl) return { ok: false, reason: "not-found" };
 
-    // Increment view_count asynchronously for DB movies so it never delays playback startup
-    if (resolvedMovieId && premium && !isLiveMunowatchTarget) {
+    // Increment view_count asynchronously for DB movies on Node (skip unawaited background fetches on Cloudflare Workers)
+    const isWorkersRuntime =
+      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+    if (resolvedMovieId && premium && !isLiveMunowatchTarget && !isWorkersRuntime) {
       const movieIdToBump = resolvedMovieId;
       void Promise.resolve(
         supabaseAdmin.from("movies").select("view_count").eq("id", movieIdToBump).single(),

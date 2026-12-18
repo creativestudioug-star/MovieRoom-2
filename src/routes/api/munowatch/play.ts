@@ -1,11 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { checkFreePreviewPlaybackAllowed, verifyActiveSubscription } from "@/lib/access.server";
 import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
-import {
-  assertProviderAccessForUserId,
-  buildProviderDeniedJsonResponse,
-  isProviderAccessDeniedError,
-} from "@/lib/content-preference.server";
 import { isAbortError } from "@/lib/error-capture";
 import {
   boundMunowatchProxyRange,
@@ -204,25 +199,11 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   }
   const payload = verified.payload;
 
-  // Run provider access and subscription/preview entitlement checks concurrently so cold proxy
-  // requests do not pay two sequential Supabase round-trips before fetching the first video byte.
-  const [providerErr, entitlementAllowed] = await Promise.all([
-    assertProviderAccessForUserId(payload.userId, "translated", {
-      requireChosen: true,
-      request,
-      contextLabel: "api.munowatch.play",
-    })
-      .then(() => null)
-      .catch((err: unknown) => err),
-    payload.isFreePreview
-      ? verifyCachedFreePreviewAllowed(payload.userId)
-      : verifyCachedPaidEntitlement(payload.userId),
-  ]);
-
-  if (providerErr) {
-    if (isProviderAccessDeniedError(providerErr)) return buildProviderDeniedJsonResponse(providerErr);
-    throw providerErr;
-  }
+  const authStartedAt = Date.now();
+  const entitlementAllowed = payload.isFreePreview
+    ? await verifyCachedFreePreviewAllowed(payload.userId)
+    : await verifyCachedPaidEntitlement(payload.userId);
+  const authMs = Math.max(0, Date.now() - authStartedAt);
 
   if (payload.isFreePreview) {
     if (!entitlementAllowed) {
@@ -250,6 +231,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     }
   }
 
+  const resolveStartedAt = Date.now();
   const initialResolved = await resolveTicketMediaUrl(payload, false).catch(() => ({
     url: null,
     cacheStatus: "failed",
@@ -257,6 +239,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     upstreamStatus: null,
     failureReason: "Failed to resolve media URL from ticket",
   }));
+  const resolveMs = Math.max(0, Date.now() - resolveStartedAt);
   let upstreamUrl = initialResolved.url;
   if (!upstreamUrl || !isSafeMunowatchMediaUrl(upstreamUrl)) {
     logStreamDiagnostic({
@@ -288,6 +271,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   };
   let extraHeaders = buildExtraHeaders(isHlsPlaylist);
 
+  const upstreamStartedAt = Date.now();
   try {
     let upstream = await fetchMunowatchMediaSafe(upstreamUrl, extraHeaders, request.signal, reqMethod);
     const initialCt = upstream.headers.get("content-type");
@@ -382,6 +366,9 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
       return jsonError("Unable to stream video from upstream media server.", 502);
     }
 
+    const upstreamMs = Math.max(0, Date.now() - upstreamStartedAt);
+    const totalMs = Math.max(0, Date.now() - reqStartedAt);
+
     const headers = new Headers();
     const resolvedCt =
       !upstreamCt || upstreamCt.toLowerCase().includes("application/octet-stream")
@@ -394,11 +381,39 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     headers.set("Accept-Ranges", "bytes");
     headers.set("Cache-Control", "private, no-store");
     headers.set("X-Content-Type-Options", "nosniff");
+    headers.set(
+      "Server-Timing",
+      `auth;dur=${authMs}, resolve;dur=${resolveMs}, upstream;dur=${upstreamMs}, total;dur=${totalMs}`,
+    );
 
     for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
+
+    let safeUpstreamHost = "unknown";
+    try {
+      safeUpstreamHost = new URL(upstreamUrl).host;
+    } catch {
+      // ignore invalid host
+    }
+    console.info("[Playback Proxy /api/munowatch/play]", {
+      method: reqMethod,
+      status: upstream.status,
+      host: safeUpstreamHost,
+      reqRange: request.headers.get("range") ?? "none",
+      upstreamRange: extraHeaders["Range"] ?? "none",
+      contentRange: upstream.headers.get("content-range") ?? "none",
+      contentType: resolvedCt,
+      authMs,
+      resolveMs,
+      upstreamMs,
+      totalMs,
+      runtime:
+        typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers"
+          ? "cloudflare-workers"
+          : "node",
+    });
 
     if (reqMethod === "HEAD") {
       await upstream.body?.cancel().catch(() => {});
@@ -413,6 +428,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     if (isAbortError(err, request)) {
       return new Response(null, { status: 499 });
     }
+    const isTimeout = err instanceof Error && err.name === "TimeoutError";
     logStreamDiagnostic({
       stage: "proxy",
       contentId: payload.munowatchId,
@@ -420,11 +436,16 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
       ticketStatus: "valid",
       cacheStatus: initialResolved.cacheStatus,
       urlExpired: initialResolved.urlExpired,
-      upstreamStatus: 502,
+      upstreamStatus: isTimeout ? 504 : 502,
       resolutionMs: Date.now() - reqStartedAt,
       failureReason: err instanceof Error ? err.name : "stream_interrupted",
     });
-    return jsonError("Upstream media stream interrupted.", 502);
+    return jsonError(
+      isTimeout
+        ? "Upstream media server timed out."
+        : "Upstream media stream interrupted.",
+      isTimeout ? 504 : 502,
+    );
   }
 }
 

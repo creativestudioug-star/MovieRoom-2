@@ -906,15 +906,18 @@ export async function getOrResolveCachedStreamLink(params: {
     }
   }
 
-  // 3. Deduplicate concurrent requests for the same movie ID
-  const existingFlight = state.inFlight.get(cleanId);
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
+  // 3. Deduplicate concurrent requests for the same movie ID (Node/Vercel only; workerd forbids sharing I/O Promises across requests)
+  const existingFlight = !isWorkersRuntime ? state.inFlight.get(cleanId) : undefined;
   if (existingFlight) {
     const shared = await existingFlight;
     const resolutionMs = Math.max(0, nowFn() - startMs);
     if (shared.entry) {
       state.metrics.dedupedHits += 1;
       pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
-      persistMetricsDeltaAsync({ totalRequests: 1, dedupedHits: 1 });
+      if (!isWorkersRuntime) persistMetricsDeltaAsync({ totalRequests: 1, dedupedHits: 1 });
       return {
         entry: shared.entry,
         cacheStatus: "deduped",
@@ -939,7 +942,7 @@ export async function getOrResolveCachedStreamLink(params: {
   }
 
   state.metrics.cacheMisses += 1;
-  persistMetricsDeltaAsync({ totalRequests: 1, cacheMisses: 1 });
+  if (!isWorkersRuntime) persistMetricsDeltaAsync({ totalRequests: 1, cacheMisses: 1 });
 
   const maxRetries = Math.max(0, Math.min(3, params.maxRetries ?? 2));
   const retryBaseDelayMs = Math.max(0, Math.min(2000, params.retryBaseDelayMs ?? 250));
@@ -989,7 +992,7 @@ export async function getOrResolveCachedStreamLink(params: {
     const candidateUrl = lastOutput?.resolvedUrl?.trim() ?? "";
     if (!candidateUrl || !params.validateUrl(candidateUrl)) {
       state.metrics.failedResolutions += 1;
-      persistMetricsDeltaAsync({ failedResolutions: 1 });
+      if (!isWorkersRuntime) persistMetricsDeltaAsync({ failedResolutions: 1 });
       const resolutionMs = Math.max(0, nowFn() - startMs);
       pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
       return {
@@ -1018,7 +1021,7 @@ export async function getOrResolveCachedStreamLink(params: {
     if (expiresAtMs <= fetchedAtMs + 5_000) {
       state.metrics.expiredEvents += 1;
       state.metrics.failedResolutions += 1;
-      persistMetricsDeltaAsync({ expiredEvents: 1, failedResolutions: 1 });
+      if (!isWorkersRuntime) persistMetricsDeltaAsync({ expiredEvents: 1, failedResolutions: 1 });
       const resolutionMs = Math.max(0, nowFn() - startMs);
       pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
       return {
@@ -1049,9 +1052,12 @@ export async function getOrResolveCachedStreamLink(params: {
     };
 
     setL1Entry(state, entry);
-    // Persist to L2 Redis with a short 200ms ceiling so playback startup never blocks on slow Redis writes
-    const redisWrite = writeRedisEntry(entry).catch(() => {});
-    await Promise.race([redisWrite, sleepMs(200)]);
+    // Persist to L2 Redis with a short 200ms ceiling so playback startup never blocks on slow Redis writes.
+    // Skip dangling unawaited Promise.race on Cloudflare Workers.
+    if (!isWorkersRuntime) {
+      const redisWrite = writeRedisEntry(entry).catch(() => {});
+      await Promise.race([redisWrite, sleepMs(200)]);
+    }
 
     const resolutionMs = Math.max(0, nowFn() - startMs);
     pushBoundedSample(state.metrics.urlResolutionDurationsMs, resolutionMs);
@@ -1068,11 +1074,13 @@ export async function getOrResolveCachedStreamLink(params: {
     };
   })();
 
-  state.inFlight.set(cleanId, flightPromise);
+  if (!isWorkersRuntime) {
+    state.inFlight.set(cleanId, flightPromise);
+  }
   try {
     return await flightPromise;
   } finally {
-    if (state.inFlight.get(cleanId) === flightPromise) {
+    if (!isWorkersRuntime && state.inFlight.get(cleanId) === flightPromise) {
       state.inFlight.delete(cleanId);
     }
   }

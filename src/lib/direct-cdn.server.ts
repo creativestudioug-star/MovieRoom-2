@@ -292,6 +292,9 @@ export function resolveSuppliedMoviesLinksFilePath(): string | null {
  * Loads and parses the supplied movieslinks.txt file from disk, caching by mtime for O(1) lookups.
  */
 export function loadSuppliedMoviesLinksIndex(): ParsedMoviesLinksSummary {
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
+    return parseMoviesLinksText("");
+  }
   const fullPath = resolveSuppliedMoviesLinksFilePath();
   if (!fullPath) {
     return parseMoviesLinksText("");

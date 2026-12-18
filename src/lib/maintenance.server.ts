@@ -365,7 +365,10 @@ export async function getMaintenanceSettings(options?: {
     }
   }
 
-  if (!options?.forceRefresh && inFlightSettingsLoad) {
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
+  if (!isWorkersRuntime && !options?.forceRefresh && inFlightSettingsLoad) {
     return inFlightSettingsLoad;
   }
 
@@ -392,13 +395,13 @@ export async function getMaintenanceSettings(options?: {
       };
       return fallback;
     } finally {
-      if (inFlightSettingsLoad === loadPromise) {
+      if (!isWorkersRuntime && inFlightSettingsLoad === loadPromise) {
         inFlightSettingsLoad = null;
       }
     }
   })();
 
-  if (!options?.forceRefresh) {
+  if (!isWorkersRuntime && !options?.forceRefresh) {
     inFlightSettingsLoad = loadPromise;
   }
   return loadPromise;
