@@ -82,7 +82,16 @@ function getDbFile() {
   }
   return path.join("/tmp", "moviestream-local-db.json");
 }
-const TOKEN_SECRET = process.env["LOCAL_AUTH_SECRET"]?.trim() || crypto.randomBytes(32).toString("hex");
+let ephemeralLocalTokenSecret: string | null = null;
+
+function getLocalTokenSecret(): string {
+  const configured = process.env["LOCAL_AUTH_SECRET"]?.trim();
+  if (configured) return configured;
+  if (!ephemeralLocalTokenSecret) {
+    ephemeralLocalTokenSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralLocalTokenSecret;
+}
 
 function uuid() {
   return crypto.randomUUID();
@@ -124,7 +133,7 @@ export function createLocalToken(user: {
       exp: Math.floor(Date.now() / 1000) + LOCAL_SESSION_TTL_SECONDS,
     }),
   ).toString("base64url");
-  const s = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
+  const s = crypto.createHmac("sha256", getLocalTokenSecret()).update(`${h}.${p}`).digest("base64url");
   return `${h}.${p}.${s}`;
 }
 
@@ -135,7 +144,7 @@ export function verifyLocalToken(
   if (parts.length !== 3) return null;
   const [h, p, s] = parts;
   if (!h || !p || !s) return null;
-  const expected = crypto.createHmac("sha256", TOKEN_SECRET).update(`${h}.${p}`).digest("base64url");
+  const expected = crypto.createHmac("sha256", getLocalTokenSecret()).update(`${h}.${p}`).digest("base64url");
   try {
     const sigBuf = Buffer.from(s);
     const expBuf = Buffer.from(expected);

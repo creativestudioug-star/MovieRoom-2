@@ -38,8 +38,9 @@ import {
 } from "./lib/maintenance.server";
 import { logSecurityEvent } from "./lib/security-log.server";
 
-ensureLocalEnvLoaded();
-assertNoClientSecretLeak();
+function isCloudflareWorkersRuntime(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+}
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -419,14 +420,16 @@ export default {
     }
     if (!catalogSchedulersBootstrapped) {
       catalogSchedulersBootstrapped = true;
+      const isWorkers = isCloudflareWorkersRuntime();
       const isDevMode =
         (typeof import.meta !== "undefined" &&
           (import.meta as { env?: { MODE?: string } }).env?.MODE === "development") ||
         (typeof process !== "undefined" && process.env["NODE_ENV"] === "development");
       const allowBootSync =
-        !isDevMode ||
-        (typeof process !== "undefined" &&
-          process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true");
+        !isWorkers &&
+        (!isDevMode ||
+          (typeof process !== "undefined" &&
+            process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true"));
       if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
         // Ensure automatic Backblaze B2 archiver starts when B2 credentials & auto-enabled are set
         void import("./lib/softwatch-backblaze.server")

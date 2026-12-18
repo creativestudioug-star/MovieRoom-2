@@ -1846,8 +1846,11 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
     return tickResult;
   } finally {
     globalB2State.__msSwB2InFlightTick = null;
-    // Continuously chain the next batch immediately (2s breather) while backlog remains
+    const isWorkersRuntime =
+      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+    // Continuously chain the next batch immediately (2s breather) while backlog remains (Node.js only)
     if (
+      !isWorkersRuntime &&
       tickResult &&
       (trigger === "boot" || trigger === "scheduled") &&
       tickResult.remainingEstimate > 0 &&
@@ -1871,6 +1874,8 @@ export async function runSoftwatchBackblazeAutoTick(options?: {
 }
 
 export function ensureSoftwatchBackblazeAutoScheduler(): void {
+  if (typeof process !== "undefined" && process.env["VITEST"]) return;
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
   if (globalB2State.__msSwB2SchedulerStarted) return;
   const settings = getSoftwatchBackblazeSettings();
   const b2Status = getBackblazeB2ConfigStatus();

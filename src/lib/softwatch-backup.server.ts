@@ -498,10 +498,15 @@ function triggerLiveFullCatalogRefresh(targetIndex: SoftwatchIndex): void {
   });
 }
 
-function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
-  if (inFlightDashboardLoad) return inFlightDashboardLoad;
+function isWorkersRuntime(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+}
 
-  inFlightDashboardLoad = (async () => {
+function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
+  const isWorkers = isWorkersRuntime();
+  if (!isWorkers && inFlightDashboardLoad) return inFlightDashboardLoad;
+
+  const work = (async () => {
     try {
       const res = await fetch(`${SOFTWATCH_BACKUP_BASE_URL}/dashboard`, {
         method: "GET",
@@ -518,7 +523,9 @@ function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
           if (payload && typeof payload === "object") {
             const nextIndex = buildIndex(payload, "live");
             cachedIndex = nextIndex;
-            triggerLiveFullCatalogRefresh(nextIndex);
+            if (!isWorkers) {
+              triggerLiveFullCatalogRefresh(nextIndex);
+            }
             return cachedIndex;
           }
         }
@@ -537,36 +544,46 @@ function triggerLiveDashboardRefresh(): Promise<SoftwatchIndex | null> {
     return null;
   })();
 
-  void inFlightDashboardLoad.finally(() => {
-    inFlightDashboardLoad = null;
-  });
+  if (!isWorkers) {
+    inFlightDashboardLoad = work;
+    void work.finally(() => {
+      if (inFlightDashboardLoad === work) {
+        inFlightDashboardLoad = null;
+      }
+    });
+  }
 
-  return inFlightDashboardLoad;
+  return work;
 }
 
 async function loadSoftwatchIndex(
   options: { forceRefresh?: boolean; preferInstantSnapshot?: boolean } = {},
 ): Promise<SoftwatchIndex | null> {
   const now = Date.now();
+  const isWorkers = isWorkersRuntime();
   if (!options.forceRefresh && cachedIndex) {
     const age = now - cachedIndex.loadedAt;
     if (cachedIndex.source === "live" && age < BACKUP_DASHBOARD_CACHE_TTL_MS) {
       return cachedIndex;
     }
     if (age < BACKUP_DASHBOARD_STALE_TTL_MS) {
-      // Stale-while-revalidate: serve immediately in 0ms and refresh live /dashboard in the background
-      void triggerLiveDashboardRefresh().catch(() => {});
+      // Stale-while-revalidate: serve immediately in 0ms; only refresh in background on Node.js
+      if (!isWorkers) {
+        void triggerLiveDashboardRefresh().catch(() => {});
+      }
       return cachedIndex;
     }
   }
 
   // On cold starts for playback/detail lookups, serve the local snapshot in <2ms while warming
-  // live /dashboard asynchronously so playback never stalls 2–3s on a cold SoftWatch container.
+  // live /dashboard asynchronously on Node.js so playback never stalls on a cold SoftWatch container.
   if (!options.forceRefresh && options.preferInstantSnapshot) {
     const snapshotIdx = getLocalSnapshotIndex();
     if (snapshotIdx) {
       cachedIndex = snapshotIdx;
-      void triggerLiveDashboardRefresh().catch(() => {});
+      if (!isWorkers) {
+        void triggerLiveDashboardRefresh().catch(() => {});
+      }
       return snapshotIdx;
     }
   }
@@ -1181,7 +1198,8 @@ export function lookupSoftwatchBackupStreamFast(
   if (!indexHit) return null;
 
   const shouldRefresh =
-    !cachedIndex || Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS;
+    !isWorkersRuntime() &&
+    (!cachedIndex || Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS);
   if (shouldRefresh) {
     void triggerLiveDashboardRefresh().catch(() => {});
   }
@@ -1281,10 +1299,12 @@ export async function resolveSoftwatchBackupPlayUrl(
   const indexHitIsOffline = Boolean(indexHit && isKnownOfflineBackupMediaUrl(indexHit.resolvedUrl));
 
   if (indexHit && !indexHitIsOffline && !forceRefresh) {
-    if (cachedIndex && Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS) {
-      void triggerLiveDashboardRefresh().catch(() => {});
-    } else if (!cachedIndex) {
-      void triggerLiveDashboardRefresh().catch(() => {});
+    if (!isWorkersRuntime()) {
+      if (cachedIndex && Date.now() - cachedIndex.loadedAt >= BACKUP_DASHBOARD_CACHE_TTL_MS) {
+        void triggerLiveDashboardRefresh().catch(() => {});
+      } else if (!cachedIndex) {
+        void triggerLiveDashboardRefresh().catch(() => {});
+      }
     }
     return {
       resolvedUrl: indexHit.resolvedUrl,

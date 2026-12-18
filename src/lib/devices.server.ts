@@ -96,11 +96,19 @@ CREATE POLICY "Admins read device events"
 
 NOTIFY pgrst, 'reload schema';`;
 
-// Ephemeral fallback secret if none configured in env (never hardcoded or logged)
-const EPHEMERAL_DEVICE_SECRET = crypto.randomBytes(32).toString("hex");
+// Ephemeral fallback secret if none configured in env (lazily initialized on first request-scope use
+// because Cloudflare Workers disallows crypto.randomBytes() during global/module evaluation).
+const globalDeviceSecretState = globalThis as unknown as {
+  __msEphemeralDeviceSecret?: string;
+};
 
 function getDeviceSigningSecret(): string {
-  return getServerEnv("DEVICE_TOKEN_SECRET") || EPHEMERAL_DEVICE_SECRET;
+  const configured = getServerEnv("DEVICE_TOKEN_SECRET");
+  if (configured) return configured;
+  if (!globalDeviceSecretState.__msEphemeralDeviceSecret) {
+    globalDeviceSecretState.__msEphemeralDeviceSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return globalDeviceSecretState.__msEphemeralDeviceSecret;
 }
 
 /**

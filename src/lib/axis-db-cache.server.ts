@@ -328,6 +328,7 @@ function flushPendingPosterUpserts(): void {
 
 function schedulePosterDbUpsert(record: AxisPosterAssetRecord): void {
   if (!isDbEnabled()) return;
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return;
   pendingPosterUpserts.set(record.posterKey, record);
   if (pendingPosterUpserts.size >= 40) {
     if (posterFlushTimer) {

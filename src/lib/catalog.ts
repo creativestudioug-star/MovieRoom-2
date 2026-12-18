@@ -489,7 +489,8 @@ export function normaliseSeriesCard(row: unknown): SeriesCardItem {
 }
 
 const CATALOG_STALE_MS = 1000 * 60 * 2;
-const CATALOG_GC_MS = 1000 * 60 * 15;
+const CATALOG_GC_MS = typeof window === "undefined" ? Infinity : 1000 * 60 * 15;
+const CATALOG_LONG_GC_MS = typeof window === "undefined" ? Infinity : 1000 * 60 * 30;
 
 export const homepageCatalogQuery = () =>
   queryOptions({
@@ -592,7 +593,7 @@ export const genresQuery = () =>
   queryOptions({
     queryKey: ["genres"],
     staleTime: 1000 * 60 * 10,
-    gcTime: 1000 * 60 * 30,
+    gcTime: CATALOG_LONG_GC_MS,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverGenres = await fetchCatalogGenres().catch(() => []);
@@ -610,7 +611,7 @@ export const categoriesQuery = () =>
   queryOptions({
     queryKey: ["categories"],
     staleTime: 1000 * 60 * 10,
-    gcTime: 1000 * 60 * 30,
+    gcTime: CATALOG_LONG_GC_MS,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverCats = await fetchCatalogCategories().catch(() => []);
@@ -646,7 +647,7 @@ export const plansQuery = () =>
   queryOptions({
     queryKey: ["plans"],
     staleTime: 1000 * 60 * 10,
-    gcTime: 1000 * 60 * 30,
+    gcTime: CATALOG_LONG_GC_MS,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverPlans = await fetchCatalogPlans().catch(() => []);

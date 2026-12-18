@@ -8,7 +8,7 @@ export const getRouter = () => {
     defaultOptions: {
       queries: {
         staleTime: 60_000,
-        gcTime: 1000 * 60 * 10,
+        gcTime: typeof window === "undefined" ? Infinity : 1000 * 60 * 10,
         refetchOnWindowFocus: false,
         retry: 1,
       },
