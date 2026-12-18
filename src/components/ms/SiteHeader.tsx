@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   MonitorSmartphone,
+  PlayCircle,
   Search,
   Settings,
   Shield,
@@ -66,6 +67,7 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
   { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
+  { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
 
@@ -87,6 +89,7 @@ const NON_TRANSLATED_NAV: NavItem[] = [
   },
   { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
   { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
+  { key: "vidsrc", to: "/vidsrc", label: "Cinema HD", icon: PlayCircle },
   { key: "plans", to: "/plans", label: "Plans", icon: Tags },
 ];
 
