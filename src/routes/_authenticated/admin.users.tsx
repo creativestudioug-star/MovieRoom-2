@@ -1,11 +1,12 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Gift } from "lucide-react";
+import { Download, Gift, Loader2, MessageCircle } from "lucide-react";
 import { memo, useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   adminGrantSubscriptionFn,
+  exportAdminUserContactsFn,
   getAdminPlansFn,
   getAdminSubscriptionsFn,
   getAdminUsersFn,
@@ -34,6 +35,7 @@ import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Spinner } from "@/components/ms/PageHeader";
 import { AdminPagination } from "@/components/ms/admin/AdminPagination";
+import { WhatsAppWelcomeSettingsPanel } from "@/components/ms/admin/WhatsAppWelcomeSettingsPanel";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 
 export const Route = createFileRoute("/_authenticated/admin/users")({ component: AdminUsers });
@@ -113,12 +115,13 @@ function AdminUsers() {
   const qc = useQueryClient();
   const { userId } = Route.useRouteContext();
   const fetchUsers = useServerFn(getAdminUsersFn);
+  const exportContacts = useServerFn(exportAdminUserContactsFn);
   const fetchSubs = useServerFn(getAdminSubscriptionsFn);
   const fetchPlans = useServerFn(getAdminPlansFn);
   const setUserRole = useServerFn(setUserAdminRoleFn);
   const grantSub = useServerFn(adminGrantSubscriptionFn);
 
-  const [tab, setTab] = useState<"users" | "subscriptions">("users");
+  const [tab, setTab] = useState<"users" | "subscriptions" | "whatsapp">("users");
 
   // Users tab state
   const [q, setQ] = useState("");
@@ -216,6 +219,36 @@ function AdminUsers() {
     onError: (e: Error) => toast.error(e.message || "Could not grant subscription"),
   });
 
+  const exportContactsMutation = useMutation({
+    mutationFn: () =>
+      exportContacts({
+        data: {
+          search: debouncedQ || undefined,
+          role: roleFilter,
+          subscriptionStatus: subFilter,
+        },
+      }),
+    onSuccess: (res) => {
+      if (res.count === 0) {
+        toast.info("No matching user contacts to export.");
+        return;
+      }
+      const blob = new Blob([res.csv], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = res.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(
+        `Exported ${res.count.toLocaleString()} contact${res.count === 1 ? "" : "s"} (${res.withPhoneCount.toLocaleString()} with phone numbers).`,
+      );
+    },
+    onError: (e: Error) => toast.error(e.message || "Could not export user contacts"),
+  });
+
   const handleToggleRole = useCallback(
     (id: string, admin: boolean) => {
       toggle.mutate({ id, admin });
@@ -267,15 +300,25 @@ function AdminUsers() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl sm:text-5xl">Users</h1>
+        <Button asChild variant="outline" size="sm">
+          <Link to="/admin/whatsapp-welcome">
+            <MessageCircle className="size-4" />
+            WhatsApp Welcome Message
+          </Link>
+        </Button>
       </div>
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as "users" | "subscriptions")}>
+      <Tabs value={tab} onValueChange={(v) => setTab(v as "users" | "subscriptions" | "whatsapp")}>
         <TabsList>
           <TabsTrigger value="users">
             Accounts {usersQuery.data ? `(${usersQuery.data.total.toLocaleString()})` : ""}
           </TabsTrigger>
           <TabsTrigger value="subscriptions">
             Subscriptions {subsQuery.data ? `(${subsQuery.data.total.toLocaleString()})` : ""}
+          </TabsTrigger>
+          <TabsTrigger value="whatsapp" className="gap-1.5">
+            <MessageCircle className="size-3.5" />
+            WhatsApp Welcome
           </TabsTrigger>
         </TabsList>
 
@@ -320,6 +363,21 @@ function AdminUsers() {
                 <SelectItem value="active">Active subscribers</SelectItem>
               </SelectContent>
             </Select>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={exportContactsMutation.isPending || usersQuery.isLoading}
+              onClick={() => exportContactsMutation.mutate()}
+              className="sm:ml-auto"
+              data-testid="export-user-contacts-btn"
+            >
+              {exportContactsMutation.isPending ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Download className="size-4" />
+              )}
+              {exportContactsMutation.isPending ? "Exporting…" : "Export Contacts (CSV)"}
+            </Button>
           </div>
 
           {usersQuery.isLoading ? (
@@ -477,6 +535,10 @@ function AdminUsers() {
               />
             </div>
           )}
+        </TabsContent>
+
+        <TabsContent value="whatsapp" className="mt-4">
+          <WhatsAppWelcomeSettingsPanel compact />
         </TabsContent>
       </Tabs>
 

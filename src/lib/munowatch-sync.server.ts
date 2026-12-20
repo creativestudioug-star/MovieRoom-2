@@ -2252,7 +2252,7 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
       ? supabaseAdmin
           .from("munowatch_sync_logs")
           .select("*")
-          .not("trigger_type", "in", "(config,app_settings_maintenance)")
+          .not("trigger_type", "in", "(config,app_settings_maintenance,app_settings_whatsapp_welcome)")
           .order("started_at", { ascending: false })
           .limit(15)
       : Promise.resolve({ data: [] as MunowatchAnalytics["logs"] }),

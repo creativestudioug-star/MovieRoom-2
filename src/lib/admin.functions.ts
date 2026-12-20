@@ -262,6 +262,119 @@ export const getAdminUsersFn = createServerFn({ method: "GET" })
     };
   });
 
+const AdminExportUserContactsInput = z
+  .object({
+    search: z.string().max(120).optional(),
+    role: z.enum(["all", "admin", "user"]).optional(),
+    subscriptionStatus: z.enum(["all", "active"]).optional(),
+  })
+  .optional();
+
+export const exportAdminUserContactsFn = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof AdminExportUserContactsInput>) =>
+    AdminExportUserContactsInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { requireAdminAccess, logAdminAction } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { buildUserContactsCsv, buildUserContactsFilename } = await import("./csv-export");
+
+    const search = sanitizePostgrestSearch(data?.search);
+    const roleFilter = data?.role ?? "all";
+    const subFilter = data?.subscriptionStatus ?? "all";
+
+    let restrictUserIds: string[] | null = null;
+    if (roleFilter === "admin") {
+      const { data: adminRoles } = await supabaseAdmin
+        .from("user_roles")
+        .select("user_id")
+        .eq("role", "admin");
+      restrictUserIds = [...new Set((adminRoles ?? []).map((r) => r.user_id))];
+    }
+
+    if (subFilter === "active") {
+      const nowIso = new Date().toISOString();
+      const activeSubs = await fetchProjectedRowsBatched<{ user_id: string }>((f, t) =>
+        supabaseAdmin
+          .from("subscriptions")
+          .select("user_id")
+          .gt("expires_at", nowIso)
+          .range(f, t),
+      );
+      const activeSet = new Set(activeSubs.map((s) => s.user_id));
+      restrictUserIds = restrictUserIds
+        ? restrictUserIds.filter((id) => activeSet.has(id))
+        : [...activeSet];
+    }
+
+    let contacts: Array<{ full_name: string | null; phone: string | null }> = [];
+    const pat = search ? `%${search}%` : null;
+
+    if (restrictUserIds !== null) {
+      if (restrictUserIds.length > 0) {
+        const CHUNK_SIZE = 500;
+        const cappedIds = restrictUserIds.slice(0, 25_000);
+        for (let i = 0; i < cappedIds.length; i += CHUNK_SIZE) {
+          const chunk = cappedIds.slice(i, i + CHUNK_SIZE);
+          let query = supabaseAdmin
+            .from("profiles")
+            .select("full_name, phone")
+            .in("id", chunk)
+            .order("created_at", { ascending: false });
+          if (pat) {
+            query = query.or(`full_name.ilike.${pat},email.ilike.${pat},phone.ilike.${pat}`);
+          }
+          const res = await query;
+          if (res.error) throw new Error(res.error.message);
+          if (res.data) contacts.push(...res.data);
+        }
+      }
+    } else {
+      contacts = await fetchProjectedRowsBatched<{ full_name: string | null; phone: string | null }>(
+        (f, t) => {
+          let query = supabaseAdmin
+            .from("profiles")
+            .select("full_name, phone")
+            .order("created_at", { ascending: false });
+          if (pat) {
+            query = query.or(`full_name.ilike.${pat},email.ilike.${pat},phone.ilike.${pat}`);
+          }
+          return query.range(f, t);
+        },
+        25_000,
+      );
+    }
+
+    const withPhoneCount = contacts.filter((c) => Boolean(c.phone && c.phone.trim())).length;
+    const csv = buildUserContactsCsv(contacts);
+    const filename = buildUserContactsFilename({
+      role: roleFilter,
+      subscriptionStatus: subFilter,
+    });
+
+    await logAdminAction({
+      actor,
+      action: "admin.users.export_contacts",
+      targetType: "profiles",
+      metadata: {
+        count: contacts.length,
+        withPhoneCount,
+        role: roleFilter,
+        subscriptionStatus: subFilter,
+        hasSearch: Boolean(search),
+      },
+    });
+
+    return {
+      csv,
+      filename,
+      count: contacts.length,
+      withPhoneCount,
+    };
+  });
+
 const AdminSubscriptionsQueryInput = z
   .object({
     page: z.number().int().min(1).optional(),

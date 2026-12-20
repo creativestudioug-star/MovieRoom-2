@@ -552,6 +552,14 @@ export async function handleWebAuthRequest(
           request,
         );
       }
+      if (data.user?.id && phone) {
+        const { sendSignupWelcomeWhatsApp } = await import("@/lib/whatsapp-welcome.server");
+        await sendSignupWelcomeWhatsApp({
+          userId: data.user.id,
+          phone,
+          fullName,
+        }).catch(() => {});
+      }
       return authJson(
         {
           ok: true,
@@ -660,6 +668,15 @@ export async function handleWebAuthRequest(
         .from("profiles")
         .upsert({ id: data.user.id, email, full_name: fullName, phone }, { onConflict: "id" })
         .then(() => {}, () => {});
+
+      if (phone) {
+        const { sendSignupWelcomeWhatsApp } = await import("@/lib/whatsapp-welcome.server");
+        await sendSignupWelcomeWhatsApp({
+          userId: data.user.id,
+          phone,
+          fullName,
+        }).catch(() => {});
+      }
     }
 
     return authJson(

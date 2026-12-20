@@ -261,6 +261,8 @@ export const EXPECTED_ENV_VARS = [
   "REQUIRE_ADMIN_MFA",
   "SCRAPERAPI_BASE_URL",
   "SCRAPERAPI_KEY",
+  "REAWAP_API_BASE_URL",
+  "REAWAP_API_KEY",
 ] as const;
 
 export type ExpectedEnvVar = (typeof EXPECTED_ENV_VARS)[number];
@@ -298,6 +300,7 @@ export const SENSITIVE_SERVER_ENV_VARS = [
   "DEVICE_TOKEN_SECRET",
   "LOCAL_AUTH_SECRET",
   "SCRAPERAPI_KEY",
+  "REAWAP_API_KEY",
 ] as const;
 
 export class MissingServerEnvError extends Error {

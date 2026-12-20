@@ -624,6 +624,15 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 { onConflict: "id" },
               );
 
+            if (phone) {
+              const { sendSignupWelcomeWhatsApp } = await import("@/lib/whatsapp-welcome.server");
+              await sendSignupWelcomeWhatsApp({
+                userId: data.user.id,
+                phone,
+                fullName,
+              }).catch(() => {});
+            }
+
             const { getOrCreateUserReferralCode, registerReferralAttribution } = await import(
               "@/lib/referrals.server"
             );
