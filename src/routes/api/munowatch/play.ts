@@ -199,11 +199,46 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
   }
   const payload = verified.payload;
 
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Paid tickets are minted immediately after server-side verifyActiveSubscription().
+  // Trusting the HMAC-signed paid grant for the initial 60s avoids 4 redundant DB round-trips
+  // across cold Cloudflare Workers isolates during MP4 Range startup probes, while still
+  // re-verifying against Supabase after 60s for revocation (free previews always check strictly).
+  const isFreshSignedPaidTicket =
+    !payload.isFreePreview &&
+    typeof payload.iat === "number" &&
+    Number.isFinite(payload.iat) &&
+    nowSec - payload.iat >= -5 &&
+    nowSec - payload.iat <= 60;
+
   const authStartedAt = Date.now();
-  const entitlementAllowed = payload.isFreePreview
-    ? await verifyCachedFreePreviewAllowed(payload.userId)
-    : await verifyCachedPaidEntitlement(payload.userId);
-  const authMs = Math.max(0, Date.now() - authStartedAt);
+  const entitlementPromise = isFreshSignedPaidTicket
+    ? Promise.resolve(true)
+    : payload.isFreePreview
+      ? verifyCachedFreePreviewAllowed(payload.userId)
+      : verifyCachedPaidEntitlement(payload.userId);
+
+  const resolveStartedAt = Date.now();
+  const resolvePromise = resolveTicketMediaUrl(payload, false).catch(() => ({
+    url: null,
+    cacheStatus: "failed",
+    urlExpired: false,
+    upstreamStatus: null,
+    failureReason: "Failed to resolve media URL from ticket",
+  }));
+
+  let authMs = 0;
+  let resolveMs = 0;
+  const [entitlementAllowed, initialResolved] = await Promise.all([
+    entitlementPromise.then((ok) => {
+      authMs = Math.max(0, Date.now() - authStartedAt);
+      return ok;
+    }),
+    resolvePromise.then((res) => {
+      resolveMs = Math.max(0, Date.now() - resolveStartedAt);
+      return res;
+    }),
+  ]);
 
   if (payload.isFreePreview) {
     if (!entitlementAllowed) {
@@ -231,15 +266,6 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     }
   }
 
-  const resolveStartedAt = Date.now();
-  const initialResolved = await resolveTicketMediaUrl(payload, false).catch(() => ({
-    url: null,
-    cacheStatus: "failed",
-    urlExpired: false,
-    upstreamStatus: null,
-    failureReason: "Failed to resolve media URL from ticket",
-  }));
-  const resolveMs = Math.max(0, Date.now() - resolveStartedAt);
   let upstreamUrl = initialResolved.url;
   if (!upstreamUrl || !isSafeMunowatchMediaUrl(upstreamUrl)) {
     logStreamDiagnostic({

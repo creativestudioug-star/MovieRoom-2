@@ -169,6 +169,19 @@ async function hashMobileTokenKey(token: string): Promise<string> {
   return cryptoMod.createHash("sha256").update(token).digest("base64url");
 }
 
+function readMobileJwtAlg(token: string): string | null {
+  try {
+    const segment = token.split(".")[0];
+    if (!segment) return null;
+    const parsed = JSON.parse(Buffer.from(segment, "base64url").toString("utf8")) as {
+      alg?: unknown;
+    };
+    return typeof parsed.alg === "string" ? parsed.alg.toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 function readMobileJwtExpMs(token: string): number | null {
   try {
     const segment = token.split(".")[1];
@@ -260,16 +273,19 @@ export async function resolveMobileBearerUser(request: Request): Promise<MobileA
     mobileAuthCache.set(cacheKey, { userId, email, expiresAtMs });
   };
 
-  const claimsRes = await sb.auth.getClaims(token);
-  if (!claimsRes.error && claimsRes.data?.claims?.sub) {
-    const claimExp = claimsRes.data.claims.exp;
-    if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
-      return null;
+  const jwtAlg = readMobileJwtAlg(token);
+  if (!jwtAlg || !jwtAlg.startsWith("HS")) {
+    const claimsRes = await sb.auth.getClaims(token);
+    if (!claimsRes.error && claimsRes.data?.claims?.sub) {
+      const claimExp = claimsRes.data.claims.exp;
+      if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
+        return null;
+      }
+      const email =
+        typeof claimsRes.data.claims.email === "string" ? claimsRes.data.claims.email : null;
+      storeVerified(claimsRes.data.claims.sub, email);
+      return { userId: claimsRes.data.claims.sub, email, token };
     }
-    const email =
-      typeof claimsRes.data.claims.email === "string" ? claimsRes.data.claims.email : null;
-    storeVerified(claimsRes.data.claims.sub, email);
-    return { userId: claimsRes.data.claims.sub, email, token };
   }
 
   const userRes = await sb.auth.getUser(token);

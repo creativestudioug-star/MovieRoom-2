@@ -232,9 +232,10 @@ export function buildAvailablePlaybackSources(params: {
  * Non-blocking query for RiveStream public provider config.
  * Cached for 60s so it never delays Bunny Stream or direct CDN playback startup.
  */
-export function useRiveStreamConfig() {
+export function useRiveStreamConfig(options?: { enabled?: boolean }) {
   return useQuery<RiveStreamPublicConfig | null>({
     queryKey: ["rivestream-config"],
+    enabled: options?.enabled ?? true,
     staleTime: 60_000,
     gcTime: 300_000,
     retry: 0,
@@ -379,9 +380,10 @@ export function useRiveStreamPlayback(params: {
  * Non-blocking query for VidSrc public provider config.
  * Cached for 60s so it never delays Bunny Stream or direct CDN playback startup.
  */
-export function useVidSrcConfig() {
+export function useVidSrcConfig(options?: { enabled?: boolean }) {
   return useQuery<VidSrcPublicConfig | null>({
     queryKey: ["vidsrc-config"],
+    enabled: options?.enabled ?? true,
     staleTime: 60_000,
     gcTime: 300_000,
     retry: 0,
@@ -574,9 +576,10 @@ export function useVidSrcPlayback(params: {
  * Non-blocking query for Scrp HD public provider config.
  * Cached for 60s so it never delays primary playback startup.
  */
-export function useScrpHdConfig() {
+export function useScrpHdConfig(options?: { enabled?: boolean }) {
   return useQuery<ScrpHdPublicConfig | null>({
     queryKey: ["scrphd-config"],
+    enabled: options?.enabled ?? true,
     staleTime: 60_000,
     gcTime: 300_000,
     retry: 0,

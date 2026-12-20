@@ -2104,8 +2104,10 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
 }
 
 const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom fast
-const MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES = 1_572_864; // 1.5 MB startup mdat slice lets video start playing immediately as it loads
-const MUNOWATCH_PROGRESSIVE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB incremental progressive streaming slices
+const MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES = 1_572_864; // 1.5 MB startup mdat slice on Node/Vercel
+const MUNOWATCH_PROGRESSIVE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming slices on Node/Vercel
+const MUNOWATCH_WORKERS_STARTUP_CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB startup mdat slice on Cloudflare Workers
+const MUNOWATCH_WORKERS_PROGRESSIVE_CHUNK_BYTES = 6 * 1024 * 1024; // 6 MB progressive slices on Cloudflare Workers (cuts proxy round-trips 3x)
 const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
 const MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB on Cloudflare Workers for EOF moov reads / explicit bounded ranges
 const MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES = 16 * 1024 * 1024;
@@ -2119,8 +2121,8 @@ function isCloudflareWorkersRuntime(): boolean {
  * Bounds incoming browser `Range` headers for the Munowatch server proxy so the browser
  * NEVER downloads the whole video before playback:
  * - Byte-0 probe (`bytes=0-` or missing `Range`): 64 KB header probe
- * - Startup `mdat` slices (`start < 16 MB`): 1.5 MB so playback begins immediately while loading
- * - Mid-stream open-ended slices: 2 MB incremental streaming chunks
+ * - Startup `mdat` slices (`start < 16 MB`): 3 MB on Workers (1.5 MB on Node/Vercel) so playback begins immediately while loading
+ * - Mid-stream open-ended slices: 6 MB on Workers (2 MB on Node/Vercel) to cut Worker round-trips 3x
  * - High-offset EOF `moov` reads (`start >= 100 MB` on Workers): up to 8 MB (3.5 MB on Vercel)
  *   so non-faststart MP4 metadata resolves in a single HTTP 206 round-trip.
  */
@@ -2144,11 +2146,15 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
       if (start === 0) {
         chunkSize = MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES;
       } else if (start < MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES) {
-        chunkSize = MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES;
+        chunkSize = isWorkers
+          ? MUNOWATCH_WORKERS_STARTUP_CHUNK_BYTES
+          : MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES;
       } else if (isWorkers && start >= MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES) {
         chunkSize = MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES;
       } else {
-        chunkSize = MUNOWATCH_PROGRESSIVE_CHUNK_BYTES;
+        chunkSize = isWorkers
+          ? MUNOWATCH_WORKERS_PROGRESSIVE_CHUNK_BYTES
+          : MUNOWATCH_PROGRESSIVE_CHUNK_BYTES;
       }
       return `bytes=${start}-${start + chunkSize - 1}`;
     }
@@ -3147,6 +3153,8 @@ export type MunowatchPlaybackTicketPayload = {
   sealedUrl?: string | undefined;
   /** Optional expiration epoch (ms) of the sealed CDN URL so `/api/munowatch/play` skips stale URLs immediately. */
   sealedUrlExpMs?: number | undefined;
+  /** Issued-at epoch (seconds), HMAC-signed inside the ticket payload. */
+  iat?: number | undefined;
   exp: number;
 };
 
@@ -3164,7 +3172,11 @@ export type MunowatchTicketVerificationResult =
     };
 
 export function signMunowatchTicket(payload: MunowatchPlaybackTicketPayload): string {
-  const data = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const stamped: MunowatchPlaybackTicketPayload =
+    payload.iat !== undefined
+      ? payload
+      : { ...payload, iat: Math.floor(Date.now() / 1000) };
+  const data = Buffer.from(JSON.stringify(stamped)).toString("base64url");
   const sig = crypto
     .createHmac("sha256", getMunowatchTicketSecret())
     .update(data)

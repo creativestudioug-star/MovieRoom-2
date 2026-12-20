@@ -219,13 +219,14 @@ function WatchMovie() {
     });
   }, [isAuthErr, slug, movie?.id, movie?.title, navigate]);
 
-  const riveConfigQuery = useRiveStreamConfig();
-  const vidsrcConfigQuery = useVidSrcConfig();
-  const scrpHdConfigQuery = useScrpHdConfig();
   const movieTmdbId =
     typeof (movie as { tmdb_id?: number | null } | null | undefined)?.tmdb_id === "number"
       ? (movie as { tmdb_id?: number | null }).tmdb_id ?? null
       : null;
+  const hasTmdbAltSources = typeof movieTmdbId === "number" && movieTmdbId > 0;
+  const riveConfigQuery = useRiveStreamConfig({ enabled: hasTmdbAltSources });
+  const vidsrcConfigQuery = useVidSrcConfig({ enabled: hasTmdbAltSources });
+  const scrpHdConfigQuery = useScrpHdConfig({ enabled: hasTmdbAltSources });
   const primaryProviderLabel = getPrimaryProviderLabel(
     stream.data?.ok ? stream.data.provider : undefined,
   );

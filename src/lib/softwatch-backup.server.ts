@@ -129,8 +129,17 @@ type SoftwatchIndex = {
   source: "live" | "snapshot";
 };
 
+type FastLocalStreamEntry = {
+  rawUrl: string;
+  quality: string;
+  title: string | null;
+  vjName: string | null;
+  isMovie: boolean;
+};
+
 let cachedIndex: SoftwatchIndex | null = null;
 let cachedSnapshotIndex: SoftwatchIndex | null = null;
+let cachedFastLocalStreamMap: Map<string, FastLocalStreamEntry> | null = null;
 let inFlightDashboardLoad: Promise<SoftwatchIndex | null> | null = null;
 
 /**
@@ -353,6 +362,98 @@ function getLocalSnapshotIndex(): SoftwatchIndex | null {
   if (!snapshot) return null;
   cachedSnapshotIndex = buildIndex(snapshot, "snapshot");
   return cachedSnapshotIndex;
+}
+
+/**
+ * Lightweight cold-start lookup map (id -> playback URL) that avoids merging genres,
+ * descriptions, and full series trees across thousands of entries on cold Cloudflare Workers isolates.
+ */
+function getFastLocalStreamMap(): Map<string, FastLocalStreamEntry> {
+  if (cachedFastLocalStreamMap) return cachedFastLocalStreamMap;
+  const map = new Map<string, FastLocalStreamEntry>();
+
+  const registerMovie = (item: SoftwatchMovieItem) => {
+    const id = String(item.id ?? "").trim();
+    if (!id) return;
+    const rawUrl = (item.playingurl ?? item.videoUrl ?? "").trim();
+    if (!rawUrl) return;
+    const existing = map.get(id);
+    if (!existing) {
+      map.set(id, {
+        rawUrl,
+        quality: item.quality ?? "1080p",
+        title: item.title ?? null,
+        vjName: item.translator ?? null,
+        isMovie: true,
+      });
+      return;
+    }
+    const preferred = pickPreferredBackupRawUrl(existing.rawUrl, rawUrl);
+    if (preferred && preferred !== existing.rawUrl) {
+      existing.rawUrl = preferred;
+    }
+  };
+
+  const registerSeries = (series: SoftwatchSeriesItem) => {
+    for (const season of series.seasons ?? []) {
+      for (const ep of season.episodes ?? []) {
+        const eid = String(ep.id ?? "").trim();
+        if (!eid) continue;
+        const rawUrl = (ep.playingurl ?? ep.videoUrl ?? "").trim();
+        if (!rawUrl) continue;
+        const existing = map.get(eid);
+        if (!existing) {
+          map.set(eid, {
+            rawUrl,
+            quality: series.quality ?? "1080p",
+            title: series.title ?? null,
+            vjName: series.translator ?? null,
+            isMovie: false,
+          });
+        } else {
+          const preferred = pickPreferredBackupRawUrl(existing.rawUrl, rawUrl);
+          if (preferred && preferred !== existing.rawUrl) {
+            existing.rawUrl = preferred;
+          }
+        }
+      }
+    }
+  };
+
+  const snapshot = readLocalSnapshotPayload();
+  if (snapshot) {
+    for (const list of [
+      snapshot.featured,
+      snapshot.latestUploads,
+      snapshot.popularMovies,
+      snapshot.actionMovies,
+      snapshot.sciFiMovies,
+      snapshot.romanceDrama,
+      snapshot.horrorThriller,
+      snapshot.vjTranslated,
+    ]) {
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (item && typeof item === "object") registerMovie(item);
+      }
+    }
+    for (const series of snapshot.popularSeries ?? []) {
+      if (series && typeof series === "object") registerSeries(series);
+    }
+  }
+
+  const fullIndex = readFullCatalogIndexPayload();
+  if (fullIndex) {
+    for (const item of fullIndex.movies ?? []) {
+      if (item && typeof item === "object") registerMovie(item);
+    }
+    for (const series of fullIndex.series ?? []) {
+      if (series && typeof series === "object") registerSeries(series);
+    }
+  }
+
+  cachedFastLocalStreamMap = map;
+  return map;
 }
 
 function buildIndex(raw: SoftwatchDashboardPayload, source: "live" | "snapshot"): SoftwatchIndex {
@@ -1194,7 +1295,23 @@ export function lookupSoftwatchBackupStreamFast(
     return null;
   };
 
-  const indexHit = findInIndex(cachedIndex) ?? findInIndex(getLocalSnapshotIndex());
+  let indexHit = findInIndex(cachedIndex) ?? (cachedSnapshotIndex ? findInIndex(cachedSnapshotIndex) : null);
+  if (!indexHit) {
+    const fastEntry = getFastLocalStreamMap().get(cleanId);
+    if (fastEntry) {
+      const normalized = normalizeBackupMediaUrl(fastEntry.rawUrl, validateUrl);
+      if (normalized) {
+        indexHit = {
+          resolvedUrl: normalized,
+          quality: fastEntry.quality,
+          sourceEndpoint: "/softwatch/dashboard",
+          title: fastEntry.title,
+          vjName: fastEntry.vjName,
+          isMovie: fastEntry.isMovie,
+        };
+      }
+    }
+  }
   if (!indexHit) return null;
 
   const shouldRefresh =
@@ -1966,6 +2083,7 @@ export async function fetchSoftwatchLiveItemDetails(params: {
 export function resetSoftwatchBackupForTests(): void {
   cachedIndex = null;
   cachedSnapshotIndex = null;
+  cachedFastLocalStreamMap = null;
   cachedFullIndexPayload = undefined;
   inFlightDashboardLoad = null;
   inFlightFullCatalogRefresh = null;

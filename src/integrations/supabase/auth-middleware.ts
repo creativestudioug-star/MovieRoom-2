@@ -43,6 +43,19 @@ function hashTokenKey(url: string, token: string): string {
   return crypto.createHash("sha256").update(`${url}:${token}`).digest("base64url");
 }
 
+function readJwtAlg(token: string): string | null {
+  try {
+    const headerSegment = token.split(".")[0];
+    if (!headerSegment) return null;
+    const parsed = JSON.parse(Buffer.from(headerSegment, "base64url").toString("utf8")) as {
+      alg?: unknown;
+    };
+    return typeof parsed.alg === "string" ? parsed.alg.toUpperCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 function readJwtPayload(token: string): Record<string, unknown> | null {
   try {
     const payloadSegment = token.split(".")[1];
@@ -187,23 +200,28 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
     }
 
     const verifier = getSharedAuthVerifier(config.url, config.publishableKey);
-    const claimsRes = await verifier.auth.getClaims(token);
-    if (!claimsRes.error && claimsRes.data?.claims?.sub) {
-      const claimExp = claimsRes.data.claims.exp;
-      if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
-        throw new Error("Unauthorized: Session expired");
+    // Symmetric HS* JWTs cannot verify against public JWKS — skip getClaims() to avoid a wasted
+    // network round-trip on cold Cloudflare Workers isolates while still verifying server-side via getUser().
+    const jwtAlg = readJwtAlg(token);
+    if (!jwtAlg || !jwtAlg.startsWith("HS")) {
+      const claimsRes = await verifier.auth.getClaims(token);
+      if (!claimsRes.error && claimsRes.data?.claims?.sub) {
+        const claimExp = claimsRes.data.claims.exp;
+        if (typeof claimExp === "number" && claimExp * 1000 <= Date.now()) {
+          throw new Error("Unauthorized: Session expired");
+        }
+        setCachedVerification(cacheKey, token, claimsRes.data.claims.sub, claimsRes.data.claims);
+        return next({
+          context: {
+            supabase,
+            userId: claimsRes.data.claims.sub,
+            claims: claimsRes.data.claims,
+          },
+        });
       }
-      setCachedVerification(cacheKey, token, claimsRes.data.claims.sub, claimsRes.data.claims);
-      return next({
-        context: {
-          supabase,
-          userId: claimsRes.data.claims.sub,
-          claims: claimsRes.data.claims,
-        },
-      });
     }
 
-    // Fallback to Supabase Auth getUser(token) for projects using legacy HS256 JWTs.
+    // Server-side verification via Supabase Auth getUser(token) (primary path for HS256 JWTs, fallback for asymmetric).
     const userRes = await verifier.auth.getUser(token);
     if (userRes.error || !userRes.data?.user?.id) {
       throw new Error("Unauthorized: Invalid token");

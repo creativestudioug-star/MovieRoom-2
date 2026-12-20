@@ -169,6 +169,9 @@ const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
   "/api/mobile/preview-heartbeat",
   "/api/mobile/stream",
   "/api/movies/",
+  "/api/rivestream/config",
+  "/api/vidsrc/config",
+  "/api/scrphd/config",
   "/api/public/marzpay/webhook",
   "/api/cron/",
 ];
@@ -325,7 +328,7 @@ export async function enforceServerMaintenanceMiddleware(
     return null;
   }
 
-  const settings = await getMaintenanceSettings();
+  const settings = await getMaintenanceSettings({ includeAdminEmail: false });
   if (!settings.maintenance_enabled) return null;
 
   const publicStatus = toPublicMaintenanceStatus(settings);

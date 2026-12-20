@@ -27,6 +27,9 @@ const ADMIN_BYPASS_TTL_SECONDS = 12 * 60 * 60; // 12 hours
 const SETTINGS_CACHE_TTL_MS = 30_000; // 30s fast cache; immediately invalidated on save
 const SETTINGS_FAILURE_BACKOFF_MS = 15_000; // avoid hammering an overloaded DB on timeout
 const SETTINGS_DB_TIMEOUT_MS = 2_500;
+const SETTINGS_WORKERS_DB_TIMEOUT_MS = 1_000;
+const SETTINGS_EDGE_CACHE_TTL_SECONDS = 30;
+const SETTINGS_EDGE_CACHE_URL = "https://moviestream.internal/cache/v1/maintenance-status";
 const ADMIN_ROLE_CACHE_TTL_MS = 30_000; // 30s server-side role verification cache
 const ADMIN_ROLE_TIMEOUT_MS = 2_500;
 
@@ -98,6 +101,59 @@ const FALLBACK_LOG_TRIGGER = "app_settings_maintenance";
 let cachedSettings: { value: StoredMaintenanceRecord; loadedAtMs: number; ttlMs?: number } | null = null;
 let inFlightSettingsLoad: Promise<StoredMaintenanceRecord> | null = null;
 let bootstrapAttempted = false;
+
+function getWorkersEdgeCache(): Cache | null {
+  try {
+    if (typeof navigator === "undefined" || navigator.userAgent !== "Cloudflare-Workers") {
+      return null;
+    }
+    const edgeCaches = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+    return edgeCaches?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readMaintenanceFromEdgeCache(): Promise<StoredMaintenanceRecord | null> {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return null;
+  try {
+    const hit = await edgeCache.match(new Request(SETTINGS_EDGE_CACHE_URL));
+    if (!hit) return null;
+    const raw = (await hit.json()) as Record<string, unknown> | null;
+    if (!raw || typeof raw !== "object") return null;
+    return normalizeMaintenanceRow(raw, "app_settings");
+  } catch {
+    return null;
+  }
+}
+
+async function writeMaintenanceToEdgeCache(record: StoredMaintenanceRecord): Promise<void> {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return;
+  try {
+    // Store ONLY non-PII public maintenance fields in edge cache (never admin IDs or emails)
+    const publicPayload = toPublicMaintenanceStatus(record);
+    await edgeCache.put(
+      new Request(SETTINGS_EDGE_CACHE_URL),
+      new Response(JSON.stringify(publicPayload), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${SETTINGS_EDGE_CACHE_TTL_SECONDS}`,
+        },
+      }),
+    );
+  } catch {
+    // Non-fatal: fall back to in-memory cache
+  }
+}
+
+function purgeMaintenanceEdgeCache(): void {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return;
+  void edgeCache.delete(new Request(SETTINGS_EDGE_CACHE_URL)).catch(() => {});
+}
 
 const adminRoleCache = new Map<string, { isAdmin: boolean; expiresAtMs: number }>();
 
@@ -240,6 +296,7 @@ export function toPublicMaintenanceStatus(
 export function invalidateMaintenanceSettingsCache(): void {
   cachedSettings = null;
   inFlightSettingsLoad = null;
+  purgeMaintenanceEdgeCache();
 }
 
 export function invalidateAdminBypassRoleCache(userId?: string): void {
@@ -269,6 +326,7 @@ function isUsingLocalFallbackStore(): boolean {
 
 async function loadMaintenanceFromDb(
   admin?: SupabaseClient<Database>,
+  includeAdminEmail = true,
 ): Promise<StoredMaintenanceRecord> {
   const db = admin ?? (await import("@/integrations/supabase/client.server")).supabaseAdmin;
   const localMode = !admin && isUsingLocalFallbackStore();
@@ -289,7 +347,7 @@ async function loadMaintenanceFromDb(
       (primaryRes.data ?? null) as Record<string, unknown> | null,
       backend,
     );
-    if (record.updated_by && !record.updated_by_email) {
+    if (includeAdminEmail && record.updated_by && !record.updated_by_email) {
       record.updated_by_email = await lookupAdminEmailSafe(db, record.updated_by);
     }
     return record;
@@ -342,7 +400,9 @@ async function lookupAdminEmailSafe(
 export async function getMaintenanceSettings(options?: {
   forceRefresh?: boolean;
   admin?: SupabaseClient<Database>;
+  includeAdminEmail?: boolean;
 }): Promise<AdminMaintenanceSettings> {
+  const includeAdminEmail = options?.includeAdminEmail ?? true;
   const bypassCache =
     Boolean(options?.forceRefresh) ||
     Boolean(options?.admin) ||
@@ -355,7 +415,7 @@ export async function getMaintenanceSettings(options?: {
 
   if (options?.admin || (typeof process !== "undefined" && Boolean(process.env["VITEST"]))) {
     try {
-      const record = await loadMaintenanceFromDb(options?.admin);
+      const record = await loadMaintenanceFromDb(options?.admin, includeAdminEmail);
       if (!options?.admin) {
         cachedSettings = { value: record, loadedAtMs: Date.now(), ttlMs: SETTINGS_CACHE_TTL_MS };
       }
@@ -368,15 +428,32 @@ export async function getMaintenanceSettings(options?: {
   const isWorkersRuntime =
     typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 
+  // Fast Cloudflare PoP edge-cache check (<2ms across cold isolates) for non-admin middleware reads
+  if (isWorkersRuntime && !bypassCache && !includeAdminEmail) {
+    const edgeHit = await readMaintenanceFromEdgeCache();
+    if (edgeHit) {
+      cachedSettings = { value: edgeHit, loadedAtMs: Date.now(), ttlMs: SETTINGS_CACHE_TTL_MS };
+      return edgeHit;
+    }
+  }
+
   if (!isWorkersRuntime && !options?.forceRefresh && inFlightSettingsLoad) {
     return inFlightSettingsLoad;
   }
 
+  const dbTimeoutMs = isWorkersRuntime ? SETTINGS_WORKERS_DB_TIMEOUT_MS : SETTINGS_DB_TIMEOUT_MS;
+
   const loadPromise = (async (): Promise<StoredMaintenanceRecord> => {
     try {
-      const raced = await withFastTimeout(loadMaintenanceFromDb(), SETTINGS_DB_TIMEOUT_MS);
+      const raced = await withFastTimeout(
+        loadMaintenanceFromDb(undefined, includeAdminEmail),
+        dbTimeoutMs,
+      );
       if (!raced.timedOut) {
         cachedSettings = { value: raced.value, loadedAtMs: Date.now(), ttlMs: SETTINGS_CACHE_TTL_MS };
+        if (isWorkersRuntime) {
+          await writeMaintenanceToEdgeCache(raced.value);
+        }
         return raced.value;
       }
       const fallback = cachedSettings?.value ?? defaultMaintenanceRecord();
@@ -497,6 +574,7 @@ export async function updateMaintenanceSettings(
   }
 
   cachedSettings = { value: saved, loadedAtMs: Date.now() };
+  purgeMaintenanceEdgeCache();
   try {
     const { invalidateCatalogCache } = await import("./cache.server");
     invalidateCatalogCache();

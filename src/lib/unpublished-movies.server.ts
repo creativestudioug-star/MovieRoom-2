@@ -78,8 +78,11 @@ export type UnpublishedMoviesSnapshot = {
 };
 
 const FALLBACK_LOG_TRIGGER = "app_settings_unpublished_movies";
-const CACHE_TTL_MS = 15_000;
+const CACHE_TTL_MS = 60_000;
 const DB_TIMEOUT_MS = 2_500;
+const WORKERS_DB_TIMEOUT_MS = 900;
+const EDGE_CACHE_TTL_SECONDS = 30;
+const EDGE_CACHE_URL = "https://moviestream.internal/cache/v1/unpublished-movies";
 const MAX_UNPUBLISHED_ITEMS = 5_000;
 
 const globalStore = globalThis as unknown as {
@@ -87,6 +90,70 @@ const globalStore = globalThis as unknown as {
   __msUnpublishedMoviesFallback?: UnpublishedMovieRecord[] | null;
   __msUnpublishedMoviesBootstrapDone?: boolean;
 };
+
+function getWorkersEdgeCache(): Cache | null {
+  try {
+    if (typeof navigator === "undefined" || navigator.userAgent !== "Cloudflare-Workers") {
+      return null;
+    }
+    const edgeCaches = (globalThis as unknown as { caches?: { default?: Cache } }).caches;
+    return edgeCaches?.default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readUnpublishedFromEdgeCache(): Promise<UnpublishedMoviesSnapshot | null> {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return null;
+  try {
+    const hit = await edgeCache.match(new Request(EDGE_CACHE_URL));
+    if (!hit) return null;
+    const raw = (await hit.json()) as { items?: Record<string, unknown>[] } | null;
+    if (!raw || !Array.isArray(raw.items)) return null;
+    const normalized = raw.items
+      .map((row) => normalizeRecord(row))
+      .filter((r): r is UnpublishedMovieRecord => r !== null);
+    return buildSnapshot(normalized, "catalog_unpublished_movies");
+  } catch {
+    return null;
+  }
+}
+
+async function writeUnpublishedToEdgeCache(snapshot: UnpublishedMoviesSnapshot): Promise<void> {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return;
+  try {
+    // Store ONLY non-PII catalog moderation identifiers in edge cache (never admin IDs or emails)
+    const publicItems = snapshot.items.map((item) => ({
+      itemKey: item.itemKey,
+      source: item.source,
+      munowatchId: item.munowatchId,
+      detailPath: item.detailPath,
+      slug: item.slug,
+      title: item.title,
+      unpublishedAt: item.unpublishedAt,
+    }));
+    await edgeCache.put(
+      new Request(EDGE_CACHE_URL),
+      new Response(JSON.stringify({ items: publicItems }), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}`,
+        },
+      }),
+    );
+  } catch {
+    // Non-fatal
+  }
+}
+
+function purgeUnpublishedEdgeCache(): void {
+  const edgeCache = getWorkersEdgeCache();
+  if (!edgeCache) return;
+  void edgeCache.delete(new Request(EDGE_CACHE_URL)).catch(() => {});
+}
 
 function sanitizeShortText(raw: unknown, maxLen: number): string {
   if (typeof raw !== "string") return "";
@@ -340,6 +407,7 @@ async function loadFromDb(admin?: SupabaseClient<Database>): Promise<Unpublished
 
 export function invalidateUnpublishedMoviesCache(): void {
   globalStore.__msUnpublishedMoviesCache = null;
+  purgeUnpublishedEdgeCache();
   invalidateCatalogCache();
 }
 
@@ -366,14 +434,30 @@ export async function getUnpublishedMoviesSnapshot(options?: {
     return globalStore.__msUnpublishedMoviesCache.value;
   }
 
+  const isWorkersRuntime =
+    typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
+  if (isWorkersRuntime && !bypassCache) {
+    const edgeHit = await readUnpublishedFromEdgeCache();
+    if (edgeHit) {
+      globalStore.__msUnpublishedMoviesCache = { value: edgeHit, loadedAtMs: Date.now() };
+      return edgeHit;
+    }
+  }
+
+  const timeoutMs = isWorkersRuntime ? WORKERS_DB_TIMEOUT_MS : DB_TIMEOUT_MS;
+
   try {
-    const raced = await withTimeout(loadFromDb(options?.admin), DB_TIMEOUT_MS);
+    const raced = await withTimeout(loadFromDb(options?.admin), timeoutMs);
     if (!raced.timedOut) {
       if (!options?.admin) {
         globalStore.__msUnpublishedMoviesCache = {
           value: raced.value,
           loadedAtMs: Date.now(),
         };
+        if (isWorkersRuntime) {
+          await writeUnpublishedToEdgeCache(raced.value);
+        }
       }
       return raced.value;
     }
@@ -588,6 +672,7 @@ export async function unpublishExternalMovies(
 
   globalStore.__msUnpublishedMoviesFallback = snapshot.items;
   globalStore.__msUnpublishedMoviesCache = { value: snapshot, loadedAtMs: Date.now() };
+  purgeUnpublishedEdgeCache();
   invalidateCatalogCache();
   return { saved: prepared, snapshot };
 }
@@ -640,6 +725,7 @@ export async function republishExternalMovies(
 
   globalStore.__msUnpublishedMoviesFallback = snapshot.items;
   globalStore.__msUnpublishedMoviesCache = { value: snapshot, loadedAtMs: Date.now() };
+  purgeUnpublishedEdgeCache();
   invalidateCatalogCache();
   return { removedKeys: cleanKeys, snapshot };
 }

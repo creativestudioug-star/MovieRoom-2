@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
 import {
+  DIRECT_LINKS_DISCONNECTED,
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
@@ -890,10 +891,12 @@ export const getStream = createServerFn({ method: "POST" })
     let videoQuality: string | null | undefined;
     let cacheStatus: "hit-l1" | "hit-redis" | "deduped" | "miss" | "refreshed" | "bypass" | undefined;
 
+    const isWorkersRuntime =
+      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
     // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
     const [{ classifyStreamingUrl, doesDirectRecordMatchMovie }, { isKnownOfflineBackupMediaUrl }] =
       await Promise.all([import("./direct-cdn"), import("./softwatch-backup.server")]);
-    const { lookupDirectCdnRecordByExternalId } = await import("./direct-cdn.server");
     const directCandidates: string[] = [];
     const pushDirectCandidate = (candidate: string | null | undefined) => {
       if (!candidate) return;
@@ -908,7 +911,10 @@ export const getStream = createServerFn({ method: "POST" })
       pushDirectCandidate(srcRecord["playback_url"]);
     }
     pushDirectCandidate(src?.video_url);
-    const rawDirectIndexMatch = munowatchId ? lookupDirectCdnRecordByExternalId(munowatchId) : null;
+    const rawDirectIndexMatch =
+      !DIRECT_LINKS_DISCONNECTED && munowatchId
+        ? (await import("./direct-cdn.server")).lookupDirectCdnRecordByExternalId(munowatchId)
+        : null;
     const directIndexMatch =
       rawDirectIndexMatch &&
       (!movieMeta ||
@@ -944,12 +950,16 @@ export const getStream = createServerFn({ method: "POST" })
         ? rawDirectPrimary
         : null;
 
-    // Keep automatic background Bunny Stream uploader running 24/7, while only switching live
+    // Keep automatic background Bunny Stream uploader running 24/7 on Node, while only switching live
     // viewer playback to Bunny Stream when BUNNY_MIRROR_PLAYBACK_ENABLED=true is explicitly set.
+    // On Cloudflare Workers, skip importing the heavy mirror module unless playback is enabled.
+    const { getServerEnv } = await import("./env.server");
+    const bunnyMirrorPlaybackFlag =
+      (getServerEnv("BUNNY_MIRROR_PLAYBACK_ENABLED") ?? "").trim().toLowerCase() === "true";
     let mirrorPlayback: ReturnType<
       (typeof import("./bunny-mirror.server"))["buildBunnyMirrorPlayback"]
     > = null;
-    if (!bunnyRef && !hasBunnyCdnFallback && munowatchId) {
+    if (!bunnyRef && !hasBunnyCdnFallback && munowatchId && (!isWorkersRuntime || bunnyMirrorPlaybackFlag)) {
       const {
         buildBunnyMirrorDedupeKey,
         buildBunnyMirrorPlayback,
@@ -957,7 +967,9 @@ export const getStream = createServerFn({ method: "POST" })
         isBunnyMirrorPlaybackEnabled,
         lookupReadyBunnyMirror,
       } = await import("./bunny-mirror.server");
-      ensureBunnyMirrorAutoScheduler();
+      if (!isWorkersRuntime) {
+        ensureBunnyMirrorAutoScheduler();
+      }
       if (isBunnyMirrorPlaybackEnabled()) {
         const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
         const seriesForLookup = epMeta?.series as
@@ -1001,12 +1013,21 @@ export const getStream = createServerFn({ method: "POST" })
       }
     }
 
-    // Keep automatic SoftWatch -> Backblaze B2 archiver running in background;
+    // Keep automatic SoftWatch -> Backblaze B2 archiver running in background on Node;
     // only serve live viewers directly from B2 when B2_SOFTWATCH_PLAYBACK_ENABLED=true.
+    // On Cloudflare Workers, skip importing the heavy B2 module unless playback is enabled.
+    const b2PlaybackFlag =
+      (getServerEnv("B2_SOFTWATCH_PLAYBACK_ENABLED") ?? "").trim().toLowerCase() === "true";
     let backblazePlayback: Awaited<
       ReturnType<(typeof import("./softwatch-backblaze.server"))["buildSoftwatchBackblazePlayback"]>
     > = null;
-    if (!bunnyRef && !hasBunnyCdnFallback && !mirrorPlayback && munowatchId) {
+    if (
+      !bunnyRef &&
+      !hasBunnyCdnFallback &&
+      !mirrorPlayback &&
+      munowatchId &&
+      (!isWorkersRuntime || b2PlaybackFlag)
+    ) {
       const {
         buildSoftwatchB2DedupeKey,
         buildSoftwatchBackblazePlayback,
@@ -1014,7 +1035,9 @@ export const getStream = createServerFn({ method: "POST" })
         isSoftwatchBackblazePlaybackEnabled,
         lookupReadySoftwatchBackblazeMirror,
       } = await import("./softwatch-backblaze.server");
-      ensureSoftwatchBackblazeAutoScheduler();
+      if (!isWorkersRuntime) {
+        ensureSoftwatchBackblazeAutoScheduler();
+      }
       if (isSoftwatchBackblazePlaybackEnabled()) {
         const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
         const seriesForLookup = epMeta?.series as
@@ -1340,8 +1363,9 @@ export const getStream = createServerFn({ method: "POST" })
       }
 
       // Automatic play-triggered mirroring: queue actively watched titles to the dedicated
-      // Bunny Stream library in the background (0ms added playback delay, no admin action needed).
-      if (munowatchId && resolvedUpstream) {
+      // Bunny Stream library in the background on Node (skip on Cloudflare Workers where
+      // unawaited background work is terminated on response return and wastes cold-start CPU).
+      if (!isWorkersRuntime && munowatchId && resolvedUpstream) {
         const seriesMetaForAuto = epMeta?.series as
           | { title?: string | null; vj_name?: string | null }
           | null
@@ -1566,8 +1590,6 @@ export const getStream = createServerFn({ method: "POST" })
     if (!url && !embedUrl) return { ok: false, reason: "not-found" };
 
     // Increment view_count asynchronously for DB movies on Node (skip unawaited background fetches on Cloudflare Workers)
-    const isWorkersRuntime =
-      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
     if (resolvedMovieId && premium && !isLiveMunowatchTarget && !isWorkersRuntime) {
       const movieIdToBump = resolvedMovieId;
       void Promise.resolve(

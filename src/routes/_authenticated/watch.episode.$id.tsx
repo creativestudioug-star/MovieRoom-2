@@ -205,14 +205,15 @@ function WatchEpisode() {
     });
   }, [isAuthErr, id, ep.data?.series?.title, navigate]);
 
-  const riveConfigQuery = useRiveStreamConfig();
-  const vidsrcConfigQuery = useVidSrcConfig();
-  const scrpHdConfigQuery = useScrpHdConfig();
   // Always use the TMDB SERIES ID (never an episode ID) together with season_number & episode_number
   const seriesTmdbId =
     typeof (ep.data?.series as { tmdb_id?: number | null } | null | undefined)?.tmdb_id === "number"
       ? (ep.data?.series as { tmdb_id?: number | null }).tmdb_id ?? null
       : null;
+  const hasTmdbAltSources = typeof seriesTmdbId === "number" && seriesTmdbId > 0;
+  const riveConfigQuery = useRiveStreamConfig({ enabled: hasTmdbAltSources });
+  const vidsrcConfigQuery = useVidSrcConfig({ enabled: hasTmdbAltSources });
+  const scrpHdConfigQuery = useScrpHdConfig({ enabled: hasTmdbAltSources });
   const primaryProviderLabel = getPrimaryProviderLabel(
     stream.data?.ok ? stream.data.provider : undefined,
   );
