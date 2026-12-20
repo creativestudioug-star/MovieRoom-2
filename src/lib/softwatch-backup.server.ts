@@ -155,6 +155,9 @@ const OFFLINE_BACKUP_MEDIA_HOSTS = new Set<string>([
   "munoserver67.club",
   "munoserver13.club",
   "s822330132.onlinehome.us",
+  "act.iuk.mybluehost.me",
+  "labamuno.com",
+  "munolaba.com",
 ]);
 
 export function isKnownOfflineBackupMediaUrl(raw: string | null | undefined): boolean {

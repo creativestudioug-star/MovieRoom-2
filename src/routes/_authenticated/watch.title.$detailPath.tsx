@@ -81,7 +81,11 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
       .catch(() => null);
   },
   head: () => ({
-    meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Now playing — MovieStream" },
+      { name: "robots", content: "noindex" },
+      { name: "referrer", content: "no-referrer" },
+    ],
   }),
   component: WatchAxisTitlePage,
 });

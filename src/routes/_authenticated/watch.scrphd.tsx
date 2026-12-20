@@ -51,7 +51,11 @@ export const Route = createFileRoute("/_authenticated/watch/scrphd")({
     };
   },
   head: () => ({
-    meta: [{ title: "Watch Scrp HD — MovieStream" }, { name: "robots", content: "noindex" }],
+    meta: [
+      { title: "Watch Scrp HD — MovieStream" },
+      { name: "robots", content: "noindex" },
+      { name: "referrer", content: "no-referrer" },
+    ],
   }),
   component: WatchScrpHdPage,
 });

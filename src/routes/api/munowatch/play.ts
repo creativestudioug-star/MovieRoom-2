@@ -361,6 +361,22 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
       }
     }
 
+    // If a small file or strict origin rejects a capped end byte with HTTP 416, retry once with caller's raw Range
+    const rawCallerRange = request.headers.get("range");
+    if (
+      upstream.status === 416 &&
+      !isHlsPlaylist &&
+      extraHeaders["Range"] &&
+      rawCallerRange &&
+      extraHeaders["Range"] !== rawCallerRange
+    ) {
+      await upstream.body?.cancel().catch(() => {});
+      const retryHeaders: Record<string, string> = { Range: rawCallerRange };
+      const ifRange = request.headers.get("if-range");
+      if (ifRange) retryHeaders["If-Range"] = ifRange;
+      upstream = await fetchMunowatchMediaSafe(upstreamUrl, retryHeaders, request.signal, reqMethod);
+    }
+
     if (upstream.status === 416) {
       const h416 = new Headers({
         "cache-control": "no-store",

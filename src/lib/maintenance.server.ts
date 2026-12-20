@@ -824,6 +824,9 @@ const MAINTENANCE_EXEMPT_PREFIXES = [
   "/api/maintenance/",
   "/api/public/ad-blocker-config",
   "/api/public/marzpay/webhook",
+  "/api/munowatch/play",
+  "/api/yocinema/play",
+  "/api/yocinema-axis/subtitle",
   "/_serverFn",
 ];
 

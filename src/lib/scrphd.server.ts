@@ -1396,18 +1396,29 @@ export async function authorizeAndResolveScrpHdPlayback(params: {
   let isPremium = Boolean(params.bypassEntitlement);
   let previewRemaining: number | null = null;
   if (!params.bypassEntitlement) {
-    const sub = await verifyActiveSubscription(params.userId);
-    isPremium = sub.active;
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const [sub, rem] = await Promise.all([
+      verifyActiveSubscription(supabaseAdmin, params.userId),
+      getRemainingPreviewSeconds(supabaseAdmin, params.userId),
+    ]);
+    isPremium = sub.hasUnlimitedAccess;
     if (!isPremium) {
-      const rem = await getRemainingPreviewSeconds(params.userId);
+      if (sub.reason === "promo-expired") {
+        return {
+          success: false,
+          provider: SCRPHD_PROVIDER_NAME,
+          code: "PROMO_EXPIRED",
+          error: "Your promotional access has expired. Subscribe to continue watching.",
+          status: 403,
+          previewRemaining: 0,
+        };
+      }
       if (rem <= 0) {
         return {
           success: false,
           provider: SCRPHD_PROVIDER_NAME,
-          code: sub.expiredPromo ? "PROMO_EXPIRED" : "PREVIEW_USED",
-          error: sub.expiredPromo
-            ? "Your promotional access has expired. Subscribe to continue watching."
-            : "Your 2-minute free preview has ended. Subscribe to continue watching.",
+          code: "PREVIEW_USED",
+          error: "Your 2-minute free preview has ended. Subscribe to continue watching.",
           status: 403,
           previewRemaining: 0,
         };

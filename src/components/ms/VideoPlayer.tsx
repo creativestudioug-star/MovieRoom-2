@@ -198,6 +198,8 @@ export function VideoPlayer({
   const longBufferingTimer = useRef<number | undefined>(undefined);
   const sourceRefreshTimer = useRef<number | undefined>(undefined);
   const playAttemptInFlightRef = useRef(false);
+  const playAttemptSeqRef = useRef(0);
+  const playAttemptStartedAtRef = useRef(0);
   const autoplayBlockedRef = useRef(false);
   const lastSave = useRef(0);
   const lastSeekHintAt = useRef(0);
@@ -414,26 +416,24 @@ export function VideoPlayer({
 
   // Omit Referer header on direct CDN <video> Range requests while VideoPlayer is active
   // (browsers ignore referrerpolicy on <video> and read the document's <meta name="referrer">).
-  // Scoped strictly to VideoPlayer mount so BunnyStreamPlayer iframes and other routes stay unaffected.
+  // Replace the <meta> element rather than mutating its content attribute so Chromium/WebKit
+  // immediately adopt `no-referrer` during client-side SPA transitions.
   useEffect(() => {
     if (typeof document === "undefined" || !document.head) return;
-    const existing = document.head.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
-    const prevContent = existing?.getAttribute("content") ?? null;
-    let created: HTMLMetaElement | null = null;
-    if (existing) {
-      existing.setAttribute("content", "no-referrer");
-    } else {
-      created = document.createElement("meta");
-      created.name = "referrer";
-      created.content = "no-referrer";
-      document.head.appendChild(created);
-    }
+    const existingAll = Array.from(document.head.querySelectorAll('meta[name="referrer"]'));
+    const prevContent = existingAll[existingAll.length - 1]?.getAttribute("content") ?? null;
+    for (const el of existingAll) el.remove();
+    const fresh = document.createElement("meta");
+    fresh.name = "referrer";
+    fresh.content = "no-referrer";
+    document.head.appendChild(fresh);
     return () => {
-      if (created) {
-        created.remove();
-      } else if (existing) {
-        if (prevContent !== null) existing.setAttribute("content", prevContent);
-        else existing.removeAttribute("content");
+      fresh.remove();
+      if (prevContent !== null && document.head) {
+        const restored = document.createElement("meta");
+        restored.name = "referrer";
+        restored.content = prevContent;
+        document.head.appendChild(restored);
       }
     };
   }, []);
@@ -731,7 +731,14 @@ export function VideoPlayer({
 
   const attemptPlayWithAudio = useCallback(
     (v: HTMLVideoElement, trigger = "initial") => {
-      if (playAttemptInFlightRef.current) return;
+      const nowMs = Date.now();
+      const inFlightAgeMs = nowMs - playAttemptStartedAtRef.current;
+      // Never allow an earlier pending readyState===0 play() promise to block playback
+      // once media frames are ready (readyState >= 2) or after 1.5s.
+      if (playAttemptInFlightRef.current && v.readyState < 2 && inFlightAgeMs < 1_500) {
+        return;
+      }
+      const seq = ++playAttemptSeqRef.current;
       const desiredVolume = volumeRef.current > 0 ? volumeRef.current : 1;
       v.volume = desiredVolume;
       v.muted = mutedRef.current;
@@ -745,9 +752,12 @@ export function VideoPlayer({
       const playPromise = v.play();
       if (!playPromise || typeof playPromise.then !== "function") return;
       playAttemptInFlightRef.current = true;
+      playAttemptStartedAtRef.current = nowMs;
       playPromise
         .then(() => {
-          playAttemptInFlightRef.current = false;
+          if (seq === playAttemptSeqRef.current) {
+            playAttemptInFlightRef.current = false;
+          }
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
           logPlaybackStage({
@@ -768,6 +778,7 @@ export function VideoPlayer({
             video: v,
             detail: { trigger, name, message: msg, muted: v.muted },
           });
+          if (seq !== playAttemptSeqRef.current) return;
           if (name === "NotAllowedError") {
             if (!v.muted) {
               v.muted = true;
@@ -778,7 +789,9 @@ export function VideoPlayer({
               if (mutedAttempt && typeof mutedAttempt.then === "function") {
                 mutedAttempt
                   .then(() => {
-                    playAttemptInFlightRef.current = false;
+                    if (seq === playAttemptSeqRef.current) {
+                      playAttemptInFlightRef.current = false;
+                    }
                     autoplayBlockedRef.current = false;
                     setAutoplayBlocked(false);
                     logPlaybackStage({
@@ -790,7 +803,9 @@ export function VideoPlayer({
                     });
                   })
                   .catch((mutedErr: unknown) => {
-                    playAttemptInFlightRef.current = false;
+                    if (seq === playAttemptSeqRef.current) {
+                      playAttemptInFlightRef.current = false;
+                    }
                     const mutedName = mutedErr instanceof Error ? mutedErr.name : "UnknownPlayError";
                     logPlaybackStage({
                       stage: "play_rejected",
@@ -895,13 +910,14 @@ export function VideoPlayer({
     v.volume = volumeRef.current > 0 ? volumeRef.current : 1;
     v.muted = mutedRef.current;
 
-    // Guarantee <meta name="referrer" content="no-referrer"> is already in document.head
+    // Guarantee a fresh <meta name="referrer" content="no-referrer"> node is in document.head
     // synchronously before attaching a direct CDN URL to <video src>.
     if (typeof document !== "undefined" && document.head && /^https:\/\//i.test(activeSrc)) {
-      const refMeta = document.head.querySelector('meta[name="referrer"]') as HTMLMetaElement | null;
-      if (refMeta) {
-        refMeta.setAttribute("content", "no-referrer");
-      } else {
+      const existingRefs = Array.from(document.head.querySelectorAll('meta[name="referrer"]'));
+      const alreadyFreshNoRef =
+        existingRefs.length === 1 && existingRefs[0]?.getAttribute("content") === "no-referrer";
+      if (!alreadyFreshNoRef) {
+        for (const el of existingRefs) el.remove();
         const meta = document.createElement("meta");
         meta.name = "referrer";
         meta.content = "no-referrer";
@@ -991,6 +1007,11 @@ export function VideoPlayer({
         playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
       }
       syncNativeAudioTracksRef.current(v);
+      // Once container metadata is parsed, let the browser progressively buffer ahead smoothly
+      // during playback without pre-downloading the full file before metadata arrived.
+      if (!isHls && v.preload !== "auto") {
+        v.preload = "auto";
+      }
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
           v.currentTime = resumeTarget;
@@ -1064,7 +1085,12 @@ export function VideoPlayer({
         armFirstFrameWatchdog();
         return;
       }
-      const activelyDownloading = receivedProgress || video.current.buffered.length > 0;
+      // 1.5–2.2 GB non-faststart MP4s can carry 5–7 MB EOF moov atoms that take >6s on mobile links.
+      // Allow up to 22s when actively loading bytes so we never abort a healthy direct CDN download.
+      const activelyDownloading =
+        receivedProgress ||
+        video.current.buffered.length > 0 ||
+        video.current.networkState === HTMLMediaElement.NETWORK_LOADING;
       if ((activelyDownloading && !isHls) || !hasMoreFallbacks()) {
         stallTimer.current = window.setTimeout(() => {
           if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
@@ -1076,16 +1102,16 @@ export function VideoPlayer({
           }
           handleStartupTimeout(
             "startup_timeout",
-            "Stream took longer than 15 seconds to deliver video metadata.",
+            "Stream took longer than 22 seconds to deliver video metadata.",
           );
-        }, 9_000);
+        }, 12_000);
         return;
       }
       handleStartupTimeout(
         "startup_timeout",
-        "CDN failed to deliver metadata within 6 seconds; failing over to authorized backup source.",
+        "CDN failed to deliver metadata within 10 seconds; failing over to authorized backup source.",
       );
-    }, 6_000);
+    }, 10_000);
 
     if (isHls && !nativeHlsSupported) {
       let localHls: Hls | null = null;
@@ -2120,7 +2146,6 @@ export function VideoPlayer({
         ref={video}
         poster={poster}
         preload="metadata"
-        autoPlay
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}

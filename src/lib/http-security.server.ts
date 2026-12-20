@@ -325,7 +325,8 @@ export function applySecurityHeaders(
     headers.set("X-Content-Type-Options", "nosniff");
   }
   if (!headers.has("Referrer-Policy")) {
-    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    const isWatchPage = pathname === "/watch" || pathname.startsWith("/watch/");
+    headers.set("Referrer-Policy", isWatchPage ? "no-referrer" : "strict-origin-when-cross-origin");
   }
   if (!headers.has("Permissions-Policy")) {
     headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");

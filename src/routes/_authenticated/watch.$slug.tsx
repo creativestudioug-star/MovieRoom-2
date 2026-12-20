@@ -63,7 +63,13 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
       })
       .catch(() => null);
   },
-  head: () => ({ meta: [{ title: "Now playing — MovieStream" }, { name: "robots", content: "noindex" }] }),
+  head: () => ({
+    meta: [
+      { title: "Now playing — MovieStream" },
+      { name: "robots", content: "noindex" },
+      { name: "referrer", content: "no-referrer" },
+    ],
+  }),
   component: WatchMovie,
 });
 

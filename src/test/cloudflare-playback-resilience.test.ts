@@ -68,17 +68,17 @@ describe("Cloudflare Workers playback resilience", () => {
     });
   });
 
-  it("uses progressive play-as-it-loads Range chunks (64 KB probe, 1.5 MB startup, 2 MB mid-file, 8 MB Workers EOF moov)", async () => {
+  it("uses progressive play-as-it-loads Range chunks (64 KB probe, 4 MB startup, 10 MB progressive & EOF moov)", async () => {
     expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
-    expect(boundMunowatchProxyRange("bytes=1000000-")).toBe(`bytes=1000000-${1_000_000 + 1_572_864 - 1}`);
-    expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 2_097_152 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=1000000-")).toBe(`bytes=1000000-${1_000_000 + 4 * 1024 * 1024 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 10 * 1024 * 1024 - 1}`);
 
     await withWorkersUserAgent(() => {
       expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
-      expect(boundMunowatchProxyRange("bytes=40-")).toBe(`bytes=40-${40 + 1_572_864 - 1}`);
-      expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 2_097_152 - 1}`);
+      expect(boundMunowatchProxyRange("bytes=40-")).toBe(`bytes=40-${40 + 4 * 1024 * 1024 - 1}`);
+      expect(boundMunowatchProxyRange("bytes=25000000-")).toBe(`bytes=25000000-${25_000_000 + 10 * 1024 * 1024 - 1}`);
       expect(boundMunowatchProxyRange("bytes=1955642303-")).toBe(
-        `bytes=1955642303-${1_955_642_303 + 8 * 1024 * 1024 - 1}`,
+        `bytes=1955642303-${1_955_642_303 + 10 * 1024 * 1024 - 1}`,
       );
     });
   });

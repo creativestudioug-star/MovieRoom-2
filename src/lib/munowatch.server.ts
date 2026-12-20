@@ -2103,28 +2103,30 @@ export async function fetchMunowatchDiagnostics(): Promise<MunowatchDiagnostics>
   };
 }
 
-const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom fast
-const MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES = 1_572_864; // 1.5 MB startup mdat slice on Node/Vercel
-const MUNOWATCH_PROGRESSIVE_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming slices on Node/Vercel
-const MUNOWATCH_WORKERS_STARTUP_CHUNK_BYTES = 3 * 1024 * 1024; // 3 MB startup mdat slice on Cloudflare Workers
-const MUNOWATCH_WORKERS_PROGRESSIVE_CHUNK_BYTES = 6 * 1024 * 1024; // 6 MB progressive slices on Cloudflare Workers (cuts proxy round-trips 3x)
-const MUNOWATCH_MAX_PROXY_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
-const MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB on Cloudflare Workers for EOF moov reads / explicit bounded ranges
+const MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES = 64 * 1024; // 64 KB initial probe locates EOF moov atom fast without downloading whole file
+const MUNOWATCH_VERCEL_MAX_CHUNK_BYTES = 3_670_016; // 3.5 MB cap stays safely under Vercel's 4.5 MB serverless response limit
+const MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB startup slice fits 2.5–3 MB faststart moov + initial playable frames in 1 hop
+const MUNOWATCH_PROGRESSIVE_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB progressive streaming slices on Workers/Node (cuts round-trips 5x, zero full-file fetch)
+const MUNOWATCH_EOF_MOOV_CHUNK_BYTES = 10 * 1024 * 1024; // 10 MB resolves 5–7 MB EOF moov atoms in a single HTTP 206 round-trip
 const MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES = 16 * 1024 * 1024;
-const MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES = 100 * 1024 * 1024;
+const MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES = 50 * 1024 * 1024;
 
-function isCloudflareWorkersRuntime(): boolean {
-  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+function isVercelServerlessRuntime(): boolean {
+  return (
+    typeof process !== "undefined" &&
+    Boolean(process.env) &&
+    process.env["VERCEL"] === "1"
+  );
 }
 
 /**
  * Bounds incoming browser `Range` headers for the Munowatch server proxy so the browser
- * NEVER downloads the whole video before playback:
+ * NEVER downloads the whole video before playback while minimizing HTTP 206 round-trips:
  * - Byte-0 probe (`bytes=0-` or missing `Range`): 64 KB header probe
- * - Startup `mdat` slices (`start < 16 MB`): 3 MB on Workers (1.5 MB on Node/Vercel) so playback begins immediately while loading
- * - Mid-stream open-ended slices: 6 MB on Workers (2 MB on Node/Vercel) to cut Worker round-trips 3x
- * - High-offset EOF `moov` reads (`start >= 100 MB` on Workers): up to 8 MB (3.5 MB on Vercel)
- *   so non-faststart MP4 metadata resolves in a single HTTP 206 round-trip.
+ * - Startup `mdat` / faststart `moov` (`start < 16 MB`): 4 MB on Workers/Node (3.5 MB on Vercel)
+ * - Mid-stream progressive slices (`16 MB <= start < 50 MB`): 10 MB on Workers/Node (3.5 MB on Vercel)
+ * - High-offset EOF `moov` reads (`start >= 50 MB` & explicit ranges): up to 10 MB on Workers/Node (3.5 MB on Vercel)
+ *   so 5–7 MB non-faststart MP4 `moov` atoms resolve in a single HTTP 206 round-trip.
  */
 export function boundMunowatchProxyRange(rawRange: string | null | undefined): string {
   const trimmed = rawRange?.trim() ?? "";
@@ -2132,10 +2134,10 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
     return `bytes=0-${MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES - 1}`;
   }
 
-  const isWorkers = isCloudflareWorkersRuntime();
-  const maxExplicitChunk = isWorkers
-    ? MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES
-    : MUNOWATCH_MAX_PROXY_CHUNK_BYTES;
+  const isVercel = isVercelServerlessRuntime();
+  const maxExplicitChunk = isVercel
+    ? MUNOWATCH_VERCEL_MAX_CHUNK_BYTES
+    : MUNOWATCH_EOF_MOOV_CHUNK_BYTES;
 
   // Open-ended range: `bytes=START-`
   const openMatch = /^bytes=(\d+)-$/i.exec(trimmed);
@@ -2145,16 +2147,14 @@ export function boundMunowatchProxyRange(rawRange: string | null | undefined): s
       let chunkSize: number;
       if (start === 0) {
         chunkSize = MUNOWATCH_INITIAL_PROXY_CHUNK_BYTES;
+      } else if (isVercel) {
+        chunkSize = MUNOWATCH_VERCEL_MAX_CHUNK_BYTES;
       } else if (start < MUNOWATCH_STARTUP_OFFSET_THRESHOLD_BYTES) {
-        chunkSize = isWorkers
-          ? MUNOWATCH_WORKERS_STARTUP_CHUNK_BYTES
-          : MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES;
-      } else if (isWorkers && start >= MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES) {
-        chunkSize = MUNOWATCH_WORKERS_EOF_MOOV_CHUNK_BYTES;
+        chunkSize = MUNOWATCH_STARTUP_PLAYBACK_CHUNK_BYTES;
+      } else if (start >= MUNOWATCH_EOF_MOOV_OFFSET_THRESHOLD_BYTES) {
+        chunkSize = MUNOWATCH_EOF_MOOV_CHUNK_BYTES;
       } else {
-        chunkSize = isWorkers
-          ? MUNOWATCH_WORKERS_PROGRESSIVE_CHUNK_BYTES
-          : MUNOWATCH_PROGRESSIVE_CHUNK_BYTES;
+        chunkSize = MUNOWATCH_PROGRESSIVE_CHUNK_BYTES;
       }
       return `bytes=${start}-${start + chunkSize - 1}`;
     }

@@ -128,14 +128,14 @@ describe("munowatch parsers & validators", () => {
     expect(isSafeMunowatchMediaUrl("https://user:pass@cdn.example.com/video.mp4")).toBe(false);
   });
 
-  it("bounds open-ended and oversized proxy Range headers to 64 KB initial probe and 3.5 MB chunks", () => {
+  it("bounds open-ended and oversized proxy Range headers to 64 KB initial probe, 4 MB startup, and 10 MB progressive/EOF chunks", () => {
     expect(boundMunowatchProxyRange(null)).toBe(`bytes=0-${64 * 1024 - 1}`);
     expect(boundMunowatchProxyRange("bytes=0-")).toBe(`bytes=0-${64 * 1024 - 1}`);
     expect(boundMunowatchProxyRange("bytes=1048576-")).toBe(
-      `bytes=1048576-${1048576 + 3_670_016 - 1}`,
+      `bytes=1048576-${1048576 + 4 * 1024 * 1024 - 1}`,
     );
     expect(boundMunowatchProxyRange("bytes=0-65535")).toBe("bytes=0-65535");
-    expect(boundMunowatchProxyRange("bytes=0-50000000")).toBe(`bytes=0-${3_670_016 - 1}`);
+    expect(boundMunowatchProxyRange("bytes=0-50000000")).toBe(`bytes=0-${10 * 1024 * 1024 - 1}`);
     expect(boundMunowatchProxyRange("bytes=-65536")).toBe("bytes=-65536");
   });
 
