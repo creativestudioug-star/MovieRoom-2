@@ -2369,3 +2369,237 @@ export const unlockAdminAccountLockoutFn = createServerFn({ method: "POST" })
 
     return { ok: true };
   });
+
+const RecordAdminMfaChangeInput = z.object({
+  action: z.enum(["enrolled", "removed"]),
+  factorId: z.string().trim().regex(SAFE_UUID_RE, "Invalid authenticator factor ID"),
+  friendlyName: z.string().trim().max(80).optional(),
+});
+
+export const recordAdminMfaChangeFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof RecordAdminMfaChangeInput>) =>
+    RecordAdminMfaChangeInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const {
+      requireAdminAccess,
+      invalidateAdminAuthCache,
+      inspectAdminSession,
+      logAdminAction,
+    } = await import("./admin-auth.server");
+    const actor = await requireAdminAccess(context);
+
+    invalidateAdminAuthCache(actor.userId);
+    const updatedSession = await inspectAdminSession(context, { bypassCache: true });
+
+    await logAdminAction({
+      actor,
+      action:
+        data.action === "enrolled"
+          ? "security.mfa_authenticator_enrolled"
+          : "security.mfa_authenticator_removed",
+      targetType: "mfa_totp_factor",
+      targetId: data.factorId,
+      metadata: {
+        friendlyName: (data.friendlyName ?? "").slice(0, 80),
+        hasVerifiedMfa: updatedSession.hasVerifiedMfa,
+      },
+    });
+
+    return { ok: true, session: updatedSession };
+  });
+
+export const requestAdminMfaRecoveryFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const { createClient } = await import("@supabase/supabase-js");
+    const {
+      requireAdminAccess,
+      logAdminAction,
+      maskAdminEmailForDisplay,
+    } = await import("./admin-auth.server");
+    const { enforceAuthEndpointRateLimits } = await import("./auth-security.server");
+    const { getPublicSiteOrigin } = await import("./env.server");
+    const { resolveServerSupabaseConfig } = await import("./supabase-url.server");
+    const { createDirectSupabaseFetch } = await import("./supabase-config");
+
+    const actor = await requireAdminAccess(context, { allowMfaSetup: true });
+    if (!actor.email || !actor.email.includes("@")) {
+      throw new Error("No verified email address is linked to this admin account.");
+    }
+
+    const request = getRequest();
+    if (request) {
+      const rl = await enforceAuthEndpointRateLimits({
+        action: "forgot-password",
+        request,
+        identifier: actor.email,
+      });
+      if (!rl.allowed) {
+        throw new Error(
+          "Too many recovery email requests. Please wait a few minutes before trying again.",
+        );
+      }
+    }
+
+    const cfg = resolveServerSupabaseConfig();
+    if (!cfg.url || !cfg.publishableKey) {
+      throw new Error("Email recovery is unavailable in this environment.");
+    }
+
+    const origin = getPublicSiteOrigin(request);
+    const emailRedirectTo = `${origin}/admin?mfa_recovery=1`;
+
+    // Use implicit flow so clicking the recovery link works across any email client or browser tab
+    const authClient = createClient(cfg.url, cfg.publishableKey, {
+      global: { fetch: createDirectSupabaseFetch(cfg.publishableKey) },
+      auth: {
+        flowType: "implicit",
+        storage: undefined,
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+
+    const otpRes = await authClient.auth.signInWithOtp({
+      email: actor.email,
+      options: {
+        shouldCreateUser: false,
+        emailRedirectTo,
+      },
+    });
+
+    if (otpRes.error) {
+      throw new Error(
+        otpRes.error.message || "Could not send recovery email. Please try again in a moment.",
+      );
+    }
+
+    const maskedEmail = maskAdminEmailForDisplay(actor.email);
+    await logAdminAction({
+      actor,
+      action: "security.mfa_recovery_requested",
+      targetType: "mfa_totp_factor",
+      targetId: actor.userId,
+      metadata: { emailHint: maskedEmail },
+    });
+
+    return { ok: true, maskedEmail };
+  });
+
+const CompleteAdminMfaRecoveryInput = z.object({
+  mode: z.enum(["otp", "email_link"]),
+  code: z.string().trim().max(16).optional(),
+});
+
+export const completeAdminMfaRecoveryFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((data: z.infer<typeof CompleteAdminMfaRecoveryInput>) =>
+    CompleteAdminMfaRecoveryInput.parse(data),
+  )
+  .handler(async ({ context, data }) => {
+    const { getRequest } = await import("@tanstack/react-start/server");
+    const { createClient } = await import("@supabase/supabase-js");
+    const {
+      requireAdminAccess,
+      hasRecentEmailOtpAmr,
+      deleteAllUserMfaFactors,
+      invalidateAdminAuthCache,
+      logAdminAction,
+    } = await import("./admin-auth.server");
+    const { invalidateAuthCacheForUser } = await import("@/integrations/supabase/auth-middleware");
+    const { enforceAuthEndpointRateLimits } = await import("./auth-security.server");
+    const { resolveServerSupabaseConfig } = await import("./supabase-url.server");
+    const { createDirectSupabaseFetch } = await import("./supabase-config");
+    const { logSecurityEvent } = await import("./security-log.server");
+
+    const actor = await requireAdminAccess(context, { allowMfaSetup: true });
+    if (!actor.email || !actor.email.includes("@")) {
+      throw new Error("No verified email address is linked to this admin account.");
+    }
+
+    const request = getRequest();
+    if (request) {
+      const rl = await enforceAuthEndpointRateLimits({
+        action: "mfa-verify",
+        request,
+        identifier: actor.email,
+      });
+      if (!rl.allowed) {
+        throw new Error("Too many recovery attempts. Please wait a few minutes and try again.");
+      }
+    }
+
+    if (data.mode === "otp") {
+      const cleanCode = (data.code ?? "").replace(/[^0-9]/g, "");
+      if (cleanCode.length < 6 || cleanCode.length > 8) {
+        throw new Error("Enter the 6-digit verification code from your email.");
+      }
+
+      const cfg = resolveServerSupabaseConfig();
+      if (!cfg.url || !cfg.publishableKey) {
+        throw new Error("Email verification is unavailable in this environment.");
+      }
+
+      const authClient = createClient(cfg.url, cfg.publishableKey, {
+        global: { fetch: createDirectSupabaseFetch(cfg.publishableKey) },
+        auth: {
+          storage: undefined,
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      });
+
+      let verifiedUserId: string | null = null;
+      for (const otpType of ["email", "magiclink"] as const) {
+        const res = await authClient.auth.verifyOtp({
+          email: actor.email,
+          token: cleanCode,
+          type: otpType,
+        });
+        if (!res.error && res.data?.user?.id) {
+          verifiedUserId = res.data.user.id;
+          break;
+        }
+      }
+
+      if (!verifiedUserId || verifiedUserId !== actor.userId) {
+        logSecurityEvent({
+          event: "auth.otp_failed",
+          severity: "high",
+          request: request ?? null,
+          userId: actor.userId,
+          identifier: actor.email,
+          statusCode: 401,
+          reason: "admin_mfa_recovery_otp_invalid",
+        });
+        throw new Error("Invalid or expired email verification code. Please request a new one.");
+      }
+    } else {
+      // Verify the user's cryptographically signed JWT proves a fresh email magic-link login (<= 10m)
+      if (!hasRecentEmailOtpAmr(context.claims?.amr)) {
+        throw new Error(
+          "Your email verification link was not detected or has expired. Click the recovery link in your email (within 10 minutes), or enter the verification code instead.",
+        );
+      }
+    }
+
+    const removedCount = await deleteAllUserMfaFactors(actor.userId);
+    invalidateAdminAuthCache(actor.userId);
+    invalidateAuthCacheForUser(actor.userId);
+
+    await logAdminAction({
+      actor,
+      action: "security.mfa_recovery_completed",
+      targetType: "mfa_totp_factor",
+      targetId: actor.userId,
+      metadata: {
+        recoveryMethod: data.mode,
+        removedCount,
+      },
+    });
+
+    return { ok: true, removedCount };
+  });

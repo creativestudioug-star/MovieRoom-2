@@ -498,7 +498,13 @@ export const homepageCatalogQuery = () =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async (): Promise<HomepageCatalog> => fetchHomepageCatalog(),
+    queryFn: async (): Promise<HomepageCatalog> => {
+      const home = await fetchHomepageCatalog();
+      if (typeof window !== "undefined") {
+        seedLocalCatalogFromHomepage(home);
+      }
+      return home;
+    },
   });
 
 export const paginatedMoviesQuery = (params: PaginatedMoviesParams) =>
@@ -507,7 +513,13 @@ export const paginatedMoviesQuery = (params: PaginatedMoviesParams) =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async (): Promise<PaginatedMoviesResult> => fetchPaginatedMovies({ data: params }),
+    queryFn: async (): Promise<PaginatedMoviesResult> => {
+      const res = await fetchPaginatedMovies({ data: params });
+      if (typeof window !== "undefined" && res.items.length > 0) {
+        rememberLocalCatalogMovies(res.items);
+      }
+      return res;
+    },
   });
 
 export const catalogSearchQuery = (params: CatalogSearchParams) =>
@@ -516,18 +528,36 @@ export const catalogSearchQuery = (params: CatalogSearchParams) =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async (): Promise<CatalogSearchResult> => fetchCatalogSearch({ data: params }),
+    queryFn: async (): Promise<CatalogSearchResult> => {
+      const res = await fetchCatalogSearch({ data: params });
+      if (typeof window !== "undefined" && res.items.length > 0) {
+        const movies: Movie[] = [];
+        const series: SeriesCardItem[] = [];
+        for (const item of res.items) {
+          if (item.kind === "movie") movies.push(item.movie);
+          else series.push(item.series);
+        }
+        if (movies.length > 0) rememberLocalCatalogMovies(movies);
+        if (series.length > 0) rememberLocalCatalogSeries(series);
+      }
+      return res;
+    },
   });
 
 export const quickSearchQuery = (q: string) =>
   queryOptions({
     queryKey: ["quick-search", q.trim().toLowerCase()],
-    staleTime: 1000 * 60,
+    staleTime: 1000 * 60 * 3,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
     enabled: q.trim().length > 0,
-    queryFn: async (): Promise<QuickSearchResult> =>
-      fetchQuickSearchSuggestions({ data: { q: q.trim() } }),
+    queryFn: async (): Promise<QuickSearchResult> => {
+      const res = await fetchQuickSearchSuggestions({ data: { q: q.trim() } });
+      if (typeof window !== "undefined" && res.items.length > 0) {
+        rememberLocalQuickSearchItems(res.items);
+      }
+      return res;
+    },
   });
 
 export const similarMoviesQuery = (movieId: string, genreIds: string[], yocinemaIds: string[]) =>
@@ -557,16 +587,26 @@ export const moviesQuery = () =>
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverRows = await fetchCatalogMovies().catch(() => []);
-      if (serverRows.length > 0) return serverRows;
+      if (serverRows.length > 0) {
+        if (typeof window !== "undefined") rememberLocalCatalogMovies(serverRows);
+        return serverRows;
+      }
       let query = supabase
         .from("movies")
         .select(MOVIE_CARD_SELECT)
         .eq("published", true);
       if (YOCINEMA_ONLY_CATALOG) {
         query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+      } else if (HIDE_YOCINEMA_CATALOG) {
+        query = query.is("yocinema_id", null);
       }
       const { data, error } = await query.order("created_at", { ascending: false });
-      return !error && data ? data.filter(isVisiblePublicCatalogRecord).map(normaliseMovie) : [];
+      const rows =
+        !error && data ? data.filter(isVisiblePublicCatalogRecord).map(normaliseMovie) : [];
+      if (typeof window !== "undefined" && rows.length > 0) {
+        rememberLocalCatalogMovies(rows);
+      }
+      return rows;
     },
   });
 
@@ -631,7 +671,13 @@ export const seriesListQuery = () =>
     staleTime: CATALOG_STALE_MS,
     gcTime: CATALOG_GC_MS,
     refetchOnWindowFocus: false,
-    queryFn: async () => fetchCatalogSeriesList().catch(() => []),
+    queryFn: async () => {
+      const list = await fetchCatalogSeriesList().catch(() => []);
+      if (typeof window !== "undefined" && list.length > 0) {
+        rememberLocalCatalogSeries(list);
+      }
+      return list;
+    },
   });
 
 export const seriesQuery = (slug: string) =>
@@ -720,6 +766,162 @@ export function getSeriesPreview(slug: string): SeriesCardItem | undefined {
   return seriesPreviewCache.get(slug);
 }
 
+type LocalQuickSearchEntry = {
+  item: QuickSearchItem;
+  titleLower: string;
+  haystack: string;
+};
+
+const LOCAL_SEARCH_INDEX_MAX = 800;
+const localQuickSearchIndex = new Map<string, LocalQuickSearchEntry>();
+
+function upsertLocalQuickSearchItem(item: QuickSearchItem, extraTokens = ""): void {
+  if (!item.slug || !item.title) return;
+  const key = `${item.kind}:${item.slug}`;
+  if (localQuickSearchIndex.size >= LOCAL_SEARCH_INDEX_MAX && !localQuickSearchIndex.has(key)) {
+    const oldest = localQuickSearchIndex.keys().next().value;
+    if (oldest) localQuickSearchIndex.delete(oldest);
+  }
+  const titleLower = item.title.toLowerCase();
+  const vjLower = item.vj_name ? `vj ${item.vj_name.toLowerCase()} ${item.vj_name.toLowerCase()}` : "";
+  const haystack = `${titleLower}\n${vjLower}\n${item.release_year || ""}\n${item.genre_label.toLowerCase()}\n${item.kind}\n${extraTokens.toLowerCase()}`;
+  localQuickSearchIndex.set(key, { item, titleLower, haystack });
+}
+
+export function rememberLocalCatalogMovies(movies: Movie[]): void {
+  for (const m of movies) {
+    if (!m?.slug || !m?.title) continue;
+    rememberMoviePreview(m);
+    const extra = [
+      ...m.genres.map((g) => g.name),
+      ...m.categories.map((c) => c.name),
+      m.country,
+      m.director,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    upsertLocalQuickSearchItem(
+      {
+        id: m.id,
+        slug: m.slug,
+        title: m.title,
+        kind: "movie",
+        release_year: m.release_year,
+        rating: m.rating,
+        vj_name: m.vj_name,
+        poster_url: m.poster_url,
+        backdrop_url: m.backdrop_url,
+        yocinema_id: m.yocinema_id,
+        genre_label: m.genres[0]?.name ?? m.categories[0]?.name ?? "",
+      },
+      extra,
+    );
+  }
+}
+
+export function rememberLocalCatalogSeries(seriesList: SeriesCardItem[]): void {
+  for (const s of seriesList) {
+    if (!s?.slug || !s?.title) continue;
+    rememberSeriesPreview(s);
+    const extra = [...s.genres.map((g) => g.name), s.genre, s.country, "tv series"]
+      .filter(Boolean)
+      .join(" ");
+    upsertLocalQuickSearchItem(
+      {
+        id: s.id,
+        slug: s.slug,
+        title: s.title,
+        kind: "series",
+        release_year: s.release_year,
+        rating: s.rating,
+        vj_name: s.vj_name,
+        poster_url: s.poster_url,
+        backdrop_url: s.backdrop_url,
+        yocinema_id: s.yocinema_id,
+        genre_label: s.genres[0]?.name ?? "TV Series",
+        episode_count: s.episode_count,
+      },
+      extra,
+    );
+  }
+}
+
+export function rememberLocalQuickSearchItems(items: QuickSearchItem[]): void {
+  for (const item of items) {
+    upsertLocalQuickSearchItem(item);
+  }
+}
+
+export function seedLocalCatalogFromHomepage(home: HomepageCatalog | null | undefined): void {
+  if (!home) return;
+  const all: Movie[] = [];
+  if (home.featured) all.push(home.featured);
+  for (const list of [
+    home.featuredList,
+    home.trending,
+    home.latest,
+    home.most,
+    home.action,
+    home.comedy,
+    home.romance,
+    home.horror,
+    home.african,
+    home.recommended,
+  ]) {
+    if (Array.isArray(list)) all.push(...list);
+  }
+  for (const row of home.categoryRows ?? []) {
+    if (Array.isArray(row.movies)) all.push(...row.movies);
+  }
+  rememberLocalCatalogMovies(all);
+}
+
+/**
+ * Instant (<1ms) client-side search across already-loaded translated movies, series, and recent
+ * quick-search results so typing in GlobalSearchBar displays matches immediately on keystroke.
+ */
+export function searchLocalTranslatedCatalog(rawQuery: string, limit = 8): QuickSearchItem[] {
+  const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!q || localQuickSearchIndex.size === 0) return [];
+  const tokens = q.split(" ").filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  const scored: Array<{ score: number; item: QuickSearchItem }> = [];
+  for (const entry of localQuickSearchIndex.values()) {
+    let matched = true;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!entry.haystack.includes(tokens[i]!)) {
+        matched = false;
+        break;
+      }
+    }
+    if (!matched) continue;
+
+    let score = 10;
+    if (entry.titleLower === q) score += 120;
+    else if (entry.titleLower.startsWith(q)) score += 85;
+    else if (entry.titleLower.includes(q)) score += 60;
+    else {
+      for (const tok of tokens) {
+        if (entry.titleLower.includes(tok)) score += 20;
+      }
+    }
+    scored.push({ score, item: entry.item });
+  }
+
+  scored.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.item.rating - a.item.rating ||
+      b.item.release_year - a.item.release_year,
+  );
+  return scored.slice(0, limit).map((s) => s.item);
+}
+
+export function clearLocalTranslatedCatalogIndex(): void {
+  localQuickSearchIndex.clear();
+}
+
 /**
  * Invalidates both the server-side catalog SWR cache (and mobile catalog ETag epoch)
  * and all browser TanStack Query catalog entries so admin edits appear immediately.
@@ -727,6 +929,7 @@ export function getSeriesPreview(slug: string): SeriesCardItem | undefined {
 export async function invalidateCatalogClientAndServer(qc: QueryClient): Promise<void> {
   moviePreviewCache.clear();
   seriesPreviewCache.clear();
+  localQuickSearchIndex.clear();
   await invalidateCatalogCacheFn().catch(() => {});
   await Promise.all(
     CATALOG_QUERY_KEYS.map((queryKey) => qc.invalidateQueries({ queryKey })),

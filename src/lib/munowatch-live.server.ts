@@ -583,7 +583,12 @@ export async function loadLiveMunowatchCatalog(options?: {
         }
         return parsed;
       },
-      { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+      {
+        ttlMs: 5 * 60_000,
+        staleTtlMs: 30 * 60_000,
+        allowDistributed: false,
+        fallbackToStaleOnError: true,
+      },
     );
 
     if (result.movies.length === 0 && result.series.length === 0) {
@@ -651,7 +656,7 @@ export async function searchLiveMunowatch(
       cacheKey,
       async () => {
         // Query `/search?q=<query>` once for all media types so tab switches and quick->full search share one hit
-        const res = await searchMunowatch(cleanQuery, "all", { timeoutMs: 1_500, retries: 0 });
+        const res = await searchMunowatch(cleanQuery, "all", { timeoutMs: 900, retries: 0 });
         const resAny = res as Record<string, unknown>;
         const rawItems: MunowatchDashboardItem[] = [];
         if (Array.isArray(res.items)) rawItems.push(...res.items);

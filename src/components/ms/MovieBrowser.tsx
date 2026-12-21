@@ -6,8 +6,11 @@ import {
   catalogSummaryQuery,
   categoriesQuery,
   genresQuery,
+  rememberLocalCatalogMovies,
+  rememberLocalCatalogSeries,
   type CatalogMediaType,
   type Movie,
+  type SeriesCardItem,
 } from "@/lib/catalog";
 import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { MovieCard, MovieCardSkeleton } from "./MovieCard";
@@ -164,8 +167,8 @@ export function MovieBrowser({
       gcTime: 1000 * 60 * 15,
       refetchOnWindowFocus: false,
       placeholderData: keepPreviousData,
-    queryFn: ({ pageParam }) =>
-      fetchCatalogSearch({
+    queryFn: async ({ pageParam }) => {
+      const res = await fetchCatalogSearch({
         data: {
           q: filters.q,
           type: effectiveType,
@@ -177,7 +180,19 @@ export function MovieBrowser({
           page: pageParam,
           limit: PAGE_SIZE,
         },
-      }),
+      });
+      if (typeof window !== "undefined" && res.items.length > 0) {
+        const movies: Movie[] = [];
+        const series: SeriesCardItem[] = [];
+        for (const item of res.items) {
+          if (item.kind === "movie") movies.push(item.movie);
+          else series.push(item.series);
+        }
+        if (movies.length > 0) rememberLocalCatalogMovies(movies);
+        if (series.length > 0) rememberLocalCatalogSeries(series);
+      }
+      return res;
+    },
     getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.page + 1 : undefined),
   });
 

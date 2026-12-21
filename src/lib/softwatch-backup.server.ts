@@ -29,7 +29,7 @@ const BACKUP_DASHBOARD_CACHE_TTL_MS = 5 * 60_000; // 5m fresh cache
 const BACKUP_DASHBOARD_STALE_TTL_MS = 30 * 60_000; // 30m SWR window so playback never blocks on /dashboard
 const FULL_CATALOG_LIVE_REFRESH_TTL_MS = 30 * 60_000; // 30m polite background refresh for newly added SoftWatch titles
 const BACKUP_TIMEOUT_MS = 5_000;
-const BACKUP_SEARCH_TIMEOUT_MS = 1_500;
+const BACKUP_SEARCH_TIMEOUT_MS = 900;
 const BACKUP_SEARCH_FAIL_COOLDOWN_MS = 25_000;
 let lastSearchLiveFailAt = 0;
 let lastFullCatalogLiveRefreshAt = 0;
@@ -842,7 +842,9 @@ function mapSoftwatchSeriesToDetail(
 export async function fetchSoftwatchBackupDashboard(
   validateUrl: (u: string) => boolean,
 ): Promise<MunowatchDashboardResponse | null> {
-  const index = await loadSoftwatchIndex();
+  // Serve the bundled/local full SoftWatch catalog index in <30ms on cold start while
+  // refreshing live /dashboard asynchronously in the background so search never stalls for 5s.
+  const index = await loadSoftwatchIndex({ preferInstantSnapshot: true });
   if (!index) return null;
 
   const { raw } = index;
@@ -997,7 +999,7 @@ export async function searchSoftwatchBackup(
     }
   }
 
-  const index = await loadSoftwatchIndex();
+  const index = await loadSoftwatchIndex({ preferInstantSnapshot: true });
   if (!index) return null;
   const qLower = cleanQuery.toLowerCase();
   const movies: MunowatchDashboardItem[] = [];

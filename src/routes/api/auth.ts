@@ -468,10 +468,34 @@ export async function handleWebAuthRequest(
       return buildMaintenanceAuthBlockedResponse(maintenanceSettings, request);
     }
 
+    if (body.whatsappOptIn === false) {
+      return authJson(
+        {
+          ok: false,
+          error: "Please opt in to receive WhatsApp messages from MovieStream to create an account.",
+        },
+        400,
+        request,
+      );
+    }
+    if (body.acceptedTerms === false) {
+      return authJson(
+        {
+          ok: false,
+          error: "Please agree to the Terms and Conditions to create an account.",
+        },
+        400,
+        request,
+      );
+    }
+
     const fullName = (body.fullName ?? "").trim();
     const rawPhone = (body.phone ?? "").trim();
     const phone = rawPhone ? (normaliseUgPhone(rawPhone) ?? rawPhone) : "";
     const referralCode = (body.referralCode ?? "").trim();
+    const consentedAt = new Date().toISOString();
+    const whatsappOptIn = body.whatsappOptIn !== false;
+    const acceptedTerms = body.acceptedTerms !== false;
     const origin = getPublicSiteOrigin(request);
     const emailRedirectTo = `${origin}/auth`;
 
@@ -522,6 +546,10 @@ export async function handleWebAuthRequest(
           full_name: fullName,
           phone,
           whatsapp_invite_status: "pending",
+          whatsapp_opt_in: whatsappOptIn,
+          whatsapp_opt_in_at: consentedAt,
+          terms_accepted: acceptedTerms,
+          terms_accepted_at: consentedAt,
           ...(referralCode ? { referral_code: referralCode } : {}),
         },
       });
@@ -584,6 +612,10 @@ export async function handleWebAuthRequest(
               full_name: fullName,
               phone,
               whatsapp_invite_status: "pending",
+              whatsapp_opt_in: whatsappOptIn,
+              whatsapp_opt_in_at: consentedAt,
+              terms_accepted: acceptedTerms,
+              terms_accepted_at: consentedAt,
               ...(referralCode ? { referral_code: referralCode } : {}),
             },
           },

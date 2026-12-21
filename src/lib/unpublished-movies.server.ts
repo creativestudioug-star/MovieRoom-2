@@ -79,14 +79,16 @@ export type UnpublishedMoviesSnapshot = {
 
 const FALLBACK_LOG_TRIGGER = "app_settings_unpublished_movies";
 const CACHE_TTL_MS = 60_000;
-const DB_TIMEOUT_MS = 2_500;
-const WORKERS_DB_TIMEOUT_MS = 900;
+const CACHE_STALE_TTL_MS = 10 * 60_000;
+const DB_TIMEOUT_MS = 1_500;
+const WORKERS_DB_TIMEOUT_MS = 700;
 const EDGE_CACHE_TTL_SECONDS = 30;
 const EDGE_CACHE_URL = "https://moviestream.internal/cache/v1/unpublished-movies";
 const MAX_UNPUBLISHED_ITEMS = 5_000;
 
 const globalStore = globalThis as unknown as {
   __msUnpublishedMoviesCache?: { value: UnpublishedMoviesSnapshot; loadedAtMs: number } | null;
+  __msUnpublishedMoviesInFlight?: Promise<UnpublishedMoviesSnapshot> | null;
   __msUnpublishedMoviesFallback?: UnpublishedMovieRecord[] | null;
   __msUnpublishedMoviesBootstrapDone?: boolean;
 };
@@ -426,12 +428,36 @@ export async function getUnpublishedMoviesSnapshot(options?: {
     Boolean(options?.admin) ||
     (typeof process !== "undefined" && Boolean(process.env["VITEST"]));
 
-  if (
-    !bypassCache &&
-    globalStore.__msUnpublishedMoviesCache &&
-    Date.now() - globalStore.__msUnpublishedMoviesCache.loadedAtMs < CACHE_TTL_MS
-  ) {
-    return globalStore.__msUnpublishedMoviesCache.value;
+  const cached = globalStore.__msUnpublishedMoviesCache;
+  if (!bypassCache && cached) {
+    const ageMs = Date.now() - cached.loadedAtMs;
+    if (ageMs < CACHE_TTL_MS) {
+      return cached.value;
+    }
+    if (ageMs < CACHE_STALE_TTL_MS) {
+      // Stale-while-revalidate: serve immediately in 0ms and refresh in the background on Node.js
+      const isWorkers =
+        typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+      if (!isWorkers && !globalStore.__msUnpublishedMoviesInFlight) {
+        const bg = withTimeout(loadFromDb(), DB_TIMEOUT_MS)
+          .then((raced) => {
+            if (!raced.timedOut) {
+              globalStore.__msUnpublishedMoviesCache = {
+                value: raced.value,
+                loadedAtMs: Date.now(),
+              };
+              return raced.value;
+            }
+            return cached.value;
+          })
+          .catch(() => cached.value)
+          .finally(() => {
+            globalStore.__msUnpublishedMoviesInFlight = null;
+          });
+        globalStore.__msUnpublishedMoviesInFlight = bg;
+      }
+      return cached.value;
+    }
   }
 
   const isWorkersRuntime =

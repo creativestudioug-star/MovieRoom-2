@@ -15,10 +15,20 @@ import {
   Tv,
   X,
 } from "lucide-react";
-import { quickSearchQuery, type QuickSearchItem, type QuickSearchShortcut } from "@/lib/catalog";
+import {
+  quickSearchQuery,
+  searchLocalTranslatedCatalog,
+  type QuickSearchItem,
+  type QuickSearchShortcut,
+} from "@/lib/catalog";
 import { buildImageCandidateUrls, buildPosterFallbackUrl } from "@/lib/cdn";
 import { fetchAxisSearchFn, type AxisSubject } from "@/lib/yocinema-axis.functions";
-import { normalizeSearchCacheKey, readAxisSnapshot, writeAxisSnapshot } from "@/lib/axis-client-cache";
+import {
+  normalizeSearchCacheKey,
+  readAxisSnapshot,
+  searchLocalAxisSnapshots,
+  writeAxisSnapshot,
+} from "@/lib/axis-client-cache";
 import { extractAxisYear } from "@/components/ms/AxisCatalog";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -116,15 +126,16 @@ export function GlobalSearchBar() {
   const desktopInputRef = useRef<HTMLInputElement>(null);
   const mobileInputRef = useRef<HTMLInputElement>(null);
 
+  const trimmedQuery = query.trim();
+
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
+    if (!trimmedQuery) {
       setDebouncedQuery("");
       return;
     }
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 300);
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmedQuery), 150);
     return () => window.clearTimeout(timer);
-  }, [query]);
+  }, [trimmedQuery]);
 
   // Close dropdown on outside click or Escape
   useEffect(() => {
@@ -220,6 +231,18 @@ export function GlobalSearchBar() {
   });
 
   const isFetching = isNonTranslated ? axisQuery.isFetching : translatedQuery.isFetching;
+  const isWaitingForDebounced = trimmedQuery.length > 0 && trimmedQuery !== debouncedQuery;
+
+  // Instant (<1ms) client-side local matches from already-loaded homepage/catalog/snapshot data
+  // so typing shows relevant titles immediately while the complete server query resolves.
+  const localTranslatedItems = useMemo(
+    () => (!isNonTranslated && trimmedQuery ? searchLocalTranslatedCatalog(trimmedQuery, 8) : []),
+    [isNonTranslated, trimmedQuery],
+  );
+  const localAxisItems = useMemo(
+    () => (isNonTranslated && trimmedQuery ? searchLocalAxisSnapshots(trimmedQuery, 10) : []),
+    [isNonTranslated, trimmedQuery],
+  );
 
   const submitSearch = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -239,21 +262,26 @@ export function GlobalSearchBar() {
     : "Search movies, series, genre, VJ, year…";
 
   const renderNonTranslatedDropdown = () => {
-    if (!debouncedQuery) return null;
+    if (!trimmedQuery) return null;
     const res = axisQuery.data;
-    const items: AxisSubject[] = res && res.ok ? res.results : [];
-    const totalMatches = res && res.ok ? res.total : 0;
+    const isFreshServerMatch =
+      !isWaitingForDebounced && !axisQuery.isPlaceholderData && Boolean(res?.ok);
+    const serverItems: AxisSubject[] = isFreshServerMatch && res && res.ok ? res.results : [];
+    const items: AxisSubject[] = serverItems.length > 0 ? serverItems : localAxisItems;
+    const totalMatches =
+      isFreshServerMatch && res && res.ok ? res.total : localAxisItems.length;
+    const showLoading = (isWaitingForDebounced || axisQuery.isFetching) && items.length === 0;
 
     return (
       <div className="mt-2 overflow-hidden rounded-xl border border-border bg-background/98 shadow-2xl">
-        {axisQuery.isFetching && items.length === 0 ? (
+        {showLoading ? (
           <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin text-primary" />
             <span>Searching movies &amp; series…</span>
           </div>
         ) : items.length === 0 ? (
           <div className="px-4 py-5 text-center text-xs text-muted-foreground">
-            No matches for &ldquo;{debouncedQuery}&rdquo;. Try another title or keyword.
+            No matches for &ldquo;{trimmedQuery}&rdquo;. Try another title or keyword.
           </div>
         ) : (
           <div className="max-h-[60vh] divide-y divide-border/50 overflow-y-auto">
@@ -316,7 +344,7 @@ export function GlobalSearchBar() {
           onClick={() => submitSearch()}
           className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
         >
-          <span className="truncate">See all results for &ldquo;{debouncedQuery}&rdquo;</span>
+          <span className="truncate">See all results for &ldquo;{trimmedQuery}&rdquo;</span>
           <span className="ml-2 shrink-0 text-muted-foreground">
             {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
           </span>
@@ -326,11 +354,17 @@ export function GlobalSearchBar() {
   };
 
   const renderTranslatedDropdown = () => {
-    if (!debouncedQuery) return null;
+    if (!trimmedQuery) return null;
     const data = translatedQuery.data;
-    const items = data?.items ?? [];
-    const shortcuts = data?.shortcuts ?? [];
-    const totalMatches = data?.totalMatches ?? 0;
+    const isFreshServerMatch =
+      !isWaitingForDebounced && !translatedQuery.isPlaceholderData && Boolean(data);
+    const serverItems = isFreshServerMatch ? (data?.items ?? []) : [];
+    const items = serverItems.length > 0 ? serverItems : localTranslatedItems;
+    const shortcuts = isFreshServerMatch ? (data?.shortcuts ?? []) : [];
+    const totalMatches = isFreshServerMatch
+      ? (data?.totalMatches ?? 0)
+      : localTranslatedItems.length;
+    const showLoading = (isWaitingForDebounced || translatedQuery.isFetching) && items.length === 0;
 
     return (
       <div className="mt-2 overflow-hidden rounded-xl border border-border bg-background/98 shadow-2xl">
@@ -357,14 +391,14 @@ export function GlobalSearchBar() {
           </div>
         )}
 
-        {translatedQuery.isFetching && items.length === 0 ? (
+        {showLoading ? (
           <div className="flex items-center justify-center gap-2 px-4 py-6 text-xs text-muted-foreground">
             <Loader2 className="size-4 animate-spin text-primary" />
             <span>Searching movies &amp; series…</span>
           </div>
         ) : items.length === 0 ? (
           <div className="px-4 py-5 text-center text-xs text-muted-foreground">
-            No matches for &ldquo;{debouncedQuery}&rdquo;. Try another title, genre, VJ, or year.
+            No matches for &ldquo;{trimmedQuery}&rdquo;. Try another title, genre, VJ, or year.
           </div>
         ) : (
           <div className="max-h-[60vh] divide-y divide-border/50 overflow-y-auto">
@@ -424,7 +458,7 @@ export function GlobalSearchBar() {
           onClick={() => submitSearch()}
           className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
         >
-          <span className="truncate">See all results for &ldquo;{debouncedQuery}&rdquo;</span>
+          <span className="truncate">See all results for &ldquo;{trimmedQuery}&rdquo;</span>
           <span className="ml-2 shrink-0 text-muted-foreground">
             {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
           </span>
@@ -447,7 +481,7 @@ export function GlobalSearchBar() {
         data-form-type="other"
         suppressHydrationWarning
       >
-        {isFetching && debouncedQuery ? (
+        {isFetching && trimmedQuery ? (
           <Loader2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-primary" />
         ) : (
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -488,7 +522,7 @@ export function GlobalSearchBar() {
             <X className="size-3.5" />
           </button>
         )}
-        {open && debouncedQuery && (
+        {open && trimmedQuery && (
           <div className="absolute right-0 top-full z-50 w-[26rem] max-w-[90vw]">
             {renderDropdown()}
           </div>
@@ -518,7 +552,7 @@ export function GlobalSearchBar() {
             data-form-type="other"
             suppressHydrationWarning
           >
-            {isFetching && debouncedQuery ? (
+            {isFetching && trimmedQuery ? (
               <Loader2 className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 animate-spin text-primary" />
             ) : (
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

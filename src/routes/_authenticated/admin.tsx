@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
-import { lazy, memo, Suspense, useCallback, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
   Clapperboard,
@@ -35,6 +35,12 @@ import { Spinner } from "@/components/ms/PageHeader";
 
 const AdminMfaGate = lazy(() =>
   import("@/components/ms/admin/AdminMfaGate").then((m) => ({ default: m.AdminMfaGate })),
+);
+
+const AdminAuthenticatorManager = lazy(() =>
+  import("@/components/ms/admin/AdminAuthenticatorManager").then((m) => ({
+    default: m.AdminAuthenticatorManager,
+  })),
 );
 
 type AdminSessionResult = Awaited<ReturnType<typeof verifyAdminSessionFn>>;
@@ -160,13 +166,26 @@ function AdminLayout() {
 
   const handleCloseSheet = useCallback(() => setOpen(false), []);
 
-  const handleMfaComplete = useCallback(async () => {
-    setMfaSetupOpen(false);
+  const handleMfaRefresh = useCallback(async () => {
     clearCachedAdminSession();
     // Force a fresh server check so updated MFA factors & AAL2 session take effect immediately
     await verifyAdminSessionFn({ data: { fresh: true } }).catch(() => null);
     await router.invalidate();
   }, [router]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onMfaChanged = () => {
+      clearCachedAdminSession();
+    };
+    window.addEventListener("ms-admin-mfa-changed", onMfaChanged);
+    return () => window.removeEventListener("ms-admin-mfa-changed", onMfaChanged);
+  }, []);
+
+  const handleMfaComplete = useCallback(async () => {
+    setMfaSetupOpen(false);
+    await handleMfaRefresh();
+  }, [handleMfaRefresh]);
 
   return (
     <div className="flex min-h-[100dvh] w-full overflow-x-clip">
@@ -197,22 +216,24 @@ function AdminLayout() {
         </div>
         <NavLinks collapsed={collapsed} />
         <div className="mt-auto shrink-0 space-y-1 pt-3">
-          {adminSession.mfaSupported && (
+          {adminSession.mfaSupported && !adminSession.mfaRequired && (
             <button
               type="button"
-              onClick={() => !adminSession.hasVerifiedMfa && setMfaSetupOpen(true)}
-              title={adminSession.hasVerifiedMfa ? "2FA Active (AAL2)" : "Enable Admin 2FA"}
-              className={cn(
-                "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs transition-colors",
+              onClick={() => setMfaSetupOpen(true)}
+              title={
                 adminSession.hasVerifiedMfa
-                  ? "text-success"
-                  : "text-warning hover:bg-sidebar-accent",
+                  ? "Manage or add authenticator apps (2FA Active)"
+                  : "Set up Admin 2FA authenticator app"
+              }
+              className={cn(
+                "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-xs transition-colors hover:bg-sidebar-accent",
+                adminSession.hasVerifiedMfa ? "text-success" : "text-warning",
                 collapsed && "justify-center px-0",
               )}
             >
               <ShieldCheck className="size-4 shrink-0" />
               {!collapsed &&
-                (adminSession.hasVerifiedMfa ? "Admin 2FA Active" : "Enable Admin 2FA")}
+                (adminSession.hasVerifiedMfa ? "Authenticator Apps" : "Enable Admin 2FA")}
             </button>
           )}
           <Link
@@ -246,10 +267,26 @@ function AdminLayout() {
             <SheetTitle className="sr-only">Admin menu</SheetTitle>
             <Logo className="mb-6 px-2" />
             <NavLinks onPick={handleCloseSheet} />
+            {adminSession.mfaSupported && !adminSession.mfaRequired && (
+              <button
+                type="button"
+                onClick={() => {
+                  handleCloseSheet();
+                  setMfaSetupOpen(true);
+                }}
+                className={cn(
+                  "mt-3 flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-sidebar-accent",
+                  adminSession.hasVerifiedMfa ? "text-success" : "text-warning",
+                )}
+              >
+                <ShieldCheck className="size-4 shrink-0" />
+                {adminSession.hasVerifiedMfa ? "Authenticator Apps" : "Enable Admin 2FA"}
+              </button>
+            )}
             <Link
               to="/"
               onClick={handleCloseSheet}
-              className="mt-4 flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
+              className="mt-2 flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             >
               <Home className="size-4 shrink-0" /> Back to site
             </Link>
@@ -260,6 +297,9 @@ function AdminLayout() {
             <Suspense fallback={<Spinner />}>
               <AdminMfaGate
                 hasVerifiedMfa={adminSession.hasVerifiedMfa}
+                hasRecentEmailOtp={adminSession.hasRecentEmailOtp}
+                mfaPolicyEnforced={adminSession.mfaPolicyEnforced}
+                adminEmail={adminSession.email}
                 onVerified={handleMfaComplete}
               />
             </Suspense>
@@ -271,15 +311,15 @@ function AdminLayout() {
 
       {mfaSetupOpen && (
         <Dialog open={mfaSetupOpen} onOpenChange={setMfaSetupOpen}>
-          <DialogContent className="max-w-md border-border bg-background p-0">
+          <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto border-border bg-background p-0">
             <DialogHeader className="sr-only">
-              <DialogTitle>Enable Admin Two-Factor Authentication</DialogTitle>
+              <DialogTitle>Admin Authenticator Apps</DialogTitle>
             </DialogHeader>
             <Suspense fallback={<Spinner />}>
-              <AdminMfaGate
-                hasVerifiedMfa={adminSession.hasVerifiedMfa}
-                onVerified={handleMfaComplete}
-                title="Enable Admin 2FA"
+              <AdminAuthenticatorManager
+                mfaPolicyEnforced={adminSession.mfaPolicyEnforced}
+                startInEnroll={!adminSession.hasVerifiedMfa}
+                onChanged={handleMfaRefresh}
               />
             </Suspense>
           </DialogContent>

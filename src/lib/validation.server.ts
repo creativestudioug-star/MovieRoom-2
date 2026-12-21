@@ -251,6 +251,8 @@ export const WebAuthBodySchema = z.discriminatedUnion("action", [
       fullName: StrictFullNameSchema.optional(),
       phone: StrictOptionalPhoneSchema.optional(),
       referralCode: z.string().trim().max(32).optional(),
+      whatsappOptIn: z.boolean().optional(),
+      acceptedTerms: z.boolean().optional(),
     })
     .strict(),
   z

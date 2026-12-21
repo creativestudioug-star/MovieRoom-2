@@ -914,7 +914,10 @@ async function loadAxisCatalogWithDbCache<T>(
   }
 }
 
-async function rewriteSubjectsWithStablePosters(items: AxisSubject[]): Promise<AxisSubject[]> {
+async function rewriteSubjectsWithStablePosters(
+  items: AxisSubject[],
+  options: { skipDbHydrate?: boolean } = {},
+): Promise<AxisSubject[]> {
   if (items.length === 0) return items;
   const keys: string[] = [];
   for (const item of items) {
@@ -939,7 +942,16 @@ async function rewriteSubjectsWithStablePosters(items: AxisSubject[]): Promise<A
       );
     }
   }
-  await hydrateMirroredPosterUrls(keys);
+  if (options.skipDbHydrate) {
+    // Interactive search: use L1 memory synchronously (0ms) and warm mirrored URLs in background on Node.js
+    const isWorkers =
+      typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+    if (!isWorkers && keys.length > 0) {
+      void hydrateMirroredPosterUrls(keys).catch(() => {});
+    }
+  } else {
+    await hydrateMirroredPosterUrls(keys);
+  }
 
   return items.map((item) => {
     const stableCover = item.cover
@@ -1379,11 +1391,14 @@ export async function searchAxis(params: {
   const rawRes = await axisCatalogCache.getOrLoad(
     normalizedCacheKey,
     async () => {
-      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`, {
+        retries: 1,
+        timeoutMs: limit <= 12 ? 3_500 : 5_500,
+      });
       const normalized = extractRawList(raw)
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
-      const items = await rewriteSubjectsWithStablePosters(normalized);
+      const items = await rewriteSubjectsWithStablePosters(normalized, { skipDbHydrate: true });
       return {
         query: asString(raw["query"]) || q,
         total: asNumber(raw["total"], items.length),
@@ -1393,7 +1408,7 @@ export async function searchAxis(params: {
     {
       ttlMs: AXIS_CACHE_TTLS.searchMs,
       staleTtlMs: 15 * 60_000,
-      allowDistributed: true,
+      allowDistributed: false,
       fallbackToStaleOnError: true,
     },
   );
@@ -1422,7 +1437,10 @@ export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSugg
   return axisCatalogCache.getOrLoad(
     normalizedCacheKey,
     async () => {
-      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`);
+      const raw = await axisFetchJson<Record<string, unknown>>(`/api/search?${qs}`, {
+        retries: 0,
+        timeoutMs: 2_500,
+      });
       const list = Array.isArray(raw["suggestions"]) ? raw["suggestions"] : [];
       return list
         .map((item) => {
@@ -1437,7 +1455,7 @@ export async function suggestAxis(q: string, limit = 10): Promise<AxisSearchSugg
     {
       ttlMs: AXIS_CACHE_TTLS.searchMs,
       staleTtlMs: 10 * 60_000,
-      allowDistributed: true,
+      allowDistributed: false,
       fallbackToStaleOnError: true,
     },
   );

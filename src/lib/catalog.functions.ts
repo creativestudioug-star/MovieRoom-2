@@ -107,45 +107,67 @@ const CATALOG_MAX_MOVIES = 6000;
 const CATALOG_MAX_SERIES = 3000;
 
 /**
- * Loads ALL published slim movies in 1,000-row pages on the server and caches them via SWR
- * (60s fresh, 5m stale-while-revalidate, in-flight deduplicated).
- * Paginating beyond PostgREST's 1,000-row default ensures older release years, YoCinema genres,
- * categories, and VJs are never silently cut off.
+ * Loads published slim movies on the server and caches them via SWR
+ * (5m fresh, 30m stale-while-revalidate, in-flight deduplicated, stale fallback on error).
+ * Filters hidden YoCinema rows in SQL so Supabase never transfers discarded rows, and caps
+ * DB wait time so slow DB connections never stall live search or catalog browsing.
  */
 async function getCachedSlimMovies(): Promise<Movie[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    `catalog:movies:slim:v7:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+    `catalog:movies:slim:v8:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const [{ supabaseAdmin }, { loadLiveMunowatchCatalog }] = await Promise.all([
         import("@/integrations/supabase/client.server"),
         import("./munowatch-live.server"),
       ]);
+
+      const loadDbMovies = async (): Promise<Movie[]> => {
+        const all: Movie[] = [];
+        const dbDeadline = Date.now() + 1_200;
+        for (let from = 0; from < CATALOG_MAX_MOVIES; from += CATALOG_PAGE_CHUNK) {
+          if (from > 0 && Date.now() >= dbDeadline) break;
+          const to = from + CATALOG_PAGE_CHUNK - 1;
+          let query = supabaseAdmin
+            .from("movies")
+            .select(MOVIE_CARD_SELECT)
+            .eq("published", true);
+          if (YOCINEMA_ONLY_CATALOG) {
+            query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
+          } else if (HIDE_YOCINEMA_CATALOG) {
+            // Exclude hidden YoCinema rows in SQL instead of transferring & discarding them in JS
+            query = query.is("yocinema_id", null);
+          }
+          const { data, error } = await query
+            .order("created_at", { ascending: false })
+            .range(from, to);
+          if (error) break;
+          const rawBatch = data ?? [];
+          const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseMovie);
+          all.push(...batch);
+          if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
+        }
+        return all;
+      };
+
+      const dbMoviesWithBudget = (async (): Promise<Movie[]> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            loadDbMovies().catch(() => [] as Movie[]),
+            new Promise<Movie[]>((resolve) => {
+              timer = setTimeout(() => resolve([]), 1_500);
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      })();
+
       const [liveCatalog, dbMovies] = await Promise.all([
         loadLiveMunowatchCatalog().catch(() => ({ movies: [] as Movie[], series: [] })),
-        (async () => {
-          const all: Movie[] = [];
-          for (let from = 0; from < CATALOG_MAX_MOVIES; from += CATALOG_PAGE_CHUNK) {
-            const to = from + CATALOG_PAGE_CHUNK - 1;
-            let query = supabaseAdmin
-              .from("movies")
-              .select(MOVIE_CARD_SELECT)
-              .eq("published", true);
-            if (YOCINEMA_ONLY_CATALOG) {
-              query = query.not("yocinema_id", "is", null).neq("yocinema_id", "");
-            }
-            const { data, error } = await query
-              .order("created_at", { ascending: false })
-              .range(from, to);
-            if (error) break;
-            const rawBatch = data ?? [];
-            const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseMovie);
-            all.push(...batch);
-            if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
-          }
-          return all;
-        })(),
+        dbMoviesWithBudget,
       ]);
 
       // Merge live Munowatch dashboard movies first, then any non-YoCinema DB movies without duplicating IDs/slugs
@@ -173,7 +195,12 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
 
       return merged;
     },
-    { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+    {
+      ttlMs: 5 * 60_000,
+      staleTtlMs: 30 * 60_000,
+      allowDistributed: false,
+      fallbackToStaleOnError: true,
+    },
   );
 }
 
@@ -181,7 +208,7 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
 async function getCachedSlimSeries(): Promise<SeriesCardItem[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
-  const cacheKey = `catalog:series:slim:v3:${CATALOG_PROVIDER_CACHE_SCOPE}`;
+  const cacheKey = `catalog:series:slim:v4:${CATALOG_PROVIDER_CACHE_SCOPE}`;
   const result = await catalogCache.getOrLoad(
     cacheKey,
     async () => {
@@ -202,7 +229,12 @@ async function getCachedSlimSeries(): Promise<SeriesCardItem[]> {
       }
       return deduped;
     },
-    { ttlMs: 60_000, staleTtlMs: 300_000, allowDistributed: false },
+    {
+      ttlMs: 5 * 60_000,
+      staleTtlMs: 30 * 60_000,
+      allowDistributed: false,
+      fallbackToStaleOnError: true,
+    },
   );
   if (result.length === 0) {
     catalogCache.invalidate(cacheKey);
@@ -826,7 +858,7 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
         // Bound live upstream search wait tightly so full search stays fast while still finding unimported titles
         if (q.length >= 2) {
           const localMatchCount = matchedMovies.length + matchedSeries.length;
-          const maxWaitMs = topLocalScore >= 85 && localMatchCount >= 8 ? 450 : 1_400;
+          const maxWaitMs = topLocalScore >= 85 && localMatchCount >= 6 ? 250 : 800;
           const liveHits = await searchLiveMunowatch(q, type, { maxWaitMs }).catch(() => ({
             movies: [] as Movie[],
             series: [] as SeriesCardItem[],
@@ -1020,15 +1052,15 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
           }
         }
 
-        // Fast-path: if the warm local catalog already has strong matches, return immediately (<5ms)
+        // Fast-path: if the warm local catalog already has matches, return immediately (<5ms)
         // and warm live upstream search in the background so pressing Enter into /search is instant.
-        // Only await bounded live upstream search when local matches are sparse (rare/unimported title).
+        // Only await tightly bounded live upstream search when local matches are very sparse.
         if (q.length >= 2) {
-          const hasStrongLocalHits = scored.length >= 6 || topLocalScore >= 85;
+          const hasStrongLocalHits = scored.length >= 3 || topLocalScore >= 60;
           if (hasStrongLocalHits) {
             void searchLiveMunowatch(q, "all").catch(() => {});
           } else {
-            const liveHits = await searchLiveMunowatch(q, "all", { maxWaitMs: 850 }).catch(() => ({
+            const liveHits = await searchLiveMunowatch(q, "all", { maxWaitMs: 400 }).catch(() => ({
               movies: [] as Movie[],
               series: [] as SeriesCardItem[],
             }));
@@ -1193,7 +1225,7 @@ export const fetchPaginatedMovies = createServerFn({ method: "POST" })
         }
 
         if (q.length >= 2) {
-          const maxWaitMs = topLocalScore >= 85 && matched.length >= 8 ? 450 : 1_400;
+          const maxWaitMs = topLocalScore >= 85 && matched.length >= 6 ? 250 : 800;
           const liveHits = await searchLiveMunowatch(q, "movie", { maxWaitMs }).catch(() => ({
             movies: [] as Movie[],
             series: [] as SeriesCardItem[],

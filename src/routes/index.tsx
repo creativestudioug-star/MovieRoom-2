@@ -15,6 +15,7 @@ import {
   isVisiblePublicCatalogRecord,
   normaliseMovie,
   MOVIE_CARD_SELECT,
+  seedLocalCatalogFromHomepage,
   type HomepageCatalog,
 } from "@/lib/catalog";
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
@@ -358,6 +359,9 @@ function NonTranslatedHomeView() {
  */
 function TranslatedHomeView() {
   const { data, isLoading, isError, isFetching, refetch } = useQuery(homepageCatalogQuery());
+  useEffect(() => {
+    if (data) seedLocalCatalogFromHomepage(data);
+  }, [data]);
   const rows: HomepageCatalog =
     data && typeof data === "object" && !Array.isArray(data)
       ? { ...EMPTY_HOME, ...data }

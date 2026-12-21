@@ -12,6 +12,7 @@ import { fetchAxisSearchFn, fetchAxisTrendingFn } from "@/lib/yocinema-axis.func
 import {
   normalizeSearchCacheKey,
   readAxisSnapshot,
+  searchLocalAxisSnapshots,
   writeAxisSnapshot,
 } from "@/lib/axis-client-cache";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
@@ -52,14 +53,14 @@ function NonTranslatedSearchView({
     setInput(initialQuery);
   }, [initialQuery]);
 
-  // 300ms live search debounce while typing; cancels obsolete queries automatically
+  // 150ms live search debounce while typing; cancels obsolete queries automatically
   useEffect(() => {
     const next = input.trim();
     const current = initialQuery.trim();
     if (next === current) return;
     const timer = window.setTimeout(() => {
       onQueryChange(next);
-    }, 300);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [input, initialQuery, onQueryChange]);
 
@@ -114,20 +115,37 @@ function NonTranslatedSearchView({
     },
   });
 
-  const rawItems = trimmed
-    ? searchQuery.data?.ok
-      ? searchQuery.data.results
-      : []
-    : trendingQuery.data?.ok
-      ? trendingQuery.data.items
-      : [];
+  const localAxisFallback = useMemo(
+    () => (trimmed ? searchLocalAxisSnapshots(trimmed, 40) : []),
+    [trimmed],
+  );
+
+  const rawItems = useMemo(() => {
+    if (!trimmed) {
+      return trendingQuery.data?.ok ? trendingQuery.data.items : [];
+    }
+    const serverSearchItems =
+      !searchQuery.isPlaceholderData && searchQuery.data?.ok ? searchQuery.data.results : [];
+    if (serverSearchItems.length > 0) return serverSearchItems;
+    if (searchQuery.isFetching || searchQuery.isPlaceholderData) return localAxisFallback;
+    return serverSearchItems;
+  }, [
+    trimmed,
+    trendingQuery.data,
+    searchQuery.data,
+    searchQuery.isFetching,
+    searchQuery.isPlaceholderData,
+    localAxisFallback,
+  ]);
 
   const filteredItems = useMemo(() => {
     if (typeFilter === "all") return rawItems;
     return rawItems.filter((item) => item.type === typeFilter);
   }, [rawItems, typeFilter]);
 
-  const isLoading = trimmed ? searchQuery.isLoading : trendingQuery.isLoading;
+  const isLoading = trimmed
+    ? searchQuery.isLoading && localAxisFallback.length === 0
+    : trendingQuery.isLoading;
 
   return (
     <>

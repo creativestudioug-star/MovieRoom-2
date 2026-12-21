@@ -8,6 +8,7 @@ import { AuthShell } from "@/components/ms/AuthShell";
 import { DeviceLimitBlockedCard } from "@/components/ms/MyDevicesPanel";
 import { PasswordInput } from "@/components/ms/PasswordInput";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -79,6 +80,8 @@ function AuthPage() {
   const [unconfirmedEmail, setUnconfirmedEmail] = useState<string | null>(null);
   const [resending, setResending] = useState(false);
   const [maintenanceActive, setMaintenanceActive] = useState(false);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -552,6 +555,12 @@ function AuthPage() {
     if (!phone) return fail("Enter a valid Ugandan phone number, e.g. 0772 123456");
     if (password.length < 8) return fail("Password must be at least 8 characters");
     if (password !== String(f.get("confirm"))) return fail("Passwords don't match");
+    if (!whatsappOptIn) {
+      return fail("Please opt in to receive WhatsApp messages from MovieStream to continue");
+    }
+    if (!acceptedTerms) {
+      return fail("Please agree to the Terms and Conditions to create an account");
+    }
 
     submitLockRef.current = true;
     setBusy(true);
@@ -571,6 +580,8 @@ function AuthPage() {
             password,
             fullName: full_name,
             phone,
+            whatsappOptIn: true,
+            acceptedTerms: true,
             ...(cleanRef ? { referralCode: cleanRef } : {}),
           }),
           signal: ctrl.signal,
@@ -815,6 +826,63 @@ function AuthPage() {
             <div className="space-y-1.5">
               <Label htmlFor="r-confirm">Confirm password</Label>
               <PasswordInput id="r-confirm" name="confirm" required minLength={8} autoComplete="new-password" />
+            </div>
+            <div className="space-y-3 rounded-xl border border-border/70 bg-background/60 p-3.5">
+              <div className="flex items-start gap-2.5">
+                <Checkbox
+                  id="r-whatsapp-opt-in"
+                  checked={whatsappOptIn}
+                  onCheckedChange={(checked) => {
+                    const next = checked === true;
+                    setWhatsappOptIn(next);
+                    if (next) setFormError(null);
+                  }}
+                  aria-required="true"
+                  className="mt-0.5"
+                />
+                <Label
+                  htmlFor="r-whatsapp-opt-in"
+                  className="cursor-pointer text-xs leading-relaxed font-normal text-foreground/90"
+                >
+                  I agree to opt in and receive WhatsApp messages from MovieStream (welcome messages, account updates, and support).{" "}
+                  <span className="text-primary" aria-hidden="true">*</span>
+                </Label>
+              </div>
+              <div className="flex items-start gap-2.5">
+                <Checkbox
+                  id="r-accept-terms"
+                  checked={acceptedTerms}
+                  onCheckedChange={(checked) => {
+                    const next = checked === true;
+                    setAcceptedTerms(next);
+                    if (next) setFormError(null);
+                  }}
+                  aria-required="true"
+                  className="mt-0.5"
+                />
+                <Label
+                  htmlFor="r-accept-terms"
+                  className="cursor-pointer text-xs leading-relaxed font-normal text-foreground/90"
+                >
+                  I agree to the{" "}
+                  <Link
+                    to="/terms"
+                    onClick={(e) => e.stopPropagation()}
+                    className="font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    Terms and Conditions
+                  </Link>{" "}
+                  and{" "}
+                  <Link
+                    to="/privacy"
+                    onClick={(e) => e.stopPropagation()}
+                    className="font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    Privacy Policy
+                  </Link>
+                  . <span className="text-primary" aria-hidden="true">*</span>
+                </Label>
+              </div>
             </div>
             <Button
               type="submit"

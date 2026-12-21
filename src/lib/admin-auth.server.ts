@@ -24,6 +24,7 @@ export type AdminSessionStatus = {
   mfaRequired: boolean;
   mfaPolicyEnforced: boolean;
   mfaSupported: boolean;
+  hasRecentEmailOtp?: boolean;
 };
 
 export function isAdminMfaPolicyEnforced(
@@ -180,6 +181,7 @@ export async function inspectAdminSession(
     mfaRequired,
     mfaPolicyEnforced,
     mfaSupported,
+    hasRecentEmailOtp: hasRecentEmailOtpAmr(ctx.claims?.amr),
   };
 }
 
@@ -295,4 +297,101 @@ export async function logAdminAction(input: AdminAuditInput): Promise<void> {
       ...(input.metadata ?? {}),
     },
   });
+}
+
+/**
+ * Masks an email address for UI display (e.g., "cr***@gmail.com").
+ */
+export function maskAdminEmailForDisplay(email: string | null | undefined): string {
+  const trimmed = (email ?? "").trim();
+  const at = trimmed.indexOf("@");
+  if (at <= 0) return "your admin email";
+  const local = trimmed.slice(0, at);
+  const domain = trimmed.slice(at + 1);
+  const prefix = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${prefix}***@${domain}`;
+}
+
+/**
+ * Verifies that a cryptographically verified Supabase JWT `amr` claim contains a recent
+ * email OTP / magic-link authentication proof (within `maxAgeSec`, default 10 minutes).
+ */
+export function hasRecentEmailOtpAmr(
+  amr: unknown,
+  nowSec = Math.floor(Date.now() / 1000),
+  maxAgeSec = 600,
+): boolean {
+  if (!Array.isArray(amr)) return false;
+  for (const entry of amr) {
+    if (!entry || typeof entry !== "object") continue;
+    const method = (entry as { method?: unknown }).method;
+    const timestamp = (entry as { timestamp?: unknown }).timestamp;
+    if (
+      (method === "otp" || method === "magiclink") &&
+      typeof timestamp === "number" &&
+      Number.isFinite(timestamp) &&
+      timestamp <= nowSec + 60 &&
+      nowSec - timestamp <= maxAgeSec
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deletes all enrolled MFA factors for a verified admin user during an authenticated
+ * email-verified MFA recovery flow using the Supabase Admin Auth API.
+ */
+export async function deleteAllUserMfaFactors(userId: string): Promise<number> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const cfg = resolveServerSupabaseConfig();
+
+  const factorIds = new Set<string>();
+
+  if (typeof supabaseAdmin.auth?.admin?.mfa?.listFactors === "function") {
+    const listRes = await supabaseAdmin.auth.admin.mfa.listFactors({ userId });
+    for (const f of listRes.data?.factors ?? []) {
+      if (f?.id) factorIds.add(f.id);
+    }
+  }
+
+  if (factorIds.size === 0 && typeof supabaseAdmin.auth?.admin?.getUserById === "function") {
+    const userRes = await supabaseAdmin.auth.admin.getUserById(userId);
+    for (const f of userRes.data?.user?.factors ?? []) {
+      if (f?.id) factorIds.add(f.id);
+    }
+  }
+
+  let removed = 0;
+  for (const id of factorIds) {
+    if (typeof supabaseAdmin.auth?.admin?.mfa?.deleteFactor === "function") {
+      const delRes = await supabaseAdmin.auth.admin.mfa.deleteFactor({ id, userId });
+      if (!delRes.error) {
+        removed += 1;
+        continue;
+      }
+    }
+
+    if (cfg.url && cfg.serviceRoleKey) {
+      const restRes = await fetch(
+        `${cfg.url}/auth/v1/admin/users/${encodeURIComponent(userId)}/factors/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+          headers: {
+            apikey: cfg.serviceRoleKey,
+            Authorization: `Bearer ${cfg.serviceRoleKey}`,
+          },
+        },
+      );
+      if (restRes.ok) {
+        removed += 1;
+        continue;
+      }
+    }
+
+    throw new Error("Could not remove existing authenticator factor. Please try again.");
+  }
+
+  return removed;
 }

@@ -1,12 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useRouter } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
   AlertTriangle,
   Clock,
   Globe,
+  KeyRound,
   Lock,
   RefreshCw,
   Search,
@@ -17,6 +18,7 @@ import {
 import {
   getAdminSecurityEventsFn,
   unlockAdminAccountLockoutFn,
+  verifyAdminSessionFn,
   type AdminSecurityEventItem,
 } from "@/lib/admin.functions";
 import { formatDateTime } from "@/lib/format";
@@ -25,7 +27,14 @@ import { Spinner } from "@/components/ms/PageHeader";
 import { AdminPagination } from "@/components/ms/admin/AdminPagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+
+const AdminAuthenticatorManager = lazy(() =>
+  import("@/components/ms/admin/AdminAuthenticatorManager").then((m) => ({
+    default: m.AdminAuthenticatorManager,
+  })),
+);
 
 export const Route = createFileRoute("/_authenticated/admin/security")({
   component: AdminSecurityEventsPage,
@@ -104,6 +113,8 @@ function matchesFilter(ev: AdminSecurityEventItem, filter: EventFilter): boolean
 }
 
 function AdminSecurityEventsPage() {
+  const router = useRouter();
+  const { adminSession } = Route.useRouteContext();
   const qc = useQueryClient();
   const fetchSecurity = useServerFn(getAdminSecurityEventsFn);
   const unlockAccountFn = useServerFn(unlockAdminAccountLockoutFn);
@@ -113,6 +124,7 @@ function AdminSecurityEventsPage() {
   const [eventsPage, setEventsPage] = useState(1);
   const [eventsPageSize, setEventsPageSize] = useState(25);
   const [unlockingEmail, setUnlockingEmail] = useState<string | null>(null);
+  const [authAppsOpen, setAuthAppsOpen] = useState(false);
 
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ["admin-security-events"],
@@ -181,15 +193,28 @@ function AdminSecurityEventsPage() {
             Passwords, tokens, and session secrets are automatically redacted.
           </p>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={isFetching}
-          onClick={() => void refetch()}
-        >
-          <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {adminSession.mfaSupported && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAuthAppsOpen(true)}
+            >
+              <KeyRound className="size-4" />
+              Authenticator Apps
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={isFetching}
+            onClick={() => void refetch()}
+          >
+            <RefreshCw className={`size-4 ${isFetching ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* KPI Summary Cards */}
@@ -473,6 +498,26 @@ function AdminSecurityEventsPage() {
           />
         </div>
       </div>
+
+      {authAppsOpen && (
+        <Dialog open={authAppsOpen} onOpenChange={setAuthAppsOpen}>
+          <DialogContent className="max-h-[90dvh] max-w-md overflow-y-auto border-border bg-background p-0">
+            <DialogHeader className="sr-only">
+              <DialogTitle>Admin Authenticator Apps</DialogTitle>
+            </DialogHeader>
+            <Suspense fallback={<Spinner />}>
+              <AdminAuthenticatorManager
+                mfaPolicyEnforced={adminSession.mfaPolicyEnforced}
+                onChanged={async () => {
+                  await verifyAdminSessionFn({ data: { fresh: true } }).catch(() => null);
+                  await router.invalidate();
+                  void qc.invalidateQueries({ queryKey: ["admin-security-events"] });
+                }}
+              />
+            </Suspense>
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   );
 }
