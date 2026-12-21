@@ -32,12 +32,18 @@ export function BackButton({
   const handleBack = useCallback(
     (e: MouseEvent<HTMLButtonElement>) => {
       e.stopPropagation();
-      const currentHref =
-        typeof window !== "undefined"
+      const loc = router.state?.location;
+      const currentHref = loc
+        ? `${loc.pathname}${loc.searchStr ?? ""}`
+        : typeof window !== "undefined"
           ? `${window.location.pathname}${window.location.search}`
           : "/";
       const target = popPreviousBrowseLocation(currentHref, fallbackTo);
-      void router.navigate({ href: target });
+      void Promise.resolve(router.navigate({ href: target })).catch(() => {
+        if (typeof window !== "undefined") {
+          window.location.assign(target);
+        }
+      });
     },
     [fallbackTo, router],
   );

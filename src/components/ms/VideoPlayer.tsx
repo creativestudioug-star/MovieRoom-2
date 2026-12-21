@@ -1758,13 +1758,26 @@ export function VideoPlayer({
     window.clearTimeout(persistentStallTimer.current);
     window.clearTimeout(longBufferingTimer.current);
     window.clearTimeout(sourceRefreshTimer.current);
-    video.current?.pause();
+    window.clearTimeout(hideTimer.current);
+
+    const v = video.current;
+    if (v) {
+      try {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      } catch {
+        // Ignore media teardown errors
+      }
+    }
     if (hlsRef.current) {
       try {
         hlsRef.current.stopLoad();
+        hlsRef.current.destroy();
       } catch {
-        // Ignore HLS stop errors
+        // Ignore HLS teardown errors
       }
+      hlsRef.current = null;
     }
     void exitAllFullscreen();
 
@@ -1774,7 +1787,11 @@ export function VideoPlayer({
     }
 
     const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
-    void router.navigate({ href: safeTarget, replace: true });
+    void Promise.resolve(router.navigate({ href: safeTarget, replace: true })).catch(() => {
+      if (typeof window !== "undefined") {
+        window.location.replace(safeTarget);
+      }
+    });
   }, [backTo, exitAllFullscreen, onBack, router, save]);
 
   const scheduleAutoHide = useCallback(() => {
@@ -2213,6 +2230,7 @@ export function VideoPlayer({
           scheduleAutoHide();
         }}
         onPause={(e) => {
+          if (backInFlightRef.current) return;
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
@@ -2230,6 +2248,7 @@ export function VideoPlayer({
           save(true);
         }}
         onWaiting={(e) => {
+          if (backInFlightRef.current) return;
           logPlaybackStage({
             stage: "waiting",
             startedAtPerf: loadStartPerfRef.current,
@@ -2468,7 +2487,7 @@ export function VideoPlayer({
           }
         }}
         onError={(e) => {
-          if (locked || hlsRef.current) return;
+          if (backInFlightRef.current || locked || hlsRef.current) return;
           window.clearTimeout(stallTimer.current);
           window.clearTimeout(sourceRefreshTimer.current);
           window.clearTimeout(bufferingDelayTimer.current);

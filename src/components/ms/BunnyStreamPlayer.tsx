@@ -429,7 +429,11 @@ export function BunnyStreamPlayer({
       ).catch(() => {});
     }
     const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
-    void router.navigate({ href: safeTarget, replace: true });
+    void Promise.resolve(router.navigate({ href: safeTarget, replace: true })).catch(() => {
+      if (typeof window !== "undefined") {
+        window.location.replace(safeTarget);
+      }
+    });
   }, [backTo, persistProgress, router]);
 
   const handleRetry = useCallback(() => {

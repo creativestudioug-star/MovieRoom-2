@@ -466,14 +466,16 @@ function SiteAdBlockerHost() {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  const { pathname, activePathname, resolvedHref } = useRouterState({
+  const pathname = useRouterState({
+    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  });
+  const activePathname = useRouterState({
+    select: (s) => s.location.pathname,
+  });
+  const resolvedHref = useRouterState({
     select: (s) => {
       const resolved = s.resolvedLocation ?? s.location;
-      return {
-        pathname: resolved.pathname,
-        activePathname: s.location.pathname,
-        resolvedHref: `${resolved.pathname}${resolved.searchStr ?? ""}`,
-      };
+      return `${resolved.pathname}${resolved.searchStr ?? ""}`;
     },
   });
 
