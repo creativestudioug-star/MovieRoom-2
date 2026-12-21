@@ -454,6 +454,18 @@ export function RiveStreamEmbedPlayer({
           <div className="h-full w-full bg-black" />
         )}
 
+        {/* Simple non-blocking loader while embed playback is not ready */}
+        {(isResolving || iframeLoading) && !effectiveError && !locked && (
+          <div
+            role="status"
+            aria-label="Loading playback"
+            data-testid="player-loader"
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+          >
+            <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
+          </div>
+        )}
+
         {/* Cross-origin awareness dismissible tip once loaded */}
         {showCrossOriginTip && !effectiveError && !iframeLoading && !isResolving && !locked && (
           <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-4">

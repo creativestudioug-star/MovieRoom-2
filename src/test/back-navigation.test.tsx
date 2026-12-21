@@ -176,7 +176,7 @@ describe("Back buttons & player header-overlap regressions", () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
-  it("renders PlayerLoading above SiteHeader (fixed inset-0 z-[60]) with replace on Back link", () => {
+  it("renders PlayerLoading above SiteHeader (fixed inset-0 z-[60]) with replace on Back link and a simple loader", () => {
     const { container } = render(
       <PlayerLoading
         title="FRISCO KING"
@@ -189,9 +189,27 @@ describe("Back buttons & player header-overlap regressions", () => {
     expect(root.className).toContain("fixed");
     expect(root.className).toContain("inset-0");
     expect(root.className).toContain("z-[60]");
+    expect(screen.getByTestId("player-loader")).toBeTruthy();
 
     const backLink = screen.getByRole("link", { name: "Back" });
     expect(backLink.getAttribute("href")).toBe("/title/frisco-king");
     expect(backLink.getAttribute("data-replace")).toBe("true");
+  });
+
+  it("shows a simple non-blocking loader in VideoPlayer while playback is not ready and hides it once playing", () => {
+    const { container } = render(
+      <VideoPlayer
+        src="https://example.com/frisco-king.mp4"
+        title="FRISCO KING"
+        backTo="/title/frisco-king"
+      />,
+    );
+
+    const loader = screen.getByTestId("player-loader");
+    expect(loader.className).toContain("pointer-events-none");
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    fireEvent.canPlay(video);
+    expect(screen.queryByTestId("player-loader")).toBeNull();
   });
 });

@@ -287,6 +287,16 @@ export function PlayerLoading({
           ) : null}
         </div>
       </div>
+
+      {/* Simple centered loader while stream is not ready */}
+      <div
+        role="status"
+        aria-label="Loading playback"
+        data-testid="player-loader"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+      >
+        <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
+      </div>
     </div>
   );
 }

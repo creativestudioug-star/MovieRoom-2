@@ -548,6 +548,18 @@ export function BunnyStreamPlayer({
           <div className="h-full w-full bg-black" />
         )}
 
+        {/* Simple non-blocking loader while embed playback is not ready */}
+        {loading && !errorMsg && !offline && !locked && (
+          <div
+            role="status"
+            aria-label="Loading playback"
+            data-testid="player-loader"
+            className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+          >
+            <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
+          </div>
+        )}
+
         {/* Offline / error overlay */}
         {(errorMsg || offline) && !locked && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/92 px-6 text-center backdrop-blur-sm">

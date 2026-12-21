@@ -2660,8 +2660,20 @@ export function VideoPlayer({
         </div>
       )}
 
+      {/* Simple non-blocking loader while playback is not ready or buffering */}
+      {loading && !error && !locked && !autoplayBlocked && (
+        <div
+          role="status"
+          aria-label="Loading playback"
+          data-testid="player-loader"
+          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
+        >
+          <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
+        </div>
+      )}
+
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
-      {!error && !locked && !autoplayBlocked && (
+      {!error && !locked && !autoplayBlocked && !loading && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-7 transition-opacity duration-200 sm:hidden",
