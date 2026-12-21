@@ -21,16 +21,6 @@ import {
 } from "@/lib/auth-guard";
 import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
-import { RiveStreamEmbedPlayer } from "@/components/ms/RiveStreamEmbedPlayer";
-import {
-  PlaybackSourceSelector,
-  buildAvailablePlaybackSources,
-  extractRiveStreamMode,
-  getPrimaryProviderLabel,
-  useRiveStreamConfig,
-  useRiveStreamPlayback,
-  type PlaybackSourceId,
-} from "@/components/ms/PlaybackSourceSelector";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
 import { useMiniPlayer } from "@/hooks/use-mini-player";
@@ -82,7 +72,6 @@ function WatchEpisode() {
   const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
-  const [activeSource, setActiveSource] = useState<PlaybackSourceId>("primary");
 
   useEffect(() => {
     preconnectKnownVideoCdn();
@@ -205,49 +194,6 @@ function WatchEpisode() {
     });
   }, [isAuthErr, id, ep.data?.series?.title, navigate]);
 
-  // Always use the TMDB SERIES ID (never an episode ID) together with season_number & episode_number
-  const seriesTmdbId =
-    typeof (ep.data?.series as { tmdb_id?: number | null } | null | undefined)?.tmdb_id === "number"
-      ? (ep.data?.series as { tmdb_id?: number | null }).tmdb_id ?? null
-      : null;
-  const hasTmdbAltSources = typeof seriesTmdbId === "number" && seriesTmdbId > 0;
-  const riveConfigQuery = useRiveStreamConfig({ enabled: hasTmdbAltSources });
-  const primaryProviderLabel = getPrimaryProviderLabel(
-    stream.data?.ok ? stream.data.provider : undefined,
-  );
-  const availableSources = useMemo(
-    () =>
-      buildAvailablePlaybackSources({
-        primaryLabel: primaryProviderLabel,
-        hasPrimarySource: Boolean(stream.data?.ok),
-        contentType: "tv",
-        tmdbId: seriesTmdbId,
-        riveConfig: riveConfigQuery.data,
-      }),
-    [
-      primaryProviderLabel,
-      riveConfigQuery.data,
-      seriesTmdbId,
-      stream.data?.ok,
-    ],
-  );
-  const fallbackEmbedSource =
-    !stream.isLoading && stream.data && !stream.data.ok && activeSource === "primary"
-      ? (availableSources.find((src) => src.provider === "rivestream")?.id ?? "primary")
-      : activeSource;
-  const selectedRiveMode = extractRiveStreamMode(fallbackEmbedSource);
-  // Automatically updates whenever the user changes episodes (season_number / episode_number / id)
-  const rivePlaybackQuery = useRiveStreamPlayback({
-    enabled: selectedRiveMode !== null,
-    type: "tv",
-    tmdbId: seriesTmdbId,
-    mode: selectedRiveMode,
-    season: ep.data?.season_number,
-    episode: ep.data?.episode_number,
-    seriesId: ep.data?.series?.id,
-    episodeId: ep.data?.id,
-  });
-
   const telemetryContext = useMemo(
     () => ({
       provider:
@@ -319,8 +265,6 @@ function WatchEpisode() {
       </div>
     );
   }
-  const canUseEmbedFallback = availableSources.some((src) => src.provider === "rivestream");
-
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
       <Paywall
@@ -332,13 +276,7 @@ function WatchEpisode() {
     );
   }
 
-  const effectiveSource: PlaybackSourceId =
-    !s.ok && canUseEmbedFallback && activeSource === "primary"
-      ? (availableSources.find((src) => src.provider === "rivestream")?.id ?? "primary")
-      : activeSource;
-  const effectiveRiveMode = extractRiveStreamMode(effectiveSource);
-
-  if (!s.ok && !effectiveRiveMode) {
+  if (!s.ok) {
     const errMsg =
       s.reason === "provider-error"
         ? s.message || "The video stream server couldn't be reached right now."
@@ -373,68 +311,12 @@ function WatchEpisode() {
   const nextEp = idx >= 0 ? list[idx + 1] : undefined;
 
   const previewConfig =
-    s.ok && s.previewRemaining !== null
+    s.previewRemaining !== null
       ? {
           remaining: s.previewRemaining,
           beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
         }
-      : rivePlaybackQuery.data?.success && rivePlaybackQuery.data.previewRemaining !== null
-        ? {
-            remaining: rivePlaybackQuery.data.previewRemaining,
-            beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
-          }
-        : undefined;
-
-  const sourceSelectorNode = (
-    <PlaybackSourceSelector
-      sources={availableSources}
-      activeSource={effectiveSource}
-      onSelectSource={setActiveSource}
-    />
-  );
-
-  if (effectiveRiveMode) {
-    const riveData = rivePlaybackQuery.data;
-    if (riveData && !riveData.success && (riveData.code === "PREVIEW_USED" || riveData.code === "PROMO_EXPIRED")) {
-      return (
-        <Paywall
-          title={e.series.title}
-          backdrop={e.series.backdrop_url}
-          backTo={`/series/${e.series.slug}`}
-          variant={riveData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
-        />
-      );
-    }
-
-    const modeLabel =
-      effectiveRiveMode === "aggregator"
-        ? "Server 2 (Multi)"
-        : effectiveRiveMode === "torrent"
-          ? "Server 3 (Alt)"
-          : "Server 1 (HD)";
-
-    return (
-      <RiveStreamEmbedPlayer
-        key={`rive-ep-${id}-s${e.season_number}e${e.episode_number}-${effectiveRiveMode}`}
-        embedUrl={riveData?.success ? riveData.embedUrl : null}
-        allowedOrigin={riveConfigQuery.data?.allowedOrigin}
-        modeLabel={modeLabel}
-        isResolving={rivePlaybackQuery.isLoading || rivePlaybackQuery.isFetching}
-        resolveError={riveData && !riveData.success ? riveData.error : null}
-        title={e.series.title}
-        subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-        poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
-        backTo={`/series/${e.series.slug}`}
-        headerActions={sourceSelectorNode}
-        onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
-        primaryLabel={primaryProviderLabel}
-        preview={previewConfig}
-        next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-      />
-    );
-  }
-
-  if (!s.ok) return <div className="p-20 text-center">This episode isn&apos;t available to stream yet.</div>;
+      : undefined;
 
   if (s.embedUrl) {
     return (
@@ -450,7 +332,6 @@ function WatchEpisode() {
         downloadTarget={downloadTarget}
         preview={previewConfig}
         next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-        headerActions={sourceSelectorNode}
       />
     );
   }
@@ -475,7 +356,6 @@ function WatchEpisode() {
       preview={previewConfig}
       next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
       telemetryContext={telemetryContext}
-      headerActions={sourceSelectorNode}
     />
   );
 }

@@ -3,12 +3,10 @@ import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
 import {
   BarChart3,
   Clapperboard,
-  CloudUpload,
   CreditCard,
   FolderTree,
   Gauge,
   Gift,
-  HardDriveUpload,
   Home,
   ListVideo,
   Menu,
@@ -22,7 +20,6 @@ import {
   Smartphone,
   Tags,
   Ticket,
-  Tv,
   Users,
   Wrench,
 } from "lucide-react";
@@ -107,7 +104,6 @@ export const Route = createFileRoute("/_authenticated/admin")({
 const NAV = [
   { to: "/admin", label: "Overview", icon: BarChart3, exact: true },
   { to: "/admin/maintenance", label: "Maintenance Mode", icon: Wrench },
-  { to: "/admin/ad-blocker", label: "Ad Blocker", icon: ShieldCheck },
   { to: "/admin/security", label: "Security Events", icon: ShieldAlert },
   { to: "/admin/performance", label: "Web Vitals", icon: Gauge },
   { to: "/admin/movies", label: "Movies", icon: Clapperboard },
@@ -121,9 +117,6 @@ const NAV = [
   { to: "/admin/referrals", label: "Referral Management", icon: Gift },
   { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },
   { to: "/admin/munowatch", label: "Munowatch Auto-Sync", icon: Radio },
-  { to: "/admin/bunny-mirror", label: "Bunny Stream Mirror", icon: CloudUpload },
-  { to: "/admin/backblaze-mirror", label: "Backblaze B2 Backup", icon: HardDriveUpload },
-  { to: "/admin/rivestream", label: "RiveStream Provider", icon: Tv },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 

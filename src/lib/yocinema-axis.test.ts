@@ -165,7 +165,6 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     ];
     for (const msg of cases) {
       expect(msg.toLowerCase()).not.toContain("yocinema");
-      expect(msg.toLowerCase()).not.toContain("rivestream");
       expect(msg.toLowerCase()).not.toContain("jeliostarr");
     }
     expect(friendlyAxisErrorMessage(429, "Rate limit").toLowerCase()).toContain("daily");

@@ -169,7 +169,6 @@ const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
   "/api/mobile/preview-heartbeat",
   "/api/mobile/stream",
   "/api/movies/",
-  "/api/rivestream/config",
   "/api/public/marzpay/webhook",
   "/api/cron/",
 ];
@@ -432,14 +431,6 @@ export default {
           (typeof process !== "undefined" &&
             process.env["AUTO_BOOT_SYNC_IN_DEV"]?.trim().toLowerCase() === "true"));
       if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
-        // Ensure automatic Backblaze B2 archiver starts when B2 credentials & auto-enabled are set
-        void import("./lib/softwatch-backblaze.server")
-          .then(({ ensureSoftwatchBackblazeAutoScheduler }) =>
-            ensureSoftwatchBackblazeAutoScheduler(),
-          )
-          .catch(() => {});
-      }
-      if (!HIDE_ALL_PUBLIC_CATALOG && allowBootSync) {
         const startSchedulers = () => {
           void Promise.all([
             import("./lib/munowatch-sync.server").then(({ ensureMunowatchScheduler }) =>
@@ -447,9 +438,6 @@ export default {
             ),
             import("./lib/yocinema-sync.server").then(({ ensureYocinemaScheduler }) =>
               ensureYocinemaScheduler(),
-            ),
-            import("./lib/bunny-mirror.server").then(({ ensureBunnyMirrorAutoScheduler }) =>
-              ensureBunnyMirrorAutoScheduler(),
             ),
           ]).catch(() => {
             catalogSchedulersBootstrapped = false;

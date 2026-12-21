@@ -263,29 +263,3 @@ export function getBunnyServerConfig(env: Record<string, string | undefined> = p
     tokenAuthKey: getServerEnv("BUNNY_STREAM_TOKEN_AUTH_KEY", env) ?? null,
   };
 }
-
-/**
- * Dedicated server-side configuration for the separate Bunny Stream mirror library.
- * Strictly reads ONLY `BUNNY_MIRROR_*` environment variables and NEVER falls back to
- * the primary `BUNNY_STREAM_*` library so the two Bunny Stream accounts/libraries stay isolated.
- */
-export function getBunnyMirrorServerConfig(env: Record<string, string | undefined> = process.env): {
-  libraryId: string | null;
-  apiKey: string | null;
-  cdnHostname: string | null;
-  tokenAuthKey: string | null;
-  configured: boolean;
-} {
-  const rawLib = getServerEnv("BUNNY_MIRROR_LIBRARY_ID", env);
-  const libraryId = isValidBunnyLibraryId(rawLib) ? rawLib!.trim() : null;
-  const apiKey = getServerEnv("BUNNY_MIRROR_API_KEY", env) ?? null;
-  const cdnHostname = normalizeBunnyCdnHostname(getServerEnv("BUNNY_MIRROR_CDN_HOSTNAME", env));
-  const tokenAuthKey = getServerEnv("BUNNY_MIRROR_TOKEN_AUTH_KEY", env) ?? null;
-  return {
-    libraryId,
-    apiKey,
-    cdnHostname,
-    tokenAuthKey,
-    configured: Boolean(libraryId && apiKey),
-  };
-}

@@ -299,60 +299,6 @@ export const warmStreamSource = createServerFn({ method: "POST" })
         }
       }
 
-      // Dedicated Backblaze B2 SoftWatch backup preconnect fast-path (only when B2 playback is enabled)
-      if (munowatchId) {
-        const {
-          buildSoftwatchBackblazePlayback,
-          isSoftwatchBackblazePlaybackEnabled,
-          lookupReadySoftwatchBackblazeMirror,
-        } = await import("./softwatch-backblaze.server");
-        if (isSoftwatchBackblazePlaybackEnabled()) {
-          const b2Mirror = await lookupReadySoftwatchBackblazeMirror(
-            munowatchId,
-            "movieId" in data ? "movie" : "episode",
-          );
-          if (b2Mirror) {
-            const b2Playback = await buildSoftwatchBackblazePlayback(b2Mirror, {
-              expiresInSeconds: 120,
-            });
-            if (b2Playback) {
-              return {
-                ok: true,
-                preconnectOrigin: b2Playback.preconnectOrigin,
-                isHls: b2Playback.isHls,
-              };
-            }
-          }
-        }
-      }
-
-      // Dedicated Bunny Stream mirror preconnect fast-path (only when Bunny playback is explicitly enabled)
-      if (munowatchId) {
-        const {
-          buildBunnyMirrorPlayback,
-          isBunnyMirrorPlaybackEnabled,
-          lookupReadyBunnyMirror,
-        } = await import("./bunny-mirror.server");
-        if (isBunnyMirrorPlaybackEnabled()) {
-          const mirror = await lookupReadyBunnyMirror(
-            munowatchId,
-            "movieId" in data ? "movie" : "episode",
-          );
-          if (mirror) {
-            const mirrorPlayback = buildBunnyMirrorPlayback(mirror, {
-              expiresUnixSec: Math.floor(Date.now() / 1000) + 60,
-            });
-            if (mirrorPlayback) {
-              return {
-                ok: true,
-                preconnectOrigin: mirrorPlayback.preconnectOrigin,
-                isHls: mirrorPlayback.isHls,
-              };
-            }
-          }
-        }
-      }
-
       if (livePreconnectUrl) {
         return {
           ok: true,
@@ -950,136 +896,6 @@ export const getStream = createServerFn({ method: "POST" })
         ? rawDirectPrimary
         : null;
 
-    // Keep automatic background Bunny Stream uploader running 24/7 on Node, while only switching live
-    // viewer playback to Bunny Stream when BUNNY_MIRROR_PLAYBACK_ENABLED=true is explicitly set.
-    // On Cloudflare Workers, skip importing the heavy mirror module unless playback is enabled.
-    const { getServerEnv } = await import("./env.server");
-    const bunnyMirrorPlaybackFlag =
-      (getServerEnv("BUNNY_MIRROR_PLAYBACK_ENABLED") ?? "").trim().toLowerCase() === "true";
-    let mirrorPlayback: ReturnType<
-      (typeof import("./bunny-mirror.server"))["buildBunnyMirrorPlayback"]
-    > = null;
-    if (!bunnyRef && !hasBunnyCdnFallback && munowatchId && (!isWorkersRuntime || bunnyMirrorPlaybackFlag)) {
-      const {
-        buildBunnyMirrorDedupeKey,
-        buildBunnyMirrorPlayback,
-        ensureBunnyMirrorAutoScheduler,
-        isBunnyMirrorPlaybackEnabled,
-        lookupReadyBunnyMirror,
-      } = await import("./bunny-mirror.server");
-      if (!isWorkersRuntime) {
-        ensureBunnyMirrorAutoScheduler();
-      }
-      if (isBunnyMirrorPlaybackEnabled()) {
-        const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
-        const seriesForLookup = epMeta?.series as
-          | { title?: string | null; vj_name?: string | null }
-          | null
-          | undefined;
-        const lookupDedupeKey =
-          mediaKind === "movie" && movieMeta?.title
-            ? buildBunnyMirrorDedupeKey({
-                mediaType: "movie",
-                title: movieMeta.title,
-                vjName: movieMeta.vj_name ?? null,
-              })
-            : mediaKind === "episode" && seriesForLookup?.title
-              ? buildBunnyMirrorDedupeKey({
-                  mediaType: "episode",
-                  title: seriesForLookup.title,
-                  seriesTitle: seriesForLookup.title,
-                  seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
-                  episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
-                  vjName: seriesForLookup.vj_name ?? null,
-                })
-              : null;
-        const readyBunnyMirror = await lookupReadyBunnyMirror(
-          munowatchId,
-          mediaKind,
-          lookupDedupeKey,
-        );
-        if (readyBunnyMirror) {
-          const ttlSeconds = premium
-            ? PAID_SIGNED_URL_TTL_SECONDS
-            : Math.max(
-                30,
-                Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
-              );
-          mirrorPlayback = buildBunnyMirrorPlayback(readyBunnyMirror, {
-            expiresUnixSec: Math.floor(Date.now() / 1000) + ttlSeconds,
-            resumeSeconds: resumePosition,
-          });
-        }
-      }
-    }
-
-    // Keep automatic SoftWatch -> Backblaze B2 archiver running in background on Node;
-    // only serve live viewers directly from B2 when B2_SOFTWATCH_PLAYBACK_ENABLED=true.
-    // On Cloudflare Workers, skip importing the heavy B2 module unless playback is enabled.
-    const b2PlaybackFlag =
-      (getServerEnv("B2_SOFTWATCH_PLAYBACK_ENABLED") ?? "").trim().toLowerCase() === "true";
-    let backblazePlayback: Awaited<
-      ReturnType<(typeof import("./softwatch-backblaze.server"))["buildSoftwatchBackblazePlayback"]>
-    > = null;
-    if (
-      !bunnyRef &&
-      !hasBunnyCdnFallback &&
-      !mirrorPlayback &&
-      munowatchId &&
-      (!isWorkersRuntime || b2PlaybackFlag)
-    ) {
-      const {
-        buildSoftwatchB2DedupeKey,
-        buildSoftwatchBackblazePlayback,
-        ensureSoftwatchBackblazeAutoScheduler,
-        isSoftwatchBackblazePlaybackEnabled,
-        lookupReadySoftwatchBackblazeMirror,
-      } = await import("./softwatch-backblaze.server");
-      if (!isWorkersRuntime) {
-        ensureSoftwatchBackblazeAutoScheduler();
-      }
-      if (isSoftwatchBackblazePlaybackEnabled()) {
-        const mediaKind: "movie" | "episode" = episodeId ? "episode" : "movie";
-        const seriesForLookup = epMeta?.series as
-          | { title?: string | null; vj_name?: string | null }
-          | null
-          | undefined;
-        const b2DedupeKey =
-          mediaKind === "movie" && movieMeta?.title
-            ? buildSoftwatchB2DedupeKey({
-                mediaType: "movie",
-                title: movieMeta.title,
-                vjName: movieMeta.vj_name ?? null,
-              })
-            : mediaKind === "episode" && seriesForLookup?.title
-              ? buildSoftwatchB2DedupeKey({
-                  mediaType: "episode",
-                  title: seriesForLookup.title,
-                  seriesTitle: seriesForLookup.title,
-                  seasonNumber: munowatchSeasonNum ?? epMeta?.season_number ?? 1,
-                  episodeNumber: munowatchEpisodeNum ?? epMeta?.episode_number ?? 1,
-                  vjName: seriesForLookup.vj_name ?? null,
-                })
-              : null;
-        const readyB2Mirror = await lookupReadySoftwatchBackblazeMirror(
-          munowatchId,
-          mediaKind,
-          b2DedupeKey,
-        );
-        if (readyB2Mirror) {
-          const ttlSeconds = premium
-            ? PAID_SIGNED_URL_TTL_SECONDS
-            : Math.max(
-                60,
-                Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
-              );
-          backblazePlayback = await buildSoftwatchBackblazePlayback(readyB2Mirror, {
-            expiresInSeconds: ttlSeconds,
-          });
-        }
-      }
-    }
-
     if (bunnyRef) {
       provider = "bunny";
       bunnyLibraryId = bunnyRef.libraryId;
@@ -1125,24 +941,6 @@ export const getStream = createServerFn({ method: "POST" })
           tokenAuthKey: bunnyCfg.tokenAuthKey,
           expiresUnixSec,
         }) ?? `https://${bunnyCfg.cdnHostname}/${trimmedBunnyId}/playlist.m3u8`;
-    } else if (mirrorPlayback) {
-      provider = "bunny";
-      url = mirrorPlayback.url;
-      embedUrl = mirrorPlayback.embedUrl;
-      fallbackUrl = mirrorPlayback.fallbackUrl;
-      bunnyLibraryId = mirrorPlayback.bunnyLibraryId;
-      bunnyVideoId = mirrorPlayback.bunnyVideoId;
-      cdnDomain = mirrorPlayback.cdnDomain;
-      videoFormat = mirrorPlayback.videoFormat;
-      videoQuality = mirrorPlayback.isHls ? "Auto HLS" : "Bunny Stream";
-      cacheStatus = "hit-l1";
-    } else if (backblazePlayback) {
-      provider = "direct";
-      url = backblazePlayback.url;
-      cdnDomain = backblazePlayback.cdnDomain;
-      videoFormat = backblazePlayback.videoFormat;
-      videoQuality = "Backblaze B2";
-      cacheStatus = "hit-l1";
     } else if (directPrimaryUrl) {
       // Stream directly from the authorized CDN (MP4 progressive / HTTP Range / HLS) — zero backend byte proxying,
       // while attaching a signed Referer-stripped proxy fallback so browsers/WebViews that send Referer never hit 403.
@@ -1360,44 +1158,6 @@ export const getStream = createServerFn({ method: "POST" })
           reason: "provider-error",
           message: "This stream is currently unavailable. Please try again shortly.",
         };
-      }
-
-      // Automatic play-triggered mirroring: queue actively watched titles to the dedicated
-      // Bunny Stream library in the background on Node (skip on Cloudflare Workers where
-      // unawaited background work is terminated on response return and wastes cold-start CPU).
-      if (!isWorkersRuntime && munowatchId && resolvedUpstream) {
-        const seriesMetaForAuto = epMeta?.series as
-          | { title?: string | null; vj_name?: string | null }
-          | null
-          | undefined;
-        const autoMediaType: "movie" | "episode" = episodeId ? "episode" : "movie";
-        const autoSeason =
-          autoMediaType === "episode" ? munowatchSeasonNum ?? epMeta?.season_number ?? 1 : null;
-        const autoEpisode =
-          autoMediaType === "episode" ? munowatchEpisodeNum ?? epMeta?.episode_number ?? 1 : null;
-        const autoTitle =
-          autoMediaType === "movie"
-            ? movieMeta?.title?.trim() || `Movie #${munowatchId}`
-            : seriesMetaForAuto?.title?.trim()
-              ? `${seriesMetaForAuto.title.trim()} Episode ${autoEpisode ?? 1}`
-              : `Episode #${munowatchId}`;
-        const autoVj =
-          autoMediaType === "movie" ? movieMeta?.vj_name ?? null : seriesMetaForAuto?.vj_name ?? null;
-        void import("./bunny-mirror.server")
-          .then(({ triggerAutoBunnyMirrorOnPlay }) => {
-            triggerAutoBunnyMirrorOnPlay({
-              externalId: munowatchId,
-              mediaType: autoMediaType,
-              title: autoTitle,
-              seriesTitle: autoMediaType === "episode" ? seriesMetaForAuto?.title ?? null : null,
-              seasonNumber: autoSeason,
-              episodeNumber: autoEpisode,
-              vjName: autoVj,
-              posterUrl: null,
-              sourceUrl: resolvedUpstream,
-            });
-          })
-          .catch(() => {});
       }
 
       const ticketTtl = premium

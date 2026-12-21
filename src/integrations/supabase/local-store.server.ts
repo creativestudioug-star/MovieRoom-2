@@ -65,8 +65,6 @@ interface LocalDbState {
   user_promo_onboarding: Row[];
   admin_audit_logs: Row[];
   app_settings: Row[];
-  playback_provider_settings: Row[];
-  tmdb_match_reviews: Row[];
   password_reset_tokens: LocalPasswordResetToken[];
 }
 
@@ -458,22 +456,6 @@ function createInitialState(): LocalDbState {
         updated_by: null,
       },
     ],
-    playback_provider_settings: [
-      {
-        provider_name: "rivestream",
-        enabled: true,
-        default_mode: "standard",
-        supported_content_types: ["movie", "tv"],
-        movie_enabled: true,
-        tv_enabled: true,
-        downloads_enabled: false,
-        base_url: "https://www.rivestream.app",
-        updated_by: null,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      },
-    ],
-    tmdb_match_reviews: [],
     password_reset_tokens: [],
   };
 }
@@ -481,6 +463,22 @@ function createInitialState(): LocalDbState {
 let cachedState: LocalDbState | null = null;
 let cachedDbFile: string | null = null;
 let cachedMtimeMs = -1;
+
+const REMOVED_LOCAL_TABLES = [
+  "playback_provider_settings",
+  "tmdb_match_reviews",
+  "bunny_stream_mirrors",
+  "softwatch_backblaze_mirrors",
+  "ad_blocker_settings",
+] as const;
+
+const REMOVED_SYNC_LOG_TRIGGERS = new Set([
+  "app_settings_ad_blocker",
+  "ad_blocker_settings",
+  "bunny_mirror_settings",
+  "backblaze_mirror_settings",
+  "rivestream_settings",
+]);
 
 function loadState(): LocalDbState {
   const dbFile = getDbFile();
@@ -490,24 +488,31 @@ function loadState(): LocalDbState {
       if (cachedState && cachedDbFile === dbFile && mtimeMs === cachedMtimeMs) {
         return cachedState;
       }
-      const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8")) as Partial<LocalDbState>;
+      const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8")) as Record<string, unknown>;
       const base = createInitialState();
-      const merged: LocalDbState = { ...base, ...parsed };
-      let strippedLegacyProviders = false;
-      if (Array.isArray(merged.playback_provider_settings)) {
-        const cleanedProviders = merged.playback_provider_settings.filter((row) => {
-          const name = typeof row?.provider_name === "string" ? row.provider_name.toLowerCase() : "";
-          return name !== "scrphd" && name !== "vidsrc";
+      const mergedRecord: Record<string, unknown> = { ...base, ...parsed };
+      let cleanedLegacyData = false;
+      for (const table of REMOVED_LOCAL_TABLES) {
+        if (table in mergedRecord) {
+          delete mergedRecord[table];
+          cleanedLegacyData = true;
+        }
+      }
+      const merged = mergedRecord as unknown as LocalDbState;
+      if (Array.isArray(merged.munowatch_sync_logs)) {
+        const filteredLogs = merged.munowatch_sync_logs.filter((row) => {
+          const trigger = typeof row?.trigger_type === "string" ? row.trigger_type : "";
+          return !REMOVED_SYNC_LOG_TRIGGERS.has(trigger);
         });
-        if (cleanedProviders.length !== merged.playback_provider_settings.length) {
-          merged.playback_provider_settings = cleanedProviders;
-          strippedLegacyProviders = true;
+        if (filteredLogs.length !== merged.munowatch_sync_logs.length) {
+          merged.munowatch_sync_logs = filteredLogs;
+          cleanedLegacyData = true;
         }
       }
       cachedState = merged;
       cachedDbFile = dbFile;
       cachedMtimeMs = mtimeMs;
-      if (strippedLegacyProviders) {
+      if (cleanedLegacyData) {
         saveState(merged);
       }
       return cachedState;

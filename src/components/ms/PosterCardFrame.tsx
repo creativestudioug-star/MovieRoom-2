@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * Shared poster grid classes matching SoftWatch's MovieBrowser catalog grid
- * so SoftWatch, RiveStream, Axis/Originals, Nollywood, and Munowatch
+ * so SoftWatch, Axis/Originals, Nollywood, and Munowatch
  * all render identical poster dimensions, spacing, and responsive column counts.
  */
 export const POSTER_GRID_CLASS =

@@ -23,13 +23,6 @@ import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
-import {
-  applyAdminAdShieldConfig,
-  incrementAdShieldBlockedCount,
-  recordAdShieldBlock,
-  useAdShieldState,
-} from "@/lib/ad-shield-store";
-import { installSiteAdBlocker } from "@/lib/site-ad-blocker";
 import { isBareChromePath, recordBrowseLocation } from "@/lib/nav-history";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
@@ -391,78 +384,6 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
   );
 }
 
-function SiteAdBlockerHost() {
-  const { enabled } = useAdShieldState();
-
-  useEffect(() => {
-    let active = true;
-    const syncGlobalPolicy = async () => {
-      try {
-        const res = await fetch("/api/public/ad-blocker-config", { cache: "no-store" });
-        if (!res.ok || !active) return;
-        const data = (await res.json()) as {
-          enabled?: boolean;
-          protectionLevel?: "strict" | "standard";
-          categories?: {
-            ads?: boolean;
-            popups?: boolean;
-            trackers?: boolean;
-            clickShield?: boolean;
-            cosmetic?: boolean;
-          };
-          customBlockedDomains?: string[];
-          customAllowedDomains?: string[];
-        };
-        if (active && data && typeof data === "object") {
-          applyAdminAdShieldConfig({
-            enabled: typeof data.enabled === "boolean" ? data.enabled : true,
-            protectionLevel: data.protectionLevel === "standard" ? "standard" : "strict",
-            categories: {
-              ads: data.categories?.ads !== false,
-              popups: data.categories?.popups !== false,
-              trackers: data.categories?.trackers !== false,
-              clickShield: data.categories?.clickShield !== false,
-              cosmetic: data.categories?.cosmetic !== false,
-            },
-            customBlockedDomains: Array.isArray(data.customBlockedDomains)
-              ? data.customBlockedDomains
-              : [],
-            customAllowedDomains: Array.isArray(data.customAllowedDomains)
-              ? data.customAllowedDomains
-              : [],
-          });
-        }
-      } catch {
-        // Keep current policy on transient network error
-      }
-    };
-
-    void syncGlobalPolicy();
-    const interval = window.setInterval(() => void syncGlobalPolicy(), 60_000);
-    const onFocus = () => void syncGlobalPolicy();
-    window.addEventListener("focus", onFocus);
-
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!enabled) return;
-    return installSiteAdBlocker((detail) => {
-      if (detail) {
-        recordAdShieldBlock(detail);
-      } else {
-        incrementAdShieldBlockedCount();
-      }
-    });
-  }, [enabled]);
-
-  return null;
-}
-
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
@@ -527,7 +448,6 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <MiniPlayerProvider>
-          <SiteAdBlockerHost />
           <NavigationProgressBar />
           <MaintenanceWatcher pathname={pathname} />
           {!bare && <SiteHeader />}
