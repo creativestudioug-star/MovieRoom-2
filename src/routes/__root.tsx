@@ -10,17 +10,29 @@ import {
   useMatch,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
-import { MiniPlayerProvider } from "@/hooks/use-mini-player";
+import { MiniPlayerProvider, useMiniPlayer } from "@/hooks/use-mini-player";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
-import { FloatingMiniPlayer } from "@/components/ms/FloatingMiniPlayer";
-import { PromoWelcomePopup } from "@/components/ms/PromoWelcomePopup";
-import { WhatsAppCommunityPopup } from "@/components/ms/WhatsAppCommunityPopup";
 import { supabase } from "@/integrations/supabase/client";
+
+const LazyFloatingMiniPlayer = lazy(() =>
+  import("@/components/ms/FloatingMiniPlayer").then((m) => ({ default: m.FloatingMiniPlayer })),
+);
+const LazyPromoWelcomePopup = lazy(() =>
+  import("@/components/ms/PromoWelcomePopup").then((m) => ({ default: m.PromoWelcomePopup })),
+);
+const LazyWhatsAppCommunityPopup = lazy(() =>
+  import("@/components/ms/WhatsAppCommunityPopup").then((m) => ({
+    default: m.WhatsAppCommunityPopup,
+  })),
+);
+
+const GOOGLE_FONTS_HREF =
+  "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700&display=swap";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
 import { isBareChromePath, recordBrowseLocation } from "@/lib/nav-history";
@@ -171,10 +183,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         { rel: "icon", href: resolvedIcon, type: "image/svg+xml" },
         { rel: "preconnect", href: "https://fonts.googleapis.com" },
         { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-        {
-          rel: "stylesheet",
-          href: "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700;800&display=swap",
-        },
       ],
     };
   },
@@ -316,46 +324,7 @@ function isClientMaintenanceExemptPath(pathname: string): boolean {
 
 function MaintenanceWatcher({ pathname }: { pathname: string }) {
   const router = useRouter();
-  const { loading, isAdmin, isAdminLoading } = useAuth();
-  const [maintenanceEnabled, setMaintenanceEnabled] = useState(false);
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (typeof process !== "undefined" && process.env["VITEST"]) return;
-    let active = true;
-
-    const pollStatus = async () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 3_000);
-      try {
-        const res = await fetch("/api/maintenance/status", {
-          method: "GET",
-          cache: "no-store",
-          headers: { Accept: "application/json" },
-          signal: ctrl.signal,
-        });
-        if (!res.ok || !active) return;
-        const json = (await res.json()) as { maintenance_enabled?: boolean };
-        if (active && typeof json.maintenance_enabled === "boolean") {
-          setMaintenanceEnabled(json.maintenance_enabled);
-        }
-      } catch {
-        // Ignore transient network errors
-      } finally {
-        window.clearTimeout(timer);
-      }
-    };
-
-    void pollStatus();
-    const interval = window.setInterval(() => {
-      void pollStatus();
-    }, 45_000);
-    return () => {
-      active = false;
-      window.clearInterval(interval);
-    };
-  }, [pathname]);
+  const { loading, isAdmin, isAdminLoading, maintenanceEnabled } = useAuth();
 
   useEffect(() => {
     if (!maintenanceEnabled) return;
@@ -407,7 +376,30 @@ function RootComponent() {
   const bare = isBareChromePath(pathname) || isBareChromePath(activePathname);
 
   useEffect(() => {
-    void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
+    if (typeof document !== "undefined" && !document.querySelector('link[data-ms-fonts="1"]')) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = GOOGLE_FONTS_HREF;
+      link.dataset.msFonts = "1";
+      document.head.appendChild(link);
+    }
+
+    const startPerf = () => {
+      void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let cancelPerf: () => void;
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(startPerf, { timeout: 3000 });
+      cancelPerf = () => win.cancelIdleCallback?.(id);
+    } else {
+      const id = window.setTimeout(startPerf, 2500);
+      cancelPerf = () => window.clearTimeout(id);
+    }
+
     let previousUserId: string | null = null;
     void supabase.auth
       .getSession()
@@ -441,7 +433,10 @@ function RootComponent() {
         }, 0);
       }
     });
-    return () => data.subscription.unsubscribe();
+    return () => {
+      cancelPerf();
+      data.subscription.unsubscribe();
+    };
   }, [router, queryClient]);
 
   return (
@@ -456,12 +451,32 @@ function RootComponent() {
             <Outlet />
           </main>
           {!bare && <SiteFooter />}
-          {!bare && <WhatsAppCommunityPopup />}
-          {!bare && <PromoWelcomePopup />}
-          <FloatingMiniPlayer />
+          {!bare && <AuthenticatedPopups />}
+          <MiniPlayerHost />
           <Toaster richColors position="top-center" />
         </MiniPlayerProvider>
       </AuthProvider>
     </QueryClientProvider>
+  );
+}
+
+function AuthenticatedPopups() {
+  const { user, loading } = useAuth();
+  if (loading || !user) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyWhatsAppCommunityPopup />
+      <LazyPromoWelcomePopup />
+    </Suspense>
+  );
+}
+
+function MiniPlayerHost() {
+  const { session } = useMiniPlayer();
+  if (!session) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyFloatingMiniPlayer />
+    </Suspense>
   );
 }

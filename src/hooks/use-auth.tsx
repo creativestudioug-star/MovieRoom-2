@@ -46,6 +46,7 @@ type AuthCtx = {
   isAdminLoading: boolean;
   contentPreference: ContentPreference | null;
   contentPreferenceLoading: boolean;
+  maintenanceEnabled: boolean;
   setContentPreference: (preference: ContentPreference) => Promise<boolean>;
   refreshAuth: () => Promise<boolean>;
 };
@@ -60,6 +61,7 @@ const Ctx = createContext<AuthCtx>({
   isAdminLoading: false,
   contentPreference: null,
   contentPreferenceLoading: false,
+  maintenanceEnabled: false,
   setContentPreference: async () => false,
   refreshAuth: async () => false,
 });
@@ -352,13 +354,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    void checkMaintenance();
-    const intervalMs = isAdminContext ? 60_000 : 45_000;
+    // Defer initial background check so it never competes with first paint (SSR already enforces maintenance on document load).
+    const initialTimer = window.setTimeout(() => {
+      void checkMaintenance();
+    }, 2_500);
+    const intervalMs = isAdminContext ? 90_000 : 60_000;
     const interval = window.setInterval(() => {
       void checkMaintenance();
     }, intervalMs);
     return () => {
       active = false;
+      window.clearTimeout(initialTimer);
       window.clearInterval(interval);
     };
   }, [isAdmin, isAdminLoading]);
@@ -433,6 +439,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAdminLoading,
       contentPreference,
       contentPreferenceLoading,
+      maintenanceEnabled,
       setContentPreference,
       refreshAuth,
     }),
@@ -446,6 +453,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAdminLoading,
       contentPreference,
       contentPreferenceLoading,
+      maintenanceEnabled,
       setContentPreference,
       refreshAuth,
     ],

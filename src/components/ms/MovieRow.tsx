@@ -1,7 +1,6 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { Movie } from "@/lib/catalog";
-import { useCoverflowCarousel } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
 import { MovieCard, MovieCardSkeleton } from "./MovieCard";
 import { POSTER_RAIL_ITEM_CLASS } from "./PosterCardFrame";
@@ -41,17 +40,13 @@ export const MovieRow = memo(function MovieRow({
           observer.disconnect();
         }
       },
-      { rootMargin: "350px 0px" },
+      { rootMargin: "200px 0px" },
     );
     observer.observe(node);
     return () => observer.disconnect();
   }, [defer, visible]);
 
   const list = Array.isArray(movies) ? movies : [];
-
-  useCoverflowCarousel(scrollerRef, visible && !loading ? list.length : 0, {
-    enabled: visible && !loading && list.length > 0,
-  });
 
   const scroll = (dir: number) =>
     scrollerRef.current?.scrollBy({ left: dir * scrollerRef.current.clientWidth * 0.8, behavior: "smooth" });

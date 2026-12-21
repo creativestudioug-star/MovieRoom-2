@@ -96,9 +96,7 @@ export const SeriesCard = memo(function SeriesCard({
 
   const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
     priority,
-    kind: "series",
-    slug: series.slug,
-    coverUrl: src,
+    prefetchMetadata: false,
   });
 
   useEffect(() => {
@@ -171,7 +169,6 @@ export const SeriesCard = memo(function SeriesCard({
           <div aria-hidden className="pointer-events-none size-full bg-muted/60" />
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
-        <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
         <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[10px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
           <Tv className="size-3 text-primary" />
           <span>Series</span>

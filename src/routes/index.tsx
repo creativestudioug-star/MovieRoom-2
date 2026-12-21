@@ -1,14 +1,11 @@
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
-import { Film, ListVideo, Loader2, Mic2, RefreshCw, Trophy } from "lucide-react";
+import { Film, ListVideo, Loader2, Mic2, RefreshCw } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchAxisHomeFn, type AxisHomeResponse } from "@/lib/yocinema-axis.functions";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
-import { AxisHeroCarousel, AxisSubjectRail } from "@/components/ms/AxisCatalog";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
   homepageCatalogQuery,
@@ -18,38 +15,9 @@ import {
   seedLocalCatalogFromHomepage,
   type HomepageCatalog,
 } from "@/lib/catalog";
-import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { useAuth } from "@/hooks/use-auth";
-import { cn } from "@/lib/utils";
 
-const AXIS_HOME_STORAGE_KEY = "ms_axis_home_snapshot_v1";
-const AXIS_HOME_STORAGE_MAX_AGE_MS = 30 * 60_000;
-
-function readCachedAxisHome(): { ok: true; data: AxisHomeResponse } | undefined {
-  if (typeof window === "undefined") return undefined;
-  try {
-    const raw = window.sessionStorage.getItem(AXIS_HOME_STORAGE_KEY);
-    if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as { savedAt?: number; data?: AxisHomeResponse } | null;
-    if (!parsed?.data || typeof parsed.savedAt !== "number") return undefined;
-    if (Date.now() - parsed.savedAt > AXIS_HOME_STORAGE_MAX_AGE_MS) return undefined;
-    return { ok: true, data: parsed.data };
-  } catch {
-    return undefined;
-  }
-}
-
-function writeCachedAxisHome(data: AxisHomeResponse): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.sessionStorage.setItem(
-      AXIS_HOME_STORAGE_KEY,
-      JSON.stringify({ savedAt: Date.now(), data }),
-    );
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+const LazyNonTranslatedHomeView = lazy(() => import("@/components/ms/NonTranslatedHomeView"));
 
 const EMPTY_HOME: HomepageCatalog = {
   featured: null,
@@ -78,12 +46,17 @@ export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
     if (typeof window !== "undefined") {
       if (hasCachedNonTranslatedPreference(context.queryClient)) {
-        preconnectKnownAxisCdn();
-        void context.queryClient
-          .prefetchQuery({
-            queryKey: ["axis-home"],
-            staleTime: 1000 * 60 * 10,
-            queryFn: () => fetchAxisHomeFn(),
+        void Promise.all([
+          import("@/lib/stream-warm"),
+          import("@/lib/yocinema-axis.functions"),
+        ])
+          .then(([{ preconnectKnownAxisCdn }, { fetchAxisHomeFn }]) => {
+            preconnectKnownAxisCdn();
+            return context.queryClient.prefetchQuery({
+              queryKey: ["axis-home"],
+              staleTime: 1000 * 60 * 10,
+              queryFn: () => fetchAxisHomeFn(),
+            });
           })
           .catch(() => null);
       } else {
@@ -132,7 +105,7 @@ function useContinueWatching(enabled: boolean) {
         .eq("user_id", user!.id)
         .not("movie_id", "is", null)
         .order("updated_at", { ascending: false })
-        .limit(15);
+        .limit(12);
       return (data ?? [])
         .filter(
           (r) =>
@@ -145,218 +118,6 @@ function useContinueWatching(enabled: boolean) {
   });
 }
 
-
-/**
- * Non-Translated Home Experience — powered exclusively by YOCINEMA (axis.yocinema.dpdns.org).
- * Never queries SoftWatch endpoints or mixes translated content.
- */
-function NonTranslatedHomeView() {
-  const navigate = useNavigate();
-  const fetchHome = useServerFn(fetchAxisHomeFn);
-
-  useEffect(() => {
-    preconnectKnownAxisCdn();
-  }, []);
-
-  const homeQuery = useQuery({
-    queryKey: ["axis-home"],
-    staleTime: 1000 * 60 * 10,
-    gcTime: 1000 * 60 * 30,
-    refetchOnWindowFocus: false,
-    placeholderData: () => readCachedAxisHome(),
-    queryFn: async () => {
-      const res = await fetchHome();
-      if (res.ok) writeCachedAxisHome(res.data);
-      return res;
-    },
-  });
-
-  const homeRes = homeQuery.data;
-  const home = homeRes?.ok ? homeRes.data : null;
-
-  if (homeQuery.isLoading && !home) {
-    return (
-      <div className="pb-14">
-        <div className="h-[62vh] w-full shimmer sm:h-[70vh]" />
-        <div className="relative z-10 mt-6 space-y-8">
-          <AxisSubjectRail title="Featured" items={[]} loading priority />
-          <AxisSubjectRail title="Popular Now" items={[]} loading />
-        </div>
-      </div>
-    );
-  }
-
-  if (!home) {
-    return (
-      <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 pt-20 text-center">
-        <h1 className="font-display text-3xl text-foreground">
-          Couldn&apos;t load Non-Translated Catalogue
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          {homeRes && !homeRes.ok
-            ? homeRes.error
-            : "The non-translated catalog is temporarily busy. Please try again."}
-        </p>
-        <div className="mt-6 flex flex-wrap justify-center gap-3">
-          <Button
-            variant="hero"
-            disabled={homeQuery.isFetching}
-            onClick={() => void homeQuery.refetch()}
-          >
-            <RefreshCw className={cn("size-4", homeQuery.isFetching && "animate-spin")} />
-            {homeQuery.isFetching ? "Retrying…" : "Try again"}
-          </Button>
-          <Button asChild variant="glass">
-            <Link to="/originals" search={{ view: "browse", type: "movie" }}>
-              Browse Non-Translated
-            </Link>
-          </Button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="pb-14">
-      <AxisHeroCarousel banners={home.banners} />
-
-      <div className="relative z-10 mt-4 space-y-8 sm:-mt-8 md:space-y-10">
-        {/* Explore shortcuts (Non-Translated catalogue) */}
-        <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore Non-Translated">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <Link
-              to="/originals"
-              search={{ view: "browse", type: "movie", sort: "Hottest" }}
-              className="group flex items-center gap-3 rounded-xl border border-primary/35 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <Film className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Original Movies &amp; TV
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  International movies, TV series &amp; anime with subtitles
-                </p>
-              </div>
-            </Link>
-            <Link
-              to="/nollywood"
-              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <ListVideo className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Nigerian &amp; Nollywood
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  Dedicated Nigerian movies &amp; original TV series
-                </p>
-              </div>
-            </Link>
-            <Link
-              to="/sports"
-              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <Trophy className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Live Sports
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  Live matches, fixtures, replays &amp; highlights
-                </p>
-              </div>
-            </Link>
-          </div>
-        </section>
-
-        {/* Curated YOCINEMA Home Sections (Category Chips + Featured / Recommended Rails) */}
-        {home.sections.map((section, idx) => {
-          if (section.type === "categories" && section.categories?.length) {
-            return (
-              <section
-                key={`cats-${idx}`}
-                className="mx-auto max-w-[1600px] px-4 md:px-8"
-                aria-label={section.title}
-              >
-                <h2 className="mb-3 font-display text-xl tracking-wide text-foreground sm:text-2xl">
-                  {section.title}
-                </h2>
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                  {section.categories.map((chip) => (
-                    <button
-                      key={chip.title}
-                      type="button"
-                      onClick={() =>
-                        void navigate({
-                          to: "/originals",
-                          search: {
-                            view: "browse",
-                            query: chip.query,
-                            label: chip.title,
-                          },
-                        })
-                      }
-                      className="shrink-0 rounded-md border border-border/80 bg-surface/90 px-3.5 py-2 text-xs font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:text-foreground sm:text-sm"
-                    >
-                      {chip.title}
-                    </button>
-                  ))}
-                </div>
-              </section>
-            );
-          }
-
-          if (section.items && section.items.length > 0) {
-            return (
-              <AxisSubjectRail
-                key={`rail-${idx}-${section.title}`}
-                title={section.title}
-                items={section.items}
-                priority={idx <= 1}
-                action={
-                  section.rankingId ? (
-                    <Link
-                      to="/originals"
-                      search={{
-                        view: "browse",
-                        rankingId: section.rankingId,
-                        label: section.title,
-                      }}
-                      className="text-xs text-muted-foreground hover:text-primary sm:text-sm"
-                    >
-                      See all
-                    </Link>
-                  ) : (
-                    <Link
-                      to="/originals"
-                      search={{ view: "browse", type: "all", sort: "Hottest" }}
-                      className="text-xs text-muted-foreground hover:text-primary sm:text-sm"
-                    >
-                      See all
-                    </Link>
-                  )
-                }
-              />
-            );
-          }
-          return null;
-        })}
-      </div>
-    </div>
-  );
-}
-
-/**
- * Translated Home Experience — powered exclusively by SoftWatch.
- * Never calls YOCINEMA or displays Sports.
- */
 function TranslatedHomeView() {
   const { data, isLoading, isError, isFetching, refetch } = useQuery(homepageCatalogQuery());
   useEffect(() => {
@@ -381,7 +142,7 @@ function TranslatedHomeView() {
       : [rows.featured, ...rows.trending.slice(0, 5)].filter((m): m is NonNullable<typeof m> =>
           Boolean(m),
         );
-  const topVjs = rows.topVjs?.slice(0, 14) ?? [];
+  const topVjs = rows.topVjs?.slice(0, 12) ?? [];
 
   if (isError && !data) {
     return (
@@ -536,6 +297,7 @@ function TranslatedHomeView() {
             title="Latest Releases"
             movies={rows.latest}
             loading={isLoading}
+            defer
             action={seeAll({ sort: "newest" })}
           />
           <MovieRow
@@ -617,7 +379,17 @@ function Home() {
   }
 
   if (user && contentPreference === "non_translated") {
-    return <NonTranslatedHomeView />;
+    return (
+      <Suspense
+        fallback={
+          <div className="pb-14">
+            <div className="h-[62vh] w-full shimmer sm:h-[70vh]" />
+          </div>
+        }
+      >
+        <LazyNonTranslatedHomeView />
+      </Suspense>
+    );
   }
 
   return <TranslatedHomeView />;

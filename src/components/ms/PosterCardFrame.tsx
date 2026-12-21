@@ -150,11 +150,8 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
         </div>
       )}
 
-      {/* SoftWatch bottom contrast gradient scrim */}
+      {/* Bottom contrast gradient scrim */}
       <div className="pointer-events-none absolute inset-0 bg-card-fade" />
-
-      {/* Subtle 3D specular cinema lighting sheen (desktop fine pointer only) */}
-      <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
 
       {/* Top-left badge: Rating for Movies (matching MovieCard), Series/Episode label for TV (matching SeriesCard) */}
       {topLeftOverride ? (

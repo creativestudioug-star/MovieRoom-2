@@ -29,10 +29,15 @@ import {
   searchLocalAxisSnapshots,
   writeAxisSnapshot,
 } from "@/lib/axis-client-cache";
-import { extractAxisYear } from "@/components/ms/AxisCatalog";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+function extractAxisYear(releaseDate?: string): string {
+  if (!releaseDate) return "";
+  const m = /^(\d{4})/.exec(releaseDate.trim());
+  return m?.[1] ?? "";
+}
 
 function SuggestionThumb({ item }: { item: QuickSearchItem }) {
   const candidates = useMemo(() => {

@@ -196,10 +196,9 @@
 }
 
 /* ============================================================================
- * Global 3D Perspective, Parallax & Coverflow Movie Poster System
- * GPU-composited (transform & opacity only) for 60fps across desktop & mobile.
- * Uses inline perspective() with z=0 (no preserve-3d / negative translateZ)
- * so poster links & buttons remain 100% clickable and tappable everywhere.
+ * Lightweight Movie Poster Card System
+ * Resting cards stay flat (no permanent GPU layer allocation across 100+ cards);
+ * hover elevation activates only on desktop fine-pointer interaction.
  * ============================================================================ */
 .ms-poster-stage {
   position: relative;
@@ -208,47 +207,15 @@
 
 .ms-poster-stage:hover,
 .ms-poster-stage:focus-within,
-.ms-poster-stage[data-poster-active="true"],
-[data-coverflow-item]:hover,
-[data-coverflow-item]:focus-within {
+.ms-poster-stage[data-poster-active="true"] {
   z-index: 30;
 }
 
-[data-coverflow-item] {
-  position: relative;
-  z-index: 1;
-}
-
 .ms-poster-card {
-  --p-rx: 0deg;
-  --p-ry: 0deg;
-  --p-px: 0px;
-  --p-py: 0px;
-  --p-cf-ry: 0deg;
-  --p-cf-sc: 1;
-  --p-cf-op: 1;
-  --p-hover-sc: 1;
-  --p-hover-ty: 0px;
-  --p-img-sc: 1;
-  --p-glare-x: 50%;
-  --p-glare-y: 20%;
-  --p-glare-o: 0;
-
   position: relative;
   transform-origin: center center;
-  transform: perspective(1100px)
-    translate3d(0, var(--p-hover-ty), 0)
-    rotateY(calc(var(--p-cf-ry) + var(--p-ry)))
-    rotateX(var(--p-rx))
-    scale(calc(var(--p-cf-sc) * var(--p-hover-sc)));
-  opacity: var(--p-cf-op);
-  box-shadow:
-    0 12px 26px -14px oklch(0 0 0 / 78%),
-    0 4px 10px -4px oklch(0 0 0 / 55%);
-  transition:
-    transform 320ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 320ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 260ms ease-out;
+  box-shadow: 0 6px 16px -10px oklch(0 0 0 / 65%);
+  transition: transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 a.ms-poster-card,
@@ -260,96 +227,50 @@ button.ms-poster-card {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* While pointer actively tilts the card, tighten transform transition for instant responsiveness */
-.ms-poster-card[data-tilting="true"] {
-  will-change: transform;
-  transition:
-    transform 95ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 200ms ease-out;
-}
-
-/* Coverflow center focal card subtly rises in prominence */
-[data-coverflow-focus="true"] .ms-poster-card {
-  box-shadow:
-    0 16px 34px -14px oklch(0 0 0 / 86%),
-    0 6px 14px -6px oklch(0 0 0 / 60%);
-}
-
 /* Active / Now Playing state prominence */
 .ms-poster-card[data-poster-active="true"] {
   box-shadow:
-    0 20px 42px -12px oklch(0 0 0 / 90%),
-    0 0 0 2px var(--primary),
-    0 10px 28px -10px color-mix(in oklab, var(--primary) 42%, transparent);
+    0 12px 26px -12px oklch(0 0 0 / 85%),
+    0 0 0 2px var(--primary);
 }
 
 /* Desktop fine-pointer hover & keyboard focus elevation */
 @media (hover: hover) and (pointer: fine) {
   .ms-poster-card:hover,
   .ms-poster-card:focus-visible {
-    --p-cf-ry: 0deg !important;
-    --p-cf-sc: 1 !important;
-    --p-cf-op: 1 !important;
-    --p-hover-sc: 1.055;
-    --p-hover-ty: -6px;
-    --p-img-sc: 1.075;
+    transform: perspective(1100px) translate3d(0, -4px, 0) scale(1.035);
     box-shadow:
-      0 24px 48px -14px oklch(0 0 0 / 92%),
-      0 10px 24px -12px color-mix(in oklab, var(--primary) 34%, transparent),
-      inset 0 0 0 1px oklch(1 0 0 / 16%);
+      0 18px 34px -14px oklch(0 0 0 / 85%),
+      inset 0 0 0 1px oklch(1 0 0 / 14%);
   }
 
   .ms-poster-card:hover:active {
-    --p-hover-sc: 1.03;
-    --p-hover-ty: -4px;
+    transform: perspective(1100px) translate3d(0, -2px, 0) scale(1.015);
     transition-duration: 90ms;
   }
-}
-
-/* Keyboard focus accessibility on all devices */
-.ms-poster-card:focus-visible {
-  --p-cf-ry: 0deg !important;
-  --p-cf-sc: 1 !important;
-  --p-cf-op: 1 !important;
 }
 
 /* Touch & press feedback (works on mobile & desktop without shifting out from under pointer) */
 .ms-poster-card:active,
 .ms-poster-card[data-touch-pressed="true"] {
-  --p-hover-sc: 0.985;
-  --p-hover-ty: 0px;
+  transform: scale(0.985);
   transition-duration: 100ms;
 }
 
-/* Parallax artwork plane inside clipped poster frame */
+/* Artwork plane inside clipped poster frame */
 .ms-poster-media {
   pointer-events: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-user-drag: none;
-  transform: translate3d(var(--p-px, 0px), var(--p-py, 0px), 0) scale(var(--p-img-sc, 1));
-  transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.ms-poster-card[data-tilting="true"] .ms-poster-media {
-  will-change: transform;
-  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Subtle glossy specular lighting sheen following pointer angle on desktop */
+/* Sheen layer disabled to avoid extra per-card gradient paint cost */
 .ms-poster-sheen {
-  background: radial-gradient(
-    circle at var(--p-glare-x, 50%) var(--p-glare-y, 20%),
-    oklch(1 0 0 / 16%) 0%,
-    oklch(1 0 0 / 5%) 28%,
-    transparent 62%
-  );
-  opacity: var(--p-glare-o, 0);
-  transition: opacity 260ms ease-out;
+  display: none;
 }
 
-/* Horizontal Coverflow carousel track: extra vertical breathing room prevents 3D lift clipping */
+/* Horizontal carousel track */
 .ms-coverflow-track {
   -webkit-overflow-scrolling: touch;
   scroll-padding-inline: 1rem;
@@ -361,26 +282,14 @@ button.ms-poster-card {
   }
 }
 
-/* Respect prefers-reduced-motion: disable 3D rotations, parallax, sheen & Coverflow motion */
+/* Respect prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   .ms-poster-card,
   .ms-poster-card:hover,
   .ms-poster-card:focus-visible,
-  .ms-poster-card:active,
-  .ms-poster-card[data-tilting="true"] {
-    transform: none !important;
-    opacity: 1 !important;
-    transition: box-shadow 150ms ease !important;
-    will-change: auto !important;
-  }
-  .ms-poster-media,
-  .ms-poster-card[data-tilting="true"] .ms-poster-media {
+  .ms-poster-card:active {
     transform: none !important;
     transition: none !important;
-    will-change: auto !important;
-  }
-  .ms-poster-sheen {
-    display: none !important;
   }
 }
 

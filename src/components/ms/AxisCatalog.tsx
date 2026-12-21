@@ -8,7 +8,6 @@ import {
   Star,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useCoverflowCarousel } from "@/hooks/use-poster-3d";
 import {
   POSTER_GRID_CLASS,
   POSTER_RAIL_ITEM_CLASS,
@@ -253,18 +252,38 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
   action,
   loading = false,
   priority = false,
+  defer = false,
 }: {
   title: string;
   items: AxisSubject[];
   action?: ReactNode;
   loading?: boolean;
   priority?: boolean;
+  defer?: boolean;
 }) {
+  const sectionRef = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(!defer);
 
-  useCoverflowCarousel(scroller, !loading ? items.length : 0, {
-    enabled: !loading && items.length > 0,
-  });
+  useEffect(() => {
+    if (!defer || visible) return;
+    const node = sectionRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "200px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [defer, visible]);
 
   if (!loading && items.length === 0) return null;
 
@@ -275,7 +294,7 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
   };
 
   return (
-    <section className={cn("mx-auto max-w-[1600px] px-4 md:px-8", !priority && "cv-row")}>
+    <section ref={sectionRef} className={cn("mx-auto max-w-[1600px] px-4 md:px-8", !priority && "cv-row")}>
       <div className="mb-1 flex items-center justify-between gap-3 sm:mb-2">
         <h2 className="font-display text-xl tracking-wide text-foreground sm:text-2xl">{title}</h2>
         <div className="flex items-center gap-2">
@@ -311,15 +330,20 @@ export const AxisSubjectRail = memo(function AxisSubjectRail({
                 <PosterCardSkeleton />
               </div>
             ))
-          : items.map((item, idx) => (
-              <div
-                key={item.subjectId || item.detailPath}
-                data-coverflow-item
-                className={POSTER_RAIL_ITEM_CLASS}
-              >
-                <AxisSubjectCard item={item} priority={priority && idx < 5} />
-              </div>
-            ))}
+          : !visible
+            ? Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className={POSTER_RAIL_ITEM_CLASS}>
+                  <div aria-hidden className="aspect-[2/3] w-full rounded-xl bg-muted/60" />
+                </div>
+              ))
+            : items.map((item, idx) => (
+                <div
+                  key={item.subjectId || item.detailPath}
+                  className={POSTER_RAIL_ITEM_CLASS}
+                >
+                  <AxisSubjectCard item={item} priority={priority && idx < 4} />
+                </div>
+              ))}
       </div>
     </section>
   );

@@ -99,21 +99,32 @@ export const Hero = memo(function Hero({
     setCfBypassed(false);
   }, [activeMovie?.id, activeMovie?.backdrop_url, activeMovie?.poster_url]);
 
-  // Preload the next featured movie's backdrop so the 10s switch is smooth and instant
+  // Preload the next featured movie's backdrop shortly before rotation so it never steals bandwidth from LCP
   useEffect(() => {
-    if (slides.length <= 1 || tabHidden) return;
+    if (slides.length <= 1 || tabHidden || paused || typeof window === "undefined") return;
+    const conn = (
+      navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
+    ).connection;
+    if (conn?.saveData || conn?.effectiveType === "slow-2g" || conn?.effectiveType === "2g") {
+      return;
+    }
     const nextSlide = slides[(safeIndex + 1) % slides.length];
     if (!nextSlide) return;
     const nextCandidates = buildImageCandidateUrls([nextSlide.backdrop_url, nextSlide.poster_url]);
     const nextRaw = nextCandidates[0];
-    if (!nextRaw || typeof window === "undefined") return;
-    const nextResponsive = buildResponsiveImageProps(nextRaw, "hero", {
-      enabled: cfBypassed ? false : undefined,
-    });
-    const img = new window.Image();
-    img.referrerPolicy = "no-referrer";
-    img.src = nextResponsive.src;
-  }, [slides, safeIndex, tabHidden, cfBypassed]);
+    if (!nextRaw) return;
+    const delayMs = Math.max(3_000, autoRotateMs - 3_000);
+    const timer = window.setTimeout(() => {
+      const nextResponsive = buildResponsiveImageProps(nextRaw, "hero", {
+        enabled: cfBypassed ? false : undefined,
+      });
+      const img = new window.Image();
+      img.decoding = "async";
+      img.referrerPolicy = "no-referrer";
+      img.src = nextResponsive.src;
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [slides, safeIndex, tabHidden, paused, autoRotateMs, cfBypassed]);
 
   const rawSrc = candidates[srcIdx] ?? "";
   const responsiveHero = useMemo(

@@ -127,9 +127,7 @@ export const MovieCard = memo(function MovieCard({
 
   const { ref: cardRef, isInView } = useViewportPrefetch<HTMLAnchorElement>({
     priority,
-    kind: "movie",
-    slug: movie.slug,
-    coverUrl: currentSrc,
+    prefetchMetadata: false,
   });
 
   useEffect(() => {
@@ -204,7 +202,6 @@ export const MovieCard = memo(function MovieCard({
           <div aria-hidden className="pointer-events-none size-full bg-muted/60" />
         )}
         <div className="pointer-events-none absolute inset-0 bg-card-fade" />
-        <div aria-hidden className="ms-poster-sheen pointer-events-none absolute inset-0" />
         <div className="pointer-events-none absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-background/85 px-1.5 py-0.5 text-[11px] font-semibold sm:left-2 sm:top-2 sm:text-xs">
           <Star className="size-3 fill-gold text-gold" /> {movie.rating.toFixed(1)}
         </div>

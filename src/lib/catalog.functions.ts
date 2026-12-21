@@ -32,8 +32,8 @@ import {
   type SeriesCardItem,
 } from "./catalog";
 
-const ROW_CAP = 14;
-const HOMEPAGE_CATEGORY_ROWS_CAP = 10;
+const ROW_CAP = 10;
+const HOMEPAGE_CATEGORY_ROWS_CAP = 6;
 
 async function assertTranslatedAccess(contextLabel: string): Promise<void> {
   const { assertProviderAccessForCurrentRequest } = await import("./content-preference.server");
@@ -675,8 +675,23 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
       };
     }
     const { catalogCache } = await import("./cache.server");
+    const slimCard = (m: Movie, keepFullDescription = false): Movie => ({
+      ...m,
+      description:
+        keepFullDescription || m.description.length <= 160
+          ? m.description
+          : `${m.description.slice(0, 157).trimEnd()}…`,
+      cast_members: [],
+      cast_details: [],
+      crew: {},
+      director: "",
+      stills_url: "",
+      trailer_url: "",
+    });
+    const slimList = (list: Movie[]) => list.map((m) => slimCard(m, false));
+
     const payload = await catalogCache.getOrLoad(
-      `catalog:homepage:v6:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `catalog:homepage:v7:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),
@@ -688,10 +703,9 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         const trendingList = by((m) => hasCategory(m, "trending"));
         const effectiveTrending =
           trendingList.length > 0 ? trendingList : sorted((a, b) => b.rating - a.rating);
-        const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP).slice(
-          0,
-          HOMEPAGE_CATEGORY_ROWS_CAP,
-        );
+        const categoryRows = groupMoviesByYocinemaCategories(movies, genres, ROW_CAP)
+          .slice(0, HOMEPAGE_CATEGORY_ROWS_CAP)
+          .map((row) => ({ ...row, movies: slimList(row.movies) }));
 
         const vjCounts = new Map<string, { name: string; totalCount: number }>();
         for (const m of movies) {
@@ -704,9 +718,9 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         }
         const topVjs = [...vjCounts.values()]
           .sort((a, b) => b.totalCount - a.totalCount || a.name.localeCompare(b.name))
-          .slice(0, 14);
+          .slice(0, 12);
 
-        const explicitFeatured = movies.filter((m) => m.is_featured).slice(0, 8);
+        const explicitFeatured = movies.filter((m) => m.is_featured).slice(0, 6);
         const featuredList: Movie[] = [...explicitFeatured];
         if (featuredList.length < 2) {
           const seen = new Set(featuredList.map((m) => m.id));
@@ -714,26 +728,29 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
             if (seen.has(candidate.id)) continue;
             seen.add(candidate.id);
             featuredList.push(candidate);
-            if (featuredList.length >= 6) break;
+            if (featuredList.length >= 5) break;
           }
         }
+        const slimFeaturedList = featuredList.map((m) => slimCard(m, true));
 
         const hasCategoryRows = categoryRows.length > 0;
 
         return {
-          featured: featuredList[0] ?? movies[0] ?? null,
-          featuredList,
-          trending: effectiveTrending,
-          latest: sorted(
-            (a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at),
+          featured: slimFeaturedList[0] ?? (movies[0] ? slimCard(movies[0], true) : null),
+          featuredList: slimFeaturedList,
+          trending: slimList(effectiveTrending),
+          latest: slimList(
+            sorted(
+              (a, b) => b.release_year - a.release_year || b.created_at.localeCompare(a.created_at),
+            ),
           ),
-          most: sorted((a, b) => b.view_count - a.view_count),
-          action: hasCategoryRows ? [] : by((m) => hasGenre(m, "action")),
-          comedy: hasCategoryRows ? [] : by((m) => hasGenre(m, "comedy")),
-          romance: hasCategoryRows ? [] : by((m) => hasGenre(m, "romance")),
-          horror: hasCategoryRows ? [] : by((m) => hasGenre(m, "horror")),
-          african: by((m) => hasCategory(m, "african")),
-          recommended: sorted((a, b) => b.rating - a.rating),
+          most: slimList(sorted((a, b) => b.view_count - a.view_count)),
+          action: hasCategoryRows ? [] : slimList(by((m) => hasGenre(m, "action"))),
+          comedy: hasCategoryRows ? [] : slimList(by((m) => hasGenre(m, "comedy"))),
+          romance: hasCategoryRows ? [] : slimList(by((m) => hasGenre(m, "romance"))),
+          horror: hasCategoryRows ? [] : slimList(by((m) => hasGenre(m, "horror"))),
+          african: slimList(by((m) => hasCategory(m, "african"))),
+          recommended: slimList(sorted((a, b) => b.rating - a.rating)),
           categoryRows,
           topVjs,
           totalCount: movies.length,
