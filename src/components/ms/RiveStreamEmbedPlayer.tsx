@@ -328,7 +328,8 @@ export function RiveStreamEmbedPlayer({
         doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.(),
       ).catch(() => {});
     }
-    void router.navigate({ to: backTo });
+    const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
+    void router.navigate({ href: safeTarget, replace: true });
   }, [backTo, router]);
 
   const handleRetry = useCallback(() => {
@@ -357,8 +358,8 @@ export function RiveStreamEmbedPlayer({
       data-ms-ui="rivestream-player"
       data-fullscreen={effectiveFullscreen ? "true" : "false"}
       className={cn(
-        "fixed inset-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none",
-        pseudoFullscreen && "z-50",
+        "fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none",
+        pseudoFullscreen && "z-[9999]",
       )}
     >
       {/* Top MovieStream header bar (stays above iframe without obstructing bottom controls) */}
@@ -368,7 +369,7 @@ export function RiveStreamEmbedPlayer({
             type="button"
             onClick={handleBack}
             aria-label="Back"
-            className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 sm:size-10"
+            className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-95 sm:size-10"
           >
             <ArrowLeft className="size-5" />
           </button>

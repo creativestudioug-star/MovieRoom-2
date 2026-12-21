@@ -1,6 +1,7 @@
 import { useRouter } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
+import { popPreviousBrowseLocation } from "@/lib/nav-history";
 import { cn } from "@/lib/utils";
 
 export function PageBackButton({
@@ -14,12 +15,14 @@ export function PageBackButton({
 }) {
   const router = useRouter();
 
-  function handleBack() {
-    if (typeof window !== "undefined" && window.history.length > 1) {
-      router.history.back();
-      return;
-    }
-    void router.navigate({ to: fallbackTo });
+  function handleBack(e: MouseEvent<HTMLButtonElement>) {
+    e.stopPropagation();
+    const currentHref =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    const target = popPreviousBrowseLocation(currentHref, fallbackTo);
+    void router.navigate({ href: target });
   }
 
   return (
@@ -29,7 +32,7 @@ export function PageBackButton({
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-surface/90 text-foreground transition-colors hover:border-primary/60 hover:bg-accent hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:size-11",
+        "inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface/90 text-foreground transition hover:border-primary/60 hover:bg-accent hover:text-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:size-11",
         className,
       )}
     >

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, type MouseEvent } from "react";
 import { useRouter } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { popPreviousBrowseLocation } from "@/lib/nav-history";
 import { cn } from "@/lib/utils";
 
 interface BackButtonProps {
@@ -27,32 +28,19 @@ export function BackButton({
   className,
 }: BackButtonProps) {
   const router = useRouter();
-  const fallbackTimerRef = useRef<number | undefined>(undefined);
 
-  useEffect(() => {
-    return () => {
-      if (fallbackTimerRef.current !== undefined) {
-        window.clearTimeout(fallbackTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleBack = useCallback(() => {
-    const beforePath = window.location.pathname + window.location.search + window.location.hash;
-
-    if (router.history.canGoBack()) {
-      router.history.back();
-      window.clearTimeout(fallbackTimerRef.current);
-      fallbackTimerRef.current = window.setTimeout(() => {
-        const currentPath = window.location.pathname + window.location.search + window.location.hash;
-        if (currentPath === beforePath) {
-          void router.navigate({ to: fallbackTo, replace: true });
-        }
-      }, 150);
-    } else {
-      void router.navigate({ to: fallbackTo, replace: true });
-    }
-  }, [fallbackTo, router]);
+  const handleBack = useCallback(
+    (e: MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      const currentHref =
+        typeof window !== "undefined"
+          ? `${window.location.pathname}${window.location.search}`
+          : "/";
+      const target = popPreviousBrowseLocation(currentHref, fallbackTo);
+      void router.navigate({ href: target });
+    },
+    [fallbackTo, router],
+  );
 
   return (
     <Button
@@ -63,7 +51,7 @@ export function BackButton({
       aria-label={label}
       title={label}
       className={cn(
-        "size-10 rounded-full bg-background/60 text-foreground shadow-sm hover:bg-foreground/20 [&_svg]:size-5",
+        "size-10 cursor-pointer rounded-full bg-background/60 text-foreground shadow-sm transition hover:bg-foreground/20 active:scale-95 [&_svg]:size-5",
         className,
       )}
     >

@@ -127,6 +127,7 @@ export function VideoPlayer({
   nextHref,
   preview,
   backTo = "/",
+  onBack,
   watchUrl,
   downloadTarget,
   directDownload,
@@ -169,6 +170,8 @@ export function VideoPlayer({
   /** Optional arbitrary link for "Up next" (used by YoCinema Axis TV episodes). */
   nextHref?: { label: string; href: string } | undefined;
   backTo?: string | undefined;
+  /** Optional custom callback for inline players (e.g. closing an overlay player on the same route). */
+  onBack?: (() => void) | undefined;
   /** Exact watch route URL used by Picture-in-Picture mini-player to return to this video. */
   watchUrl?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
@@ -189,7 +192,8 @@ export function VideoPlayer({
   const video = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hideTimer = useRef<number | undefined>(undefined);
-  const backFallbackTimer = useRef<number | undefined>(undefined);
+  const backInFlightRef = useRef(false);
+  const backResetTimer = useRef<number | undefined>(undefined);
   const retryTimer = useRef<number | undefined>(undefined);
   const stallTimer = useRef<number | undefined>(undefined);
   const bufferingDelayTimer = useRef<number | undefined>(undefined);
@@ -1688,7 +1692,7 @@ export function VideoPlayer({
   }, [activeSrc]);
 
   useEffect(() => () => {
-    window.clearTimeout(backFallbackTimer.current);
+    window.clearTimeout(backResetTimer.current);
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
     window.clearTimeout(bufferingDelayTimer.current);
@@ -1737,25 +1741,41 @@ export function VideoPlayer({
     setReloadNonce((n) => n + 1);
   }, []);
 
-  const handleBack = useCallback(async (e?: MouseEvent<HTMLButtonElement>) => {
+  const handleBack = useCallback((e?: MouseEvent<HTMLButtonElement>) => {
     e?.stopPropagation();
+    if (backInFlightRef.current) return;
+    backInFlightRef.current = true;
+    window.clearTimeout(backResetTimer.current);
+    backResetTimer.current = window.setTimeout(() => {
+      backInFlightRef.current = false;
+    }, 800);
+
     save(true);
+    window.clearTimeout(retryTimer.current);
+    window.clearTimeout(stallTimer.current);
+    window.clearTimeout(bufferingDelayTimer.current);
+    window.clearTimeout(networkStallTimer.current);
+    window.clearTimeout(persistentStallTimer.current);
+    window.clearTimeout(longBufferingTimer.current);
+    window.clearTimeout(sourceRefreshTimer.current);
     video.current?.pause();
-    await exitAllFullscreen();
-    const beforePath = window.location.pathname + window.location.search;
-    if (router.history.canGoBack()) {
-      router.history.back();
-      window.clearTimeout(backFallbackTimer.current);
-      backFallbackTimer.current = window.setTimeout(() => {
-        const currentPath = window.location.pathname + window.location.search;
-        if (currentPath === beforePath) {
-          void router.navigate({ to: backTo, replace: true });
-        }
-      }, 150);
-    } else {
-      void router.navigate({ to: backTo, replace: true });
+    if (hlsRef.current) {
+      try {
+        hlsRef.current.stopLoad();
+      } catch {
+        // Ignore HLS stop errors
+      }
     }
-  }, [backTo, exitAllFullscreen, router, save]);
+    void exitAllFullscreen();
+
+    if (onBack) {
+      onBack();
+      return;
+    }
+
+    const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
+    void router.navigate({ href: safeTarget, replace: true });
+  }, [backTo, exitAllFullscreen, onBack, router, save]);
 
   const scheduleAutoHide = useCallback(() => {
     window.clearTimeout(hideTimer.current);
@@ -2138,7 +2158,7 @@ export function VideoPlayer({
         "ms-player-root overflow-hidden bg-black select-none touch-manipulation",
         pseudoFull
           ? "fixed inset-0 z-[9999] h-[100dvh] w-[100vw] max-w-none rounded-none"
-          : "relative h-[100dvh] w-full max-w-full rounded-none",
+          : "fixed inset-0 z-[60] h-[100dvh] w-full max-w-full rounded-none",
         !showUi && !locked && "cursor-none",
       )}
     >
@@ -2805,6 +2825,8 @@ export function VideoPlayer({
 
       {/* Top bar (respects iPhone notch / Dynamic Island / landscape safe-area insets) */}
       <div
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
         className={cn(
           "ms-player-safe-top absolute inset-x-0 top-0 z-20 flex items-center gap-2 bg-gradient-to-b from-black/90 via-black/45 to-transparent pb-6 transition-opacity duration-200 sm:gap-4",
           showUi ? "opacity-100" : "pointer-events-none opacity-0",
@@ -2814,7 +2836,7 @@ export function VideoPlayer({
           type="button"
           onClick={handleBack}
           aria-label="Back"
-          className="flex size-11 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 active:bg-white/20"
+          className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full text-white transition hover:bg-white/15 active:scale-95 active:bg-white/20"
         >
           <ArrowLeft className="size-5 sm:size-6" />
         </button>

@@ -165,7 +165,7 @@ export function SubscriptionRequiredModal({
               size="lg"
               className="w-full text-muted-foreground hover:text-foreground"
             >
-              <Link to={backTo}>Maybe Later</Link>
+              <Link to={backTo} replace>Maybe Later</Link>
             </Button>
           )}
         </div>
@@ -179,14 +179,16 @@ export function Paywall({
   title,
   backTo = "/",
   variant = "preview-ended",
+  onMaybeLater,
 }: {
   backdrop?: string;
   title: string;
   backTo?: string;
   variant?: PaywallVariant;
+  onMaybeLater?: () => void;
 }) {
   return (
-    <div className="relative flex min-h-[100dvh] flex-col items-center justify-center overflow-hidden bg-background p-4 sm:p-6">
+    <div className="fixed inset-0 z-[60] flex min-h-[100dvh] flex-col items-center justify-center overflow-y-auto bg-background p-4 sm:p-6">
       {backdrop && (
         <img
           src={toCdnAssetUrl(backdrop)}
@@ -208,7 +210,12 @@ export function Paywall({
         )}
       >
         <LogoMark className="mb-5 size-11" />
-        <SubscriptionRequiredModal title={title} backTo={backTo} variant={variant} />
+        <SubscriptionRequiredModal
+          title={title}
+          backTo={backTo}
+          variant={variant}
+          onMaybeLater={onMaybeLater}
+        />
       </div>
     </div>
   );
@@ -229,7 +236,7 @@ export function PlayerLoading({
   onCancel?: (() => void) | undefined;
 } = {}) {
   return (
-    <div className="relative flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-black text-white select-none">
+    <div className="fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col justify-between overflow-hidden bg-black text-white select-none">
       {backdrop ? (
         <img
           src={toCdnAssetUrl(backdrop)}
@@ -255,15 +262,16 @@ export function PlayerLoading({
             type="button"
             onClick={onCancel}
             aria-label="Back"
-            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95"
           >
             <ArrowLeft className="size-5 sm:size-6" />
           </button>
         ) : backTo ? (
           <Link
             to={backTo}
+            replace
             aria-label="Back"
-            className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white transition-colors hover:bg-white/20 active:scale-95"
           >
             <ArrowLeft className="size-5 sm:size-6" />
           </Link>

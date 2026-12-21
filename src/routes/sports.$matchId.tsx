@@ -112,6 +112,7 @@ function SportsMatchPage() {
         subtitle={match ? `${match.league} · ${matchTitle}` : undefined}
         poster={activeClip.cover}
         backTo={`/sports/${encodeURIComponent(matchId)}`}
+        onBack={() => setActiveClip(null)}
         telemetryContext={{ provider: "live", mediaType: "live" }}
       />
     );
@@ -128,6 +129,7 @@ function SportsMatchPage() {
               : "Live Sports Stream"
           }
           backTo={`/sports/${encodeURIComponent(matchId)}`}
+          onMaybeLater={() => setWatchingLive(false)}
           variant={liveRes.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
         />
       );
@@ -149,6 +151,7 @@ function SportsMatchPage() {
           subtitle={`${liveRes.match.league}${liveRes.match.timeDesc ? ` · ${liveRes.match.timeDesc}` : ""}`}
           isLive
           backTo={`/sports/${encodeURIComponent(matchId)}`}
+          onBack={() => setWatchingLive(false)}
           preview={previewConfig}
           onSourceExpired={() => setLiveRefreshNonce((n) => n + 1)}
           telemetryContext={{ provider: "live", mediaType: "live" }}

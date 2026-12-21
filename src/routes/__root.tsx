@@ -30,6 +30,7 @@ import {
   useAdShieldState,
 } from "@/lib/ad-shield-store";
 import { installSiteAdBlocker } from "@/lib/site-ad-blocker";
+import { isBareChromePath, recordBrowseLocation } from "@/lib/nav-history";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
 
@@ -465,23 +466,22 @@ function SiteAdBlockerHost() {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
-  const pathname = useRouterState({
-    select: (s) => (s.resolvedLocation ?? s.location).pathname,
+  const { pathname, activePathname, resolvedHref } = useRouterState({
+    select: (s) => {
+      const resolved = s.resolvedLocation ?? s.location;
+      return {
+        pathname: resolved.pathname,
+        activePathname: s.location.pathname,
+        resolvedHref: `${resolved.pathname}${resolved.searchStr ?? ""}`,
+      };
+    },
   });
-  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
-    setHydrated(true);
-  }, []);
+    recordBrowseLocation(resolvedHref);
+  }, [resolvedHref]);
 
-  const isMaintenanceRoute =
-    pathname === "/maintenance" || pathname.startsWith("/maintenance/");
-  const isChooseCatalogueRoute =
-    pathname === "/choose-catalogue" || pathname.startsWith("/choose-catalogue/");
-  const bare =
-    isMaintenanceRoute ||
-    isChooseCatalogueRoute ||
-    (hydrated && (pathname.startsWith("/watch") || pathname.startsWith("/admin")));
+  const bare = isBareChromePath(pathname) || isBareChromePath(activePathname);
 
   useEffect(() => {
     void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
@@ -534,8 +534,8 @@ function RootComponent() {
             <Outlet />
           </main>
           {!bare && <SiteFooter />}
-          {!isMaintenanceRoute && !isChooseCatalogueRoute && <WhatsAppCommunityPopup />}
-          {!isMaintenanceRoute && !isChooseCatalogueRoute && <PromoWelcomePopup />}
+          {!bare && <WhatsAppCommunityPopup />}
+          {!bare && <PromoWelcomePopup />}
           <FloatingMiniPlayer />
           <Toaster richColors position="top-center" />
         </MiniPlayerProvider>

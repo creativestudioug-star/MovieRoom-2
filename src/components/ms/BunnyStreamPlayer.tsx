@@ -428,7 +428,8 @@ export function BunnyStreamPlayer({
         doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.(),
       ).catch(() => {});
     }
-    void router.navigate({ to: backTo });
+    const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
+    void router.navigate({ href: safeTarget, replace: true });
   }, [backTo, persistProgress, router]);
 
   const handleRetry = useCallback(() => {
@@ -446,7 +447,7 @@ export function BunnyStreamPlayer({
       ref={wrapRef}
       onMouseMove={bumpHeader}
       onTouchStart={bumpHeader}
-      className="fixed inset-0 z-40 flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none"
+      className="fixed inset-0 z-[60] flex h-[100dvh] w-full flex-col overflow-hidden bg-black text-white select-none"
     >
       {/* Top Netflix-style header bar (only covers top strip, never blocks Bunny bottom controls) */}
       <div
@@ -457,13 +458,17 @@ export function BunnyStreamPlayer({
             : "opacity-0",
         )}
       >
-        <div className="pointer-events-auto flex items-center justify-between gap-3">
+        <div
+          className="pointer-events-auto flex items-center justify-between gap-3"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={handleBack}
               aria-label="Back"
-              className="inline-flex size-10 shrink-0 items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20"
+              className="inline-flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white backdrop-blur-sm transition hover:bg-white/20 active:scale-95"
             >
               <ArrowLeft className="size-5" />
             </button>
