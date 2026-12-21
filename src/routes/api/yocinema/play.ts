@@ -154,7 +154,7 @@ function buildTargetUrl(payload: PlaybackTicketPayload, audioType: "translated" 
 // - Non-zero probes (`bytes=N-`, including 6–7 MB EOF moov reads) are capped to 10 MB so the entire
 //   moov atom arrives in a single HTTP 206 round-trip instead of splitting across two proxy requests.
 export const INITIAL_RANGE_CAP_BYTES = 64 * 1024; // 64 KB fast header probe at byte 0
-export const STREAM_RANGE_CAP_BYTES = 2 * 1024 * 1024; // 2 MB progressive streaming chunks
+export const STREAM_RANGE_CAP_BYTES = 10 * 1024 * 1024; // 10 MB fits 6–7 MB EOF moov atoms in a single HTTP 206 round-trip
 const UPSTREAM_CDN_TIMEOUT_MS = 20_000;
 
 export function isHlsPlaylistUrl(rawUrl: string | null | undefined): boolean {

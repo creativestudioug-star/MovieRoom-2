@@ -161,11 +161,6 @@ const KNOWN_MUNOWATCH_CDN_ORIGINS = [
   "https://munotek-vault.b-cdn.net",
   "https://munotech3.b-cdn.net",
   "https://lunoluno.b-cdn.net",
-  "https://nkuba.b-cdn.net",
-  "https://yuti.b-cdn.net",
-  "https://munotech.b-cdn.net",
-  "https://harvetz.b-cdn.net",
-  "https://munotek.b-cdn.net",
 ] as const;
 
 /** Pre-opens DNS + TCP + TLS to the active storage and top streaming CDN origins before stream resolution completes. */

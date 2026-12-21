@@ -1608,7 +1608,7 @@ export async function getAxisStream(params: {
           : `/api/movie/${encodeURIComponent(cleanPath)}`;
       const raw = await axisFetchJson<Record<string, unknown>>(endpoint, {
         retries: 1,
-        timeoutMs: 12_000,
+        timeoutMs: 8_000,
       });
       const qualities = (Array.isArray(raw["qualities"]) ? raw["qualities"] : [])
         .map(normalizeQuality)

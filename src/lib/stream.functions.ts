@@ -422,15 +422,28 @@ export const getStream = createServerFn({ method: "POST" })
     const streamStartedAt = Date.now();
     const [
       { supabaseAdmin },
-      { verifyActiveSubscription, getRemainingPreviewSeconds },
+      {
+        verifyActiveSubscription,
+        getRemainingPreviewSeconds,
+        peekCachedActiveSubscription,
+        primePreviewGateCache,
+      },
     ] = await Promise.all([
       import("@/integrations/supabase/client.server"),
       import("./access.server"),
     ]);
 
-    // Start read-only subscription & preview checks immediately in parallel with stream lookup
-    const accessPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
-    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+    // Start read-only subscription & preview checks immediately in parallel with stream lookup.
+    // When a paid/admin user already has a warm L1 subscription hit, skip the unnecessary
+    // free_previews DB query completely.
+    const cachedAccess = peekCachedActiveSubscription(context.userId);
+    const accessPromise = cachedAccess
+      ? Promise.resolve(cachedAccess)
+      : verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewPromise = cachedAccess?.hasUnlimitedAccess
+      ? Promise.resolve(FREE_PREVIEW_SECONDS)
+      : getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+    const isCachedAdmin = cachedAccess?.reason === "admin";
 
     // Resolve slug or ID & published state in parallel with subscription, preview, media_sources, and watch_history checks
     let resolvedMovieId: string | null = "movieId" in data ? data.movieId : null;
@@ -510,16 +523,17 @@ export const getStream = createServerFn({ method: "POST" })
             .eq("movie_id", resolvedMovieId)
             .maybeSingle(),
         ).catch(() => ({ data: null })),
-        new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+        new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 180)),
       ]);
-      const unpublishedModPromise = !HIDE_MUNOWATCH_CATALOG
-        ? import("./unpublished-movies.server")
-            .then(async (m) => ({
-              snap: await m.getUnpublishedMoviesSnapshot(),
-              isLiveMovieUnpublished: m.isLiveMovieUnpublished,
-            }))
-            .catch(() => null)
-        : Promise.resolve(null);
+      const unpublishedModPromise =
+        !HIDE_MUNOWATCH_CATALOG && !isCachedAdmin
+          ? import("./unpublished-movies.server")
+              .then(async (m) => ({
+                snap: await m.getUnpublishedMoviesSnapshot(),
+                isLiveMovieUnpublished: m.isLiveMovieUnpublished,
+              }))
+              .catch(() => null)
+          : Promise.resolve(null);
       const [acc, prev, bundle, histRes, liveHit, unpublishedData] = await Promise.all([
         accessPromise,
         previewPromise,
@@ -573,14 +587,15 @@ export const getStream = createServerFn({ method: "POST" })
             })
             .catch(() => null)
         : Promise.resolve(null);
-      const unpublishedModPromise = !HIDE_MUNOWATCH_CATALOG
-        ? import("./unpublished-movies.server")
-            .then(async (m) => ({
-              snap: await m.getUnpublishedMoviesSnapshot(),
-              isLiveMovieUnpublished: m.isLiveMovieUnpublished,
-            }))
-            .catch(() => null)
-        : Promise.resolve(null);
+      const unpublishedModPromise =
+        !HIDE_MUNOWATCH_CATALOG && !isCachedAdmin
+          ? import("./unpublished-movies.server")
+              .then(async (m) => ({
+                snap: await m.getUnpublishedMoviesSnapshot(),
+                isLiveMovieUnpublished: m.isLiveMovieUnpublished,
+              }))
+              .catch(() => null)
+          : Promise.resolve(null);
       const [acc, prev, bundle, liveResolved, unpublishedData] = await Promise.all([
         accessPromise,
         previewPromise,
@@ -597,13 +612,15 @@ export const getStream = createServerFn({ method: "POST" })
         resolvedMovieId = movieMeta.id;
         srcRes = { data: bundle.mediaSource };
         historyRes = await Promise.race([
-          supabaseAdmin
-            .from("watch_history")
-            .select("position_seconds, duration_seconds")
-            .eq("user_id", context.userId)
-            .eq("movie_id", resolvedMovieId)
-            .maybeSingle(),
-          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 450)),
+          Promise.resolve(
+            supabaseAdmin
+              .from("watch_history")
+              .select("position_seconds, duration_seconds")
+              .eq("user_id", context.userId)
+              .eq("movie_id", resolvedMovieId)
+              .maybeSingle(),
+          ).catch(() => ({ data: null })),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 180)),
         ]);
       } else if (liveResolved) {
         isLiveMunowatchTarget = true;
@@ -650,7 +667,7 @@ export const getStream = createServerFn({ method: "POST" })
               .eq("episode_id", episodeId!)
               .maybeSingle(),
           ).catch(() => ({ data: null })),
-          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 180)),
         ]),
         liveEpPromise,
       ]);
@@ -738,6 +755,12 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!premium && (previewRemaining ?? 0) <= 0) {
       return { ok: false, reason: "preview-used" };
+    }
+
+    // Prime the short-lived (<=3s) startup burst cache for eligible free-preview users so the
+    // browser's immediate Range probe to `/api/munowatch/play` avoids repeating 4 DB queries.
+    if (!premium && previewRemaining !== null && previewRemaining > 0) {
+      primePreviewGateCache(context.userId, previewRemaining, false);
     }
 
     const src = srcRes.data;

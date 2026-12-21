@@ -992,7 +992,7 @@ export function VideoPlayer({
           reportPlaybackFailureRef.current(
             activeSrc,
             "first_frame_timeout",
-            "Video metadata loaded but initial frames stalled for 12s; failing over to backup source.",
+            "Video metadata loaded but initial frames stalled; failing over to backup source.",
           );
           setFallbackIndex(nextFallbackIdx);
           return;
@@ -1009,7 +1009,7 @@ export function VideoPlayer({
           "first_frame_timeout",
           "Video loaded metadata but couldn't buffer initial frames. Check your connection and try again.",
         );
-      }, 12_000);
+      }, hasMoreFallbacks() ? 7_000 : 10_000);
     };
 
     const seek = () => {
@@ -1019,11 +1019,6 @@ export function VideoPlayer({
         playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
       }
       syncNativeAudioTracksRef.current(v);
-      // Once container metadata is parsed, let the browser progressively buffer ahead smoothly
-      // during playback without pre-downloading the full file before metadata arrived.
-      if (!isHls && v.preload !== "auto") {
-        v.preload = "auto";
-      }
       if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
         try {
           v.currentTime = resumeTarget;
@@ -1088,6 +1083,7 @@ export function VideoPlayer({
       );
     };
 
+    const initialStartupTimeoutMs = hasMoreFallbacks() ? 5_000 : 8_000;
     stallTimer.current = window.setTimeout(() => {
       if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
         return;
@@ -1097,12 +1093,10 @@ export function VideoPlayer({
         armFirstFrameWatchdog();
         return;
       }
-      // 1.5–2.2 GB non-faststart MP4s can carry 5–7 MB EOF moov atoms that take >6s on mobile links.
-      // Allow up to 22s when actively loading bytes so we never abort a healthy direct CDN download.
-      const activelyDownloading =
-        receivedProgress ||
-        video.current.buffered.length > 0 ||
-        video.current.networkState === HTMLMediaElement.NETWORK_LOADING;
+      // Only treat as actively downloading when bytes have actually arrived (progress event or
+      // buffered ranges). Do NOT use networkState === NETWORK_LOADING because a hung/blocked
+      // socket stays NETWORK_LOADING with 0 bytes received and would delay failover unnecessarily.
+      const activelyDownloading = receivedProgress || video.current.buffered.length > 0;
       if ((activelyDownloading && !isHls) || !hasMoreFallbacks()) {
         stallTimer.current = window.setTimeout(() => {
           if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
@@ -1114,16 +1108,16 @@ export function VideoPlayer({
           }
           handleStartupTimeout(
             "startup_timeout",
-            "Stream took longer than 22 seconds to deliver video metadata.",
+            "Stream took too long to deliver video metadata.",
           );
-        }, 12_000);
+        }, 10_000);
         return;
       }
       handleStartupTimeout(
         "startup_timeout",
-        "CDN failed to deliver metadata within 10 seconds; failing over to authorized backup source.",
+        "CDN failed to deliver bytes within 5 seconds; failing over to authorized backup source.",
       );
-    }, 10_000);
+    }, initialStartupTimeoutMs);
 
     if (isHls && !nativeHlsSupported) {
       let localHls: Hls | null = null;
@@ -1135,7 +1129,7 @@ export function VideoPlayer({
         .then((HlsLib) => {
           if (cancelled || !video.current) return;
           if (!HlsLib.isSupported()) {
-            v.preload = "metadata";
+            v.preload = "auto";
             v.src = activeSrc;
             v.addEventListener("loadedmetadata", seek, { once: true });
             attemptPlayWithAudioRef.current(v, "hls_fallback");
@@ -1150,7 +1144,7 @@ export function VideoPlayer({
             capLevelToPlayerSize: true,
             startFragPrefetch: true,
             progressive: true,
-            testBandwidth: true,
+            testBandwidth: false,
             // Start fast on a lighter rendition so first frame renders quickly, then ABR scales up to HD
             abrEwmaDefaultEstimate: constrained ? 250_000 : 500_000,
             abrEwmaFastLive: 3,
@@ -1324,9 +1318,9 @@ export function VideoPlayer({
     }
 
     // Native MP4 (progressive HTTP Range streaming) or Safari native HLS — zero hls.js download.
-    // Use preload="metadata" + play() so the browser only fetches the container header + initial
-    // playable frames and streams subsequent Range chunks progressively as the video plays.
-    v.preload = "metadata";
+    // Use preload="auto" so the browser immediately pipelines initial playable frames right after
+    // reading the container moov atom (critical for large non-faststart MP4s with EOF moov atoms).
+    v.preload = "auto";
     v.src = activeSrc;
     logPlaybackStage({
       stage: "source_attached",
@@ -2191,7 +2185,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
-        preload="metadata"
+        preload="auto"
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}

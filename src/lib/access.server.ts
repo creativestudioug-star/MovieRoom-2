@@ -84,6 +84,23 @@ export function invalidateActiveSubscriptionCache(userId: string): void {
   activeSubscriptionCache.delete(userId);
 }
 
+/**
+ * Synchronous L1 cache peek for confirmed active/admin subscriptions.
+ * Returns null under Vitest or when not cached so callers fall back to full DB verification.
+ */
+export function peekCachedActiveSubscription(userId: string): SubscriptionVerification | null {
+  if (typeof process !== "undefined" && Boolean(process.env["VITEST"])) {
+    return null;
+  }
+  const cached = activeSubscriptionCache.get(userId);
+  if (!cached) return null;
+  if (Date.now() < cached.expiresAtMs) {
+    return cached.result;
+  }
+  activeSubscriptionCache.delete(userId);
+  return null;
+}
+
 function cacheUnlimitedSubscription(userId: string, result: SubscriptionVerification, nowMs: number): void {
   if (!result.hasUnlimitedAccess) return;
   let ttlMs = ACTIVE_SUB_CACHE_TTL_MS;
@@ -420,6 +437,35 @@ export function invalidatePreviewGateCache(userId: string): void {
 export function clearPreviewGateCache(): void {
   previewGateCache.clear();
   activeSubscriptionCache.clear();
+}
+
+/**
+ * Primes the short-lived (<=3s) startup burst cache right after `getStream` verifies
+ * free-preview eligibility so the browser's immediate Range request to `/api/munowatch/play`
+ * does not repeat 4 identical Supabase queries milliseconds later.
+ * Never primes when remaining <= PREVIEW_GATE_SAFE_MARGIN_SECONDS (10s) or under Vitest.
+ */
+export function primePreviewGateCache(
+  userId: string,
+  remaining: number,
+  unlimited = false,
+): void {
+  if (typeof process !== "undefined" && Boolean(process.env["VITEST"])) return;
+  if (!unlimited && remaining <= PREVIEW_GATE_SAFE_MARGIN_SECONDS) return;
+  const nowMs = Date.now();
+  const ttlMs = unlimited
+    ? 5_000
+    : Math.min(3_000, (remaining - PREVIEW_GATE_SAFE_MARGIN_SECONDS) * 1_000);
+  if (ttlMs < 500) return;
+  if (previewGateCache.size >= PREVIEW_GATE_MAX_ENTRIES) {
+    const oldestKey = previewGateCache.keys().next().value;
+    if (oldestKey !== undefined) previewGateCache.delete(oldestKey);
+  }
+  previewGateCache.set(userId, {
+    unlimited,
+    remaining,
+    expiresAt: nowMs + ttlMs,
+  });
 }
 
 /**

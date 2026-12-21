@@ -226,7 +226,7 @@ function WatchEpisode() {
     );
   }
 
-  if ((!ep.data && ep.isLoading) || stream.isLoading) {
+  if (stream.isLoading || (!stream.data?.ok && !ep.data && ep.isLoading)) {
     return (
       <PlayerLoading
         backdrop={ep.data?.thumbnail_url || ep.data?.series?.backdrop_url || ep.data?.series?.poster_url}
@@ -238,8 +238,16 @@ function WatchEpisode() {
     );
   }
   const e = ep.data;
-  if (!e || !e.series) return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
   const s = stream.data;
+  const seriesSlug = e?.series?.slug;
+  const backTo = seriesSlug ? `/series/${seriesSlug}` : "/series";
+  const seriesTitle = e?.series?.title || "Episode";
+  const epSubtitle = e ? `S${e.season_number} E${e.episode_number} · ${e.title}` : undefined;
+  const poster = toCdnAssetUrl(e?.thumbnail_url || e?.series?.backdrop_url);
+
+  if (!s?.ok && (!e || !e.series) && !ep.isLoading) {
+    return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
+  }
   if (!s || stream.error) {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
@@ -257,9 +265,13 @@ function WatchEpisode() {
             {stream.isFetching ? "Retrying…" : "Try again"}
           </Button>
           <Button asChild variant="glass">
-            <Link to="/series/$slug" params={{ slug: e.series.slug }}>
-              Back to series
-            </Link>
+            {seriesSlug ? (
+              <Link to="/series/$slug" params={{ slug: seriesSlug }}>
+                Back to series
+              </Link>
+            ) : (
+              <Link to="/series">Back to series</Link>
+            )}
           </Button>
         </div>
       </div>
@@ -268,9 +280,9 @@ function WatchEpisode() {
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
       <Paywall
-        title={e.series.title}
-        backdrop={e.series.backdrop_url}
-        backTo={`/series/${e.series.slug}`}
+        title={seriesTitle}
+        backdrop={e?.series?.backdrop_url ?? null}
+        backTo={backTo}
         variant={s.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
       />
     );
@@ -297,17 +309,21 @@ function WatchEpisode() {
             </Button>
           )}
           <Button asChild variant="glass">
-            <Link to="/series/$slug" params={{ slug: e.series.slug }}>
-              Back to series
-            </Link>
+            {seriesSlug ? (
+              <Link to="/series/$slug" params={{ slug: seriesSlug }}>
+                Back to series
+              </Link>
+            ) : (
+              <Link to="/series">Back to series</Link>
+            )}
           </Button>
         </div>
       </div>
     );
   }
 
-  const list = [...(e.series.episodes ?? [])].sort((a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number);
-  const idx = list.findIndex((x) => x.id === e.id);
+  const list = [...(e?.series?.episodes ?? [])].sort((a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number);
+  const idx = e ? list.findIndex((x) => x.id === e.id) : -1;
   const nextEp = idx >= 0 ? list[idx + 1] : undefined;
 
   const previewConfig =
@@ -323,12 +339,12 @@ function WatchEpisode() {
       <BunnyStreamPlayer
         key={id}
         embedUrl={s.embedUrl}
-        title={e.series.title}
-        subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-        poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
+        title={seriesTitle}
+        subtitle={epSubtitle}
+        poster={poster}
         startAt={s.resumePosition ?? 0}
         onProgress={save}
-        backTo={`/series/${e.series.slug}`}
+        backTo={backTo}
         downloadTarget={downloadTarget}
         preview={previewConfig}
         next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
@@ -342,15 +358,15 @@ function WatchEpisode() {
       src={s.url}
       fallbackUrl={s.fallbackUrl}
       alternateAudioSources={s.alternateAudioSources}
-      title={e.series.title}
-      subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-      poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
+      title={seriesTitle}
+      subtitle={epSubtitle}
+      poster={poster}
       startAt={pipResumeAt ?? s.resumePosition ?? 0}
       subtitleUrl={s.subtitleUrl}
       subtitleLabel={s.subtitleLabel}
       onProgress={save}
       onSourceExpired={handleSourceExpired}
-      backTo={`/series/${e.series.slug}`}
+      backTo={backTo}
       watchUrl={watchUrl}
       downloadTarget={downloadTarget}
       preview={previewConfig}

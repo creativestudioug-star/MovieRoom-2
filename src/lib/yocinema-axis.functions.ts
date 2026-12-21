@@ -498,7 +498,11 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
     const [
       { assertProviderAccessForUserId },
       { supabaseAdmin },
-      { verifyActiveSubscription, getRemainingPreviewSeconds },
+      {
+        verifyActiveSubscription,
+        getRemainingPreviewSeconds,
+        peekCachedActiveSubscription,
+      },
       axis,
     ] = await Promise.all([
       import("./content-preference.server"),
@@ -507,34 +511,25 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       import("./yocinema-axis.server"),
     ]);
 
-    // Kick off read-only subscription, preview, and unpublished checks immediately in parallel
-    // with provider verification (never touches any movie provider API until access succeeds).
-    const verificationPromise = verifyActiveSubscription(supabaseAdmin, context.userId);
-    const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, context.userId);
-    const unpublishedPromise = import("./unpublished-movies.server").then((m) =>
-      m.getUnpublishedMoviesSnapshot(),
-    );
-
-    try {
-      await assertProviderAccessForUserId(context.userId, "non_translated", {
-        requireChosen: true,
-        contextLabel: "getAxisPlaybackStreamFn",
-      });
-    } catch (err) {
-      // Swallow background promise rejections if provider access was denied
-      void verificationPromise.catch(() => null);
-      void previewPromise.catch(() => null);
-      void unpublishedPromise.catch(() => null);
-      const e = toSafeError(err);
-      return {
-        ok: false,
-        reason: "provider-error",
-        message: e.message,
-        status: e.status,
-      };
-    }
-
-    // Provider preference is strictly verified; now overlap Axis stream resolution with remaining checks
+    // Kick off subscription, preview, unpublished, provider-preference, and stream resolution
+    // in parallel; access checks are still enforced before returning any playable URL.
+    const cachedAccess = peekCachedActiveSubscription(context.userId);
+    const verificationPromise = cachedAccess
+      ? Promise.resolve(cachedAccess)
+      : verifyActiveSubscription(supabaseAdmin, context.userId);
+    const previewPromise = cachedAccess?.hasUnlimitedAccess
+      ? Promise.resolve(0)
+      : getRemainingPreviewSeconds(supabaseAdmin, context.userId);
+    const unpublishedPromise =
+      cachedAccess?.reason === "admin"
+        ? Promise.resolve(null)
+        : import("./unpublished-movies.server").then((m) => m.getUnpublishedMoviesSnapshot());
+    const providerAccessPromise = assertProviderAccessForUserId(context.userId, "non_translated", {
+      requireChosen: true,
+      contextLabel: "getAxisPlaybackStreamFn",
+    })
+      .then(() => ({ ok: true as const }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
     const streamPromise = axis
       .getAxisStream({
         detailPath: data.detailPath,
@@ -546,15 +541,27 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
       .then((value) => ({ ok: true as const, value }))
       .catch((error: unknown) => ({ ok: false as const, error }));
 
-    const [verification, rawPreviewRemaining, streamOutcome, unpublishedSnap] = await Promise.all([
-      verificationPromise,
-      previewPromise,
-      streamPromise,
-      unpublishedPromise,
-    ]);
+    const [providerOutcome, verification, rawPreviewRemaining, streamOutcome, unpublishedSnap] =
+      await Promise.all([
+        providerAccessPromise,
+        verificationPromise,
+        previewPromise,
+        streamPromise,
+        unpublishedPromise,
+      ]);
+
+    if (!providerOutcome.ok) {
+      const e = toSafeError(providerOutcome.error);
+      return {
+        ok: false,
+        reason: "provider-error",
+        message: e.message,
+        status: e.status,
+      };
+    }
 
     const isAdmin = verification.reason === "admin";
-    if (!isAdmin) {
+    if (!isAdmin && unpublishedSnap) {
       const { isAxisTitleUnpublished } = await import("./unpublished-movies.server");
       if (isAxisTitleUnpublished(data.detailPath, unpublishedSnap)) {
         return {
