@@ -420,24 +420,31 @@ export function VideoPlayer({
 
   // Omit Referer header on direct CDN <video> Range requests while VideoPlayer is active
   // (browsers ignore referrerpolicy on <video> and read the document's <meta name="referrer">).
-  // Replace the <meta> element rather than mutating its content attribute so Chromium/WebKit
-  // immediately adopt `no-referrer` during client-side SPA transitions.
+  // IMPORTANT: Never call .remove() on React/TanStack Router <HeadContent /> <meta> elements,
+  // or React crashes with `Cannot read properties of null (reading 'removeChild')` on route exit.
+  // Appending our own tagged <meta> at the end of document.head takes precedence per the HTML spec.
   useEffect(() => {
     if (typeof document === "undefined" || !document.head) return;
-    const existingAll = Array.from(document.head.querySelectorAll('meta[name="referrer"]'));
-    const prevContent = existingAll[existingAll.length - 1]?.getAttribute("content") ?? null;
-    for (const el of existingAll) el.remove();
+    const nonOwnedMetas = Array.from(
+      document.head.querySelectorAll('meta[name="referrer"]:not([data-ms-player-referrer])'),
+    );
+    const prevContent =
+      nonOwnedMetas[nonOwnedMetas.length - 1]?.getAttribute("content") ??
+      "strict-origin-when-cross-origin";
+
+    const owned = document.head.querySelectorAll('meta[data-ms-player-referrer="true"]');
+    for (const el of owned) el.remove();
+
     const fresh = document.createElement("meta");
     fresh.name = "referrer";
     fresh.content = "no-referrer";
+    fresh.setAttribute("data-ms-player-referrer", "true");
     document.head.appendChild(fresh);
+
     return () => {
-      fresh.remove();
-      if (prevContent !== null && document.head) {
-        const restored = document.createElement("meta");
-        restored.name = "referrer";
-        restored.content = prevContent;
-        document.head.appendChild(restored);
+      if (fresh.parentNode) {
+        fresh.content = prevContent;
+        fresh.parentNode.removeChild(fresh);
       }
     };
   }, []);
@@ -914,17 +921,18 @@ export function VideoPlayer({
     v.volume = volumeRef.current > 0 ? volumeRef.current : 1;
     v.muted = mutedRef.current;
 
-    // Guarantee a fresh <meta name="referrer" content="no-referrer"> node is in document.head
-    // synchronously before attaching a direct CDN URL to <video src>.
+    // Ensure our own <meta name="referrer" content="no-referrer"> is at the end of document.head
+    // before attaching a direct CDN URL to <video src>, without ever removing React-managed <meta> nodes.
     if (typeof document !== "undefined" && document.head && /^https:\/\//i.test(activeSrc)) {
-      const existingRefs = Array.from(document.head.querySelectorAll('meta[name="referrer"]'));
-      const alreadyFreshNoRef =
-        existingRefs.length === 1 && existingRefs[0]?.getAttribute("content") === "no-referrer";
-      if (!alreadyFreshNoRef) {
-        for (const el of existingRefs) el.remove();
+      const allRefs = document.head.querySelectorAll('meta[name="referrer"]');
+      const lastRef = allRefs[allRefs.length - 1];
+      if (lastRef?.getAttribute("content") !== "no-referrer") {
+        const owned = document.head.querySelectorAll('meta[data-ms-player-referrer="true"]');
+        for (const el of owned) el.remove();
         const meta = document.createElement("meta");
         meta.name = "referrer";
         meta.content = "no-referrer";
+        meta.setAttribute("data-ms-player-referrer", "true");
         document.head.appendChild(meta);
       }
     }
@@ -2164,6 +2172,7 @@ export function VideoPlayer({
   return (
     <div
       ref={wrap}
+      data-ms-ui="video-player"
       style={containerDimensions}
       onPointerDown={(e) => {
         lastPointerTypeRef.current = e.pointerType || "mouse";

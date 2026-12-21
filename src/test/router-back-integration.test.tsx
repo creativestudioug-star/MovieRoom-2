@@ -160,11 +160,73 @@ describe("Real TanStack Router Back navigation integration", () => {
       // Ensure no infinite render loop or useSyncExternalStore snapshot tearing occurred
       expect(rootRenderCount).toBeLessThan(30);
       const fatalErrors = errorSpy.mock.calls.filter(([msg]) =>
-        /getSnapshot|Maximum update depth|infinite loop/i.test(String(msg ?? "")),
+        /getSnapshot|Maximum update depth|infinite loop|removeChild/i.test(String(msg ?? "")),
       );
       expect(fatalErrors).toHaveLength(0);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  it("never deletes React-managed <meta name='referrer'> nodes when leaving a watch route", async () => {
+    // Simulate a React-managed <meta name="referrer"> in document.head (as rendered by TanStack <HeadContent />)
+    const reactManagedMeta = document.createElement("meta");
+    reactManagedMeta.name = "referrer";
+    reactManagedMeta.content = "strict-origin-when-cross-origin";
+    reactManagedMeta.setAttribute("data-testid", "react-managed-referrer");
+    document.head.appendChild(reactManagedMeta);
+
+    const routeReferrerMeta = document.createElement("meta");
+    routeReferrerMeta.name = "referrer";
+    routeReferrerMeta.content = "no-referrer";
+    routeReferrerMeta.setAttribute("data-testid", "watch-route-referrer");
+    document.head.appendChild(routeReferrerMeta);
+
+    const rootRoute = createRootRoute({ component: () => <Outlet /> });
+    const titleRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/title/$detailPath",
+      component: () => <div data-testid="title-page-after-exit">Title Page</div>,
+    });
+    const watchRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/watch/title/$detailPath",
+      component: () => (
+        <VideoPlayer
+          src="https://example.com/movie.mp4"
+          title="FRISCO KING"
+          backTo="/title/frisco-king"
+        />
+      ),
+    });
+
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([titleRoute, watchRoute]),
+      history: createMemoryHistory({ initialEntries: ["/watch/title/frisco-king"] }),
+    });
+
+    try {
+      render(<RouterProvider router={router} />);
+      await waitFor(() => {
+        expect(screen.getByText("FRISCO KING")).toBeTruthy();
+      });
+
+      // React-managed <meta> nodes must still be attached to document.head while VideoPlayer is mounted
+      expect(reactManagedMeta.parentNode).toBe(document.head);
+      expect(routeReferrerMeta.parentNode).toBe(document.head);
+
+      // Clicking Back must unmount VideoPlayer cleanly without detaching React-managed <meta> nodes
+      fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => {
+        expect(screen.getByTestId("title-page-after-exit")).toBeTruthy();
+      });
+
+      expect(reactManagedMeta.parentNode).toBe(document.head);
+      expect(routeReferrerMeta.parentNode).toBe(document.head);
+      expect(document.head.querySelector('meta[data-ms-player-referrer="true"]')).toBeNull();
+    } finally {
+      reactManagedMeta.remove();
+      routeReferrerMeta.remove();
     }
   });
 });
