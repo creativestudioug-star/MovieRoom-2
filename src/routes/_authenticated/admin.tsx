@@ -16,9 +16,7 @@ import {
   MonitorSmartphone,
   PanelLeftClose,
   PanelLeftOpen,
-  PlaySquare,
   Radio,
-  Server,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -120,8 +118,6 @@ const NAV = [
   { to: "/admin/bunny-mirror", label: "Bunny Stream Mirror", icon: CloudUpload },
   { to: "/admin/backblaze-mirror", label: "Backblaze B2 Backup", icon: HardDriveUpload },
   { to: "/admin/rivestream", label: "RiveStream Provider", icon: Tv },
-  { to: "/admin/vidsrc", label: "VidSrc Provider", icon: PlaySquare },
-  { to: "/admin/scrphd", label: "Scrp HD Provider", icon: Server },
   { to: "/admin/android-app", label: "Android App Management", icon: Smartphone },
 ] as const;
 

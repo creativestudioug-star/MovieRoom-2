@@ -1,5 +1,5 @@
 // Reactive client-side store coordinating MovieStream's built-in AdBlock Shield
-// across the root-mounted blocker engine, VidSrc Click-Shield overlays, and UI panels.
+// across the root-mounted blocker engine, player Click-Shield overlays, and UI panels.
 
 import { useSyncExternalStore } from "react";
 

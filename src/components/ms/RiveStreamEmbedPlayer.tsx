@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
   AlertTriangle,
@@ -7,7 +7,6 @@ import {
   Info,
   Maximize,
   Minimize,
-  Play,
   RefreshCw,
   SkipForward,
   WifiOff,
@@ -22,11 +21,11 @@ import {
 } from "@/lib/ad-shield-store";
 import { installParentNavigationGuard } from "@/lib/site-ad-blocker";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
-import { getCompatibleIframeSandbox } from "@/lib/vidsrc-player";
 import { cn } from "@/lib/utils";
 
 const DEFAULT_RIVESTREAM_ORIGIN = "https://www.rivestream.app";
-const DEFAULT_VIDSRC_ORIGIN = "https://vidsrc.sh";
+const RIVESTREAM_IFRAME_SANDBOX =
+  "allow-scripts allow-same-origin allow-forms allow-presentation allow-orientation-lock";
 
 type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element | null;
@@ -58,33 +57,6 @@ export function isAllowedRiveStreamClientUrl(
   }
 }
 
-export function isAllowedVidSrcClientUrl(
-  rawUrl: string | null | undefined,
-  allowedOrigin = DEFAULT_VIDSRC_ORIGIN,
-): boolean {
-  if (!rawUrl) return false;
-  try {
-    const allowed = new URL(allowedOrigin);
-    if (allowed.protocol !== "https:") return false;
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "https:" || parsed.origin !== allowed.origin) return false;
-    const moviePath = /^\/embed\/movie\/(tt\d{5,10}|\d{1,10})$/i.test(parsed.pathname);
-    const tvPath =
-      /^\/embed\/tv\/(tt\d{5,10}|\d{1,10})(?:\/\d{1,3}(?:[/-]\d{1,4})?)?$/i.test(parsed.pathname);
-    if (moviePath || tvPath) return true;
-    if (parsed.pathname === "/embed/movie" || parsed.pathname === "/embed/tv") {
-      const imdb = parsed.searchParams.get("imdb");
-      const tmdb = parsed.searchParams.get("tmdb");
-      return Boolean(
-        (imdb && /^tt\d{5,10}$/i.test(imdb)) || (tmdb && /^\d{1,10}$/.test(tmdb)),
-      );
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
 function getNativeFullscreenElement(): Element | null {
   if (typeof document === "undefined") return null;
   const doc = document as FullscreenDocument;
@@ -100,7 +72,6 @@ function fmtCountdown(sec: number): string {
 
 export type RiveStreamEmbedPlayerProps = {
   embedUrl: string | null;
-  provider?: "rivestream" | "vidsrc" | undefined;
   allowedOrigin?: string | undefined;
   modeLabel?: string | undefined;
   isResolving?: boolean | undefined;
@@ -113,9 +84,6 @@ export type RiveStreamEmbedPlayerProps = {
   onFallbackToPrimary?: (() => void) | undefined;
   primaryLabel?: string | undefined;
   next?: { label: string; episodeId: string } | undefined;
-  onProgress?: ((positionSeconds: number, durationSeconds: number, completed?: boolean) => void) | undefined;
-  onPlayerCompleted?: (() => void) | undefined;
-  supportsPlayerEvents?: boolean | undefined;
   preview?:
     | {
         remaining: number;
@@ -137,22 +105,18 @@ export type RiveStreamEmbedPlayerProps = {
  */
 export function RiveStreamEmbedPlayer({
   embedUrl,
-  provider = "rivestream",
   allowedOrigin,
   modeLabel,
   isResolving = false,
   resolveError = null,
   title,
   subtitle,
-  poster,
+  poster: _poster,
   backTo = "/",
   headerActions,
   onFallbackToPrimary,
   primaryLabel = "Primary Stream",
   next,
-  onProgress,
-  onPlayerCompleted,
-  supportsPlayerEvents,
   preview,
 }: RiveStreamEmbedPlayerProps) {
   const router = useRouter();
@@ -160,18 +124,11 @@ export function RiveStreamEmbedPlayer({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const loadTimerRef = useRef<number | undefined>(undefined);
   const accessTokenRef = useRef<string | null>(null);
-  const lastSavedProgressAtRef = useRef<number>(0);
 
   const providerName = "MovieStream Player";
   const effectiveModeLabel = modeLabel ?? providerName;
-  const effectiveAllowedOrigin =
-    allowedOrigin ?? (provider === "vidsrc" ? DEFAULT_VIDSRC_ORIGIN : DEFAULT_RIVESTREAM_ORIGIN);
-  const enablePlayerBridge =
-    provider === "vidsrc" && (supportsPlayerEvents ?? true);
-  const validUrl =
-    provider === "vidsrc"
-      ? isAllowedVidSrcClientUrl(embedUrl, effectiveAllowedOrigin)
-      : isAllowedRiveStreamClientUrl(embedUrl, effectiveAllowedOrigin);
+  const effectiveAllowedOrigin = allowedOrigin ?? DEFAULT_RIVESTREAM_ORIGIN;
+  const validUrl = isAllowedRiveStreamClientUrl(embedUrl, effectiveAllowedOrigin);
   const adShield = useAdShieldState();
   const [iframeKey, setIframeKey] = useState(0);
   const [iframeLoading, setIframeLoading] = useState(validUrl);
@@ -181,38 +138,17 @@ export function RiveStreamEmbedPlayer({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [showCrossOriginTip, setShowCrossOriginTip] = useState(false);
-  const [playerStatus, setPlayerStatus] = useState<"idle" | "playing" | "paused">("idle");
-  const playerStatusRef = useRef<"idle" | "playing" | "paused">("idle");
   const [previewLeft, setPreviewLeft] = useState<number | null>(
     preview ? Math.max(0, Math.min(FREE_PREVIEW_SECONDS, preview.remaining)) : null,
   );
   const [locked, setLocked] = useState(preview ? preview.remaining <= 0 : false);
-
-  const sandboxAttr = useMemo(
-    () => getCompatibleIframeSandbox(effectiveAllowedOrigin),
-    [effectiveAllowedOrigin],
-  );
-
-  const clickShieldActive = Boolean(
-    provider === "vidsrc" &&
-      validUrl &&
-      embedUrl &&
-      !locked &&
-      !resolveError &&
-      adShield.enabled &&
-      adShield.categories.clickShield,
-  );
-
-  useEffect(() => {
-    playerStatusRef.current = playerStatus;
-  }, [playerStatus]);
 
   // Layer 1: Always guard parent window against popups, new-tab redirects, and focus-steal hijacks
   useEffect(() => {
     if (!adShield.enabled) return;
     return installParentNavigationGuard(
       () => iframeRef.current,
-      () => playerStatusRef.current === "playing" || iframeLoaded,
+      () => iframeLoaded,
       (detail) => {
         if (detail) {
           recordAdShieldBlock(detail);
@@ -223,35 +159,16 @@ export function RiveStreamEmbedPlayer({
     );
   }, [adShield.enabled, iframeLoaded]);
 
-  const sendVidSrcCommand = useCallback(
-    (action: string, value?: number) => {
-      if (!enablePlayerBridge || !validUrl || !iframeRef.current?.contentWindow) return;
-      try {
-        const targetOrigin = new URL(effectiveAllowedOrigin).origin;
-        const payload =
-          value !== undefined ? { player: true, action, value } : { player: true, action };
-        iframeRef.current.contentWindow.postMessage(payload, targetOrigin);
-      } catch {
-        // Ignore postMessage failures when origin cannot be resolved
-      }
-    },
-    [effectiveAllowedOrigin, enablePlayerBridge, validUrl],
-  );
-
   // Reset iframe state cleanly whenever the embed URL changes (e.g., mode switch or episode switch)
   useEffect(() => {
     setIframeError(null);
     setIframeLoaded(false);
     setShowCrossOriginTip(false);
-    setPlayerStatus("idle");
     setIframeLoading(validUrl && !isResolving);
     setIframeKey((k) => k + 1);
   }, [embedUrl, validUrl, isResolving]);
 
   const lockPreview = useCallback(() => {
-    if (enablePlayerBridge) {
-      sendVidSrcCommand("pause");
-    }
     setLocked(true);
     setPreviewLeft(0);
     setPseudoFullscreen(false);
@@ -261,102 +178,7 @@ export function RiveStreamEmbedPlayer({
         doc.exitFullscreen?.() ?? doc.webkitExitFullscreen?.(),
       ).catch(() => {});
     }
-  }, [enablePlayerBridge, sendVidSrcCommand]);
-
-  // Listen to VidSrc postMessage PLAYER_EVENT updates (strictly verified against allowedOrigin)
-  useEffect(() => {
-    if (!enablePlayerBridge || !validUrl || locked) return;
-    let expectedOrigin: string;
-    try {
-      expectedOrigin = new URL(effectiveAllowedOrigin).origin;
-    } catch {
-      return;
-    }
-
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin !== expectedOrigin) return;
-      const msg = event.data as
-        | {
-            type?: unknown;
-            data?: {
-              player_info?: {
-                imdb?: string | null;
-                tmdb?: string | number | null;
-                mediaType?: string | null;
-                season?: number | null;
-                episode?: number | null;
-              };
-              player_status?: unknown;
-              player_progress?: unknown;
-              player_duration?: unknown;
-            };
-          }
-        | null
-        | undefined;
-      if (!msg || typeof msg !== "object" || msg.type !== "PLAYER_EVENT" || !msg.data) return;
-
-      const status = typeof msg.data.player_status === "string" ? msg.data.player_status : "";
-      if (status === "playing") {
-        setPlayerStatus("playing");
-      } else if (status === "paused" || status === "completed") {
-        setPlayerStatus("paused");
-      }
-      const progress =
-        typeof msg.data.player_progress === "number" && Number.isFinite(msg.data.player_progress)
-          ? Math.max(0, msg.data.player_progress)
-          : null;
-      const duration =
-        typeof msg.data.player_duration === "number" && Number.isFinite(msg.data.player_duration)
-          ? Math.max(0, msg.data.player_duration)
-          : 0;
-
-      if (progress !== null) {
-        const info = msg.data.player_info;
-        const idPart = info?.tmdb ?? info?.imdb;
-        if (idPart) {
-          try {
-            const seasonPart = info?.season ? `_s${info.season}` : "";
-            const epPart = info?.episode ? `_e${info.episode}` : "";
-            const key = `ms_vidsrc_progress_${info?.mediaType || "video"}_${idPart}${seasonPart}${epPart}`;
-            if (status === "completed") {
-              window.localStorage.removeItem(key);
-            } else {
-              window.localStorage.setItem(key, String(Math.floor(progress)));
-            }
-          } catch {
-            // Ignore storage quota errors
-          }
-        }
-
-        const now = Date.now();
-        const isTerminal = status === "paused" || status === "completed" || status === "seeked";
-        if (onProgress && (isTerminal || now - lastSavedProgressAtRef.current >= 4_500)) {
-          lastSavedProgressAtRef.current = now;
-          onProgress(Math.floor(progress), Math.floor(duration), status === "completed");
-        }
-      }
-
-      if (status === "completed") {
-        if (onPlayerCompleted) {
-          onPlayerCompleted();
-        } else if (next?.episodeId) {
-          void router.navigate({ to: "/watch/episode/$id", params: { id: next.episodeId } });
-        }
-      }
-    };
-
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [
-    effectiveAllowedOrigin,
-    enablePlayerBridge,
-    locked,
-    next?.episodeId,
-    onPlayerCompleted,
-    onProgress,
-    router,
-    validUrl,
-  ]);
+  }, []);
 
   // Cache Supabase access token for keepalive preview pause flush on pagehide
   useEffect(() => {
@@ -608,11 +430,10 @@ export function RiveStreamEmbedPlayer({
               src={embedUrl}
               title={`${title} — ${effectiveModeLabel}`}
               data-testid="rivestream-embed-iframe"
-              {...(sandboxAttr ? { sandbox: sandboxAttr } : {})}
-              tabIndex={clickShieldActive ? -1 : undefined}
+              sandbox={RIVESTREAM_IFRAME_SANDBOX}
               allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
               allowFullScreen
-              referrerPolicy={provider === "vidsrc" ? "origin" : "strict-origin-when-cross-origin"}
+              referrerPolicy="strict-origin-when-cross-origin"
               onLoad={() => {
                 setIframeLoaded(true);
                 setIframeLoading(false);
@@ -627,87 +448,6 @@ export function RiveStreamEmbedPlayer({
               }}
               className="h-full w-full border-0 bg-black"
             />
-
-            {/* Silent Click-Shield for VidSrc embeds so timed popunder scripts cannot trigger new tabs */}
-            {clickShieldActive && (
-              <div
-                data-testid="vidsrc-click-shield-overlay"
-                data-ms-ui="click-shield"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                }}
-                onMouseDown={(e) => {
-                  e.stopPropagation();
-                }}
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  const nextAction = playerStatusRef.current === "playing" ? "pause" : "play";
-                  sendVidSrcCommand(nextAction);
-                  setPlayerStatus(nextAction === "play" ? "playing" : "paused");
-                  recordAdShieldBlock({
-                    category: "clickShield",
-                    method: "click-shield",
-                    target: "Protected video click (kept inside MovieStream)",
-                    rule: "MovieStream Click-Shield",
-                  });
-                }}
-                onDoubleClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  void toggleFullscreen();
-                }}
-                onAuxClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  recordAdShieldBlock({
-                    category: "clickShield",
-                    method: "auxclick",
-                    target: "Blocked middle-click new tab over video player",
-                    rule: "MovieStream Click-Shield",
-                  });
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  recordAdShieldBlock({
-                    category: "clickShield",
-                    method: "contextmenu",
-                    target: "Blocked context-menu trap over video player",
-                    rule: "MovieStream Click-Shield",
-                  });
-                }}
-                className={cn(
-                  "absolute inset-0 z-10 flex cursor-pointer items-center justify-center transition-colors",
-                  playerStatus === "idle" && !iframeLoading
-                    ? "bg-black/45 hover:bg-black/35"
-                    : "bg-transparent",
-                )}
-              >
-                {playerStatus === "idle" && !iframeLoading && (
-                  <button
-                    type="button"
-                    aria-label="Play video"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      sendVidSrcCommand("play");
-                      setPlayerStatus("playing");
-                      recordAdShieldBlock({
-                        category: "clickShield",
-                        method: "click-shield",
-                        target: "Protected play click (kept inside MovieStream)",
-                        rule: "MovieStream Click-Shield",
-                      });
-                    }}
-                    className="inline-flex h-14 items-center gap-2.5 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-xl transition hover:scale-[1.02] hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                  >
-                    <Play className="size-5 fill-current" />
-                    <span>Play</span>
-                  </button>
-                )}
-              </div>
-            )}
           </>
         ) : (
           <div className="h-full w-full bg-black" />

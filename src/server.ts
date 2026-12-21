@@ -170,8 +170,6 @@ const PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES = [
   "/api/mobile/stream",
   "/api/movies/",
   "/api/rivestream/config",
-  "/api/vidsrc/config",
-  "/api/scrphd/config",
   "/api/public/marzpay/webhook",
   "/api/cron/",
 ];

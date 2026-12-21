@@ -27,6 +27,7 @@ import { Route as PlansRouteImport } from './routes/plans'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as RivestreamRouteImport } from './routes/rivestream'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SeriesRouteImport } from './routes/series'
 import { Route as SportsRouteImport } from './routes/sports'
@@ -45,7 +46,10 @@ import { Route as SeriesSlugRouteImport } from './routes/series.$slug'
 import { Route as SportsMatchIdRouteImport } from './routes/sports.$matchId'
 import { Route as TitleDetailPathRouteImport } from './routes/title.$detailPath'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
+import { Route as AuthenticatedAdminAdBlockerRouteImport } from './routes/_authenticated/admin.ad-blocker'
 import { Route as AuthenticatedAdminAndroidAppRouteImport } from './routes/_authenticated/admin.android-app'
+import { Route as AuthenticatedAdminBackblazeMirrorRouteImport } from './routes/_authenticated/admin.backblaze-mirror'
+import { Route as AuthenticatedAdminBunnyMirrorRouteImport } from './routes/_authenticated/admin.bunny-mirror'
 import { Route as AuthenticatedAdminCategoriesRouteImport } from './routes/_authenticated/admin.categories'
 import { Route as AuthenticatedAdminDevicesRouteImport } from './routes/_authenticated/admin.devices'
 import { Route as AuthenticatedAdminMaintenanceRouteImport } from './routes/_authenticated/admin.maintenance'
@@ -57,14 +61,19 @@ import { Route as AuthenticatedAdminPerformanceRouteImport } from './routes/_aut
 import { Route as AuthenticatedAdminPlansRouteImport } from './routes/_authenticated/admin.plans'
 import { Route as AuthenticatedAdminPromoCodesRouteImport } from './routes/_authenticated/admin.promo-codes'
 import { Route as AuthenticatedAdminReferralsRouteImport } from './routes/_authenticated/admin.referrals'
+import { Route as AuthenticatedAdminRivestreamRouteImport } from './routes/_authenticated/admin.rivestream'
 import { Route as AuthenticatedAdminSecurityRouteImport } from './routes/_authenticated/admin.security'
 import { Route as AuthenticatedAdminSeriesRouteImport } from './routes/_authenticated/admin.series'
 import { Route as AuthenticatedAdminStreamingRouteImport } from './routes/_authenticated/admin.streaming'
 import { Route as AuthenticatedAdminUsersRouteImport } from './routes/_authenticated/admin.users'
+import { Route as AuthenticatedAdminWhatsappWelcomeRouteImport } from './routes/_authenticated/admin.whatsapp-welcome'
 import { Route as AuthenticatedAdminYocinemaRouteImport } from './routes/_authenticated/admin.yocinema'
 import { Route as AuthenticatedCheckoutPlanRouteImport } from './routes/_authenticated/checkout.$plan'
 import { Route as AuthenticatedWatchSlugRouteImport } from './routes/_authenticated/watch.$slug'
+import { Route as AuthenticatedWatchRivestreamRouteImport } from './routes/_authenticated/watch.rivestream'
 import { Route as ApiAppDownloadRouteImport } from './routes/api/app/download'
+import { Route as ApiCronBackblazeMirrorRouteImport } from './routes/api/cron/backblaze-mirror'
+import { Route as ApiCronBunnyMirrorRouteImport } from './routes/api/cron/bunny-mirror'
 import { Route as ApiCronMunowatchSyncRouteImport } from './routes/api/cron/munowatch-sync'
 import { Route as ApiCronReconcilePaymentsRouteImport } from './routes/api/cron/reconcile-payments'
 import { Route as ApiCronYocinemaSyncRouteImport } from './routes/api/cron/yocinema-sync'
@@ -80,12 +89,17 @@ import { Route as ApiMobileHealthRouteImport } from './routes/api/mobile/health'
 import { Route as ApiMobilePaymentsRouteImport } from './routes/api/mobile/payments'
 import { Route as ApiMobilePreviewHeartbeatRouteImport } from './routes/api/mobile/preview-heartbeat'
 import { Route as ApiMobileReferralsRouteImport } from './routes/api/mobile/referrals'
+import { Route as ApiMobileSportsRouteImport } from './routes/api/mobile/sports'
 import { Route as ApiMobileStreamRouteImport } from './routes/api/mobile/stream'
 import { Route as ApiMoviesPlaybackFailureRouteImport } from './routes/api/movies/playback-failure'
 import { Route as ApiMunowatchChannelsRouteImport } from './routes/api/munowatch/channels'
 import { Route as ApiMunowatchPlayRouteImport } from './routes/api/munowatch/play'
 import { Route as ApiMunowatchStatsRouteImport } from './routes/api/munowatch/stats'
 import { Route as ApiPreviewBeatRouteImport } from './routes/api/preview/beat'
+import { Route as ApiPublicAdBlockerConfigRouteImport } from './routes/api/public/ad-blocker-config'
+import { Route as ApiRivestreamBackblazeRouteImport } from './routes/api/rivestream/backblaze'
+import { Route as ApiRivestreamConfigRouteImport } from './routes/api/rivestream/config'
+import { Route as ApiRivestreamPlayRouteImport } from './routes/api/rivestream/play'
 import { Route as ApiYocinemaAxisPosterRouteImport } from './routes/api/yocinema-axis/poster'
 import { Route as ApiYocinemaAxisSubtitleRouteImport } from './routes/api/yocinema-axis/subtitle'
 import { Route as ApiYocinemaDownloadRouteImport } from './routes/api/yocinema/download'
@@ -187,6 +201,11 @@ const ResetPasswordRoute = ResetPasswordRouteImport.update({
   path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RivestreamRoute = RivestreamRouteImport.update({
+  id: '/rivestream',
+  path: '/rivestream',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SearchRoute = SearchRouteImport.update({
   id: '/search',
   path: '/search',
@@ -278,10 +297,28 @@ const AuthenticatedAdminIndexRoute = AuthenticatedAdminIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminAdBlockerRoute =
+  AuthenticatedAdminAdBlockerRouteImport.update({
+    id: '/ad-blocker',
+    path: '/ad-blocker',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminAndroidAppRoute =
   AuthenticatedAdminAndroidAppRouteImport.update({
     id: '/android-app',
     path: '/android-app',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminBackblazeMirrorRoute =
+  AuthenticatedAdminBackblazeMirrorRouteImport.update({
+    id: '/backblaze-mirror',
+    path: '/backblaze-mirror',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
+const AuthenticatedAdminBunnyMirrorRoute =
+  AuthenticatedAdminBunnyMirrorRouteImport.update({
+    id: '/bunny-mirror',
+    path: '/bunny-mirror',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
 const AuthenticatedAdminCategoriesRoute =
@@ -349,6 +386,12 @@ const AuthenticatedAdminReferralsRoute =
     path: '/referrals',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminRivestreamRoute =
+  AuthenticatedAdminRivestreamRouteImport.update({
+    id: '/rivestream',
+    path: '/rivestream',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminSecurityRoute =
   AuthenticatedAdminSecurityRouteImport.update({
     id: '/security',
@@ -372,6 +415,12 @@ const AuthenticatedAdminUsersRoute = AuthenticatedAdminUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => AuthenticatedAdminRoute,
 } as any)
+const AuthenticatedAdminWhatsappWelcomeRoute =
+  AuthenticatedAdminWhatsappWelcomeRouteImport.update({
+    id: '/whatsapp-welcome',
+    path: '/whatsapp-welcome',
+    getParentRoute: () => AuthenticatedAdminRoute,
+  } as any)
 const AuthenticatedAdminYocinemaRoute =
   AuthenticatedAdminYocinemaRouteImport.update({
     id: '/yocinema',
@@ -389,9 +438,25 @@ const AuthenticatedWatchSlugRoute = AuthenticatedWatchSlugRouteImport.update({
   path: '/watch/$slug',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedWatchRivestreamRoute =
+  AuthenticatedWatchRivestreamRouteImport.update({
+    id: '/watch/rivestream',
+    path: '/watch/rivestream',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const ApiAppDownloadRoute = ApiAppDownloadRouteImport.update({
   id: '/api/app/download',
   path: '/api/app/download',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCronBackblazeMirrorRoute = ApiCronBackblazeMirrorRouteImport.update({
+  id: '/api/cron/backblaze-mirror',
+  path: '/api/cron/backblaze-mirror',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiCronBunnyMirrorRoute = ApiCronBunnyMirrorRouteImport.update({
+  id: '/api/cron/bunny-mirror',
+  path: '/api/cron/bunny-mirror',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiCronMunowatchSyncRoute = ApiCronMunowatchSyncRouteImport.update({
@@ -472,6 +537,11 @@ const ApiMobileReferralsRoute = ApiMobileReferralsRouteImport.update({
   path: '/api/mobile/referrals',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMobileSportsRoute = ApiMobileSportsRouteImport.update({
+  id: '/api/mobile/sports',
+  path: '/api/mobile/sports',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMobileStreamRoute = ApiMobileStreamRouteImport.update({
   id: '/api/mobile/stream',
   path: '/api/mobile/stream',
@@ -501,6 +571,27 @@ const ApiMunowatchStatsRoute = ApiMunowatchStatsRouteImport.update({
 const ApiPreviewBeatRoute = ApiPreviewBeatRouteImport.update({
   id: '/api/preview/beat',
   path: '/api/preview/beat',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiPublicAdBlockerConfigRoute =
+  ApiPublicAdBlockerConfigRouteImport.update({
+    id: '/api/public/ad-blocker-config',
+    path: '/api/public/ad-blocker-config',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiRivestreamBackblazeRoute = ApiRivestreamBackblazeRouteImport.update({
+  id: '/api/rivestream/backblaze',
+  path: '/api/rivestream/backblaze',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRivestreamConfigRoute = ApiRivestreamConfigRouteImport.update({
+  id: '/api/rivestream/config',
+  path: '/api/rivestream/config',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRivestreamPlayRoute = ApiRivestreamPlayRouteImport.update({
+  id: '/api/rivestream/play',
+  path: '/api/rivestream/play',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiYocinemaAxisPosterRoute = ApiYocinemaAxisPosterRouteImport.update({
@@ -579,6 +670,7 @@ export interface FileRoutesByFullPath {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/rivestream': typeof RivestreamRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
   '/sports': typeof SportsRouteWithChildren
@@ -596,7 +688,10 @@ export interface FileRoutesByFullPath {
   '/series/$slug': typeof SeriesSlugRoute
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
+  '/admin/ad-blocker': typeof AuthenticatedAdminAdBlockerRoute
   '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/admin/backblaze-mirror': typeof AuthenticatedAdminBackblazeMirrorRoute
+  '/admin/bunny-mirror': typeof AuthenticatedAdminBunnyMirrorRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -608,14 +703,19 @@ export interface FileRoutesByFullPath {
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
   '/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/admin/rivestream': typeof AuthenticatedAdminRivestreamRoute
   '/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/admin/series': typeof AuthenticatedAdminSeriesRoute
   '/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/admin/whatsapp-welcome': typeof AuthenticatedAdminWhatsappWelcomeRoute
   '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/watch/rivestream': typeof AuthenticatedWatchRivestreamRoute
   '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/backblaze-mirror': typeof ApiCronBackblazeMirrorRoute
+  '/api/cron/bunny-mirror': typeof ApiCronBunnyMirrorRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
   '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
@@ -631,12 +731,17 @@ export interface FileRoutesByFullPath {
   '/api/mobile/payments': typeof ApiMobilePaymentsRoute
   '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
   '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/sports': typeof ApiMobileSportsRoute
   '/api/mobile/stream': typeof ApiMobileStreamRoute
   '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
   '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
   '/api/munowatch/play': typeof ApiMunowatchPlayRoute
   '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
   '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/public/ad-blocker-config': typeof ApiPublicAdBlockerConfigRoute
+  '/api/rivestream/backblaze': typeof ApiRivestreamBackblazeRoute
+  '/api/rivestream/config': typeof ApiRivestreamConfigRoute
+  '/api/rivestream/play': typeof ApiRivestreamPlayRoute
   '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
   '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
   '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
@@ -668,6 +773,7 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/rivestream': typeof RivestreamRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
   '/sports': typeof SportsRouteWithChildren
@@ -684,7 +790,10 @@ export interface FileRoutesByTo {
   '/series/$slug': typeof SeriesSlugRoute
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
+  '/admin/ad-blocker': typeof AuthenticatedAdminAdBlockerRoute
   '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/admin/backblaze-mirror': typeof AuthenticatedAdminBackblazeMirrorRoute
+  '/admin/bunny-mirror': typeof AuthenticatedAdminBunnyMirrorRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -696,14 +805,19 @@ export interface FileRoutesByTo {
   '/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
   '/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/admin/rivestream': typeof AuthenticatedAdminRivestreamRoute
   '/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/admin/series': typeof AuthenticatedAdminSeriesRoute
   '/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/admin/whatsapp-welcome': typeof AuthenticatedAdminWhatsappWelcomeRoute
   '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/watch/rivestream': typeof AuthenticatedWatchRivestreamRoute
   '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/backblaze-mirror': typeof ApiCronBackblazeMirrorRoute
+  '/api/cron/bunny-mirror': typeof ApiCronBunnyMirrorRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
   '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
@@ -719,12 +833,17 @@ export interface FileRoutesByTo {
   '/api/mobile/payments': typeof ApiMobilePaymentsRoute
   '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
   '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/sports': typeof ApiMobileSportsRoute
   '/api/mobile/stream': typeof ApiMobileStreamRoute
   '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
   '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
   '/api/munowatch/play': typeof ApiMunowatchPlayRoute
   '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
   '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/public/ad-blocker-config': typeof ApiPublicAdBlockerConfigRoute
+  '/api/rivestream/backblaze': typeof ApiRivestreamBackblazeRoute
+  '/api/rivestream/config': typeof ApiRivestreamConfigRoute
+  '/api/rivestream/play': typeof ApiRivestreamPlayRoute
   '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
   '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
   '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
@@ -758,6 +877,7 @@ export interface FileRoutesById {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/rivestream': typeof RivestreamRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
   '/sports': typeof SportsRouteWithChildren
@@ -775,7 +895,10 @@ export interface FileRoutesById {
   '/series/$slug': typeof SeriesSlugRoute
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
+  '/_authenticated/admin/ad-blocker': typeof AuthenticatedAdminAdBlockerRoute
   '/_authenticated/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/_authenticated/admin/backblaze-mirror': typeof AuthenticatedAdminBackblazeMirrorRoute
+  '/_authenticated/admin/bunny-mirror': typeof AuthenticatedAdminBunnyMirrorRoute
   '/_authenticated/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/_authenticated/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/_authenticated/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -787,14 +910,19 @@ export interface FileRoutesById {
   '/_authenticated/admin/plans': typeof AuthenticatedAdminPlansRoute
   '/_authenticated/admin/promo-codes': typeof AuthenticatedAdminPromoCodesRoute
   '/_authenticated/admin/referrals': typeof AuthenticatedAdminReferralsRoute
+  '/_authenticated/admin/rivestream': typeof AuthenticatedAdminRivestreamRoute
   '/_authenticated/admin/security': typeof AuthenticatedAdminSecurityRoute
   '/_authenticated/admin/series': typeof AuthenticatedAdminSeriesRoute
   '/_authenticated/admin/streaming': typeof AuthenticatedAdminStreamingRoute
   '/_authenticated/admin/users': typeof AuthenticatedAdminUsersRoute
+  '/_authenticated/admin/whatsapp-welcome': typeof AuthenticatedAdminWhatsappWelcomeRoute
   '/_authenticated/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/_authenticated/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/_authenticated/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/_authenticated/watch/rivestream': typeof AuthenticatedWatchRivestreamRoute
   '/api/app/download': typeof ApiAppDownloadRoute
+  '/api/cron/backblaze-mirror': typeof ApiCronBackblazeMirrorRoute
+  '/api/cron/bunny-mirror': typeof ApiCronBunnyMirrorRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
   '/api/cron/yocinema-sync': typeof ApiCronYocinemaSyncRoute
@@ -810,12 +938,17 @@ export interface FileRoutesById {
   '/api/mobile/payments': typeof ApiMobilePaymentsRoute
   '/api/mobile/preview-heartbeat': typeof ApiMobilePreviewHeartbeatRoute
   '/api/mobile/referrals': typeof ApiMobileReferralsRoute
+  '/api/mobile/sports': typeof ApiMobileSportsRoute
   '/api/mobile/stream': typeof ApiMobileStreamRoute
   '/api/movies/playback-failure': typeof ApiMoviesPlaybackFailureRoute
   '/api/munowatch/channels': typeof ApiMunowatchChannelsRoute
   '/api/munowatch/play': typeof ApiMunowatchPlayRoute
   '/api/munowatch/stats': typeof ApiMunowatchStatsRoute
   '/api/preview/beat': typeof ApiPreviewBeatRoute
+  '/api/public/ad-blocker-config': typeof ApiPublicAdBlockerConfigRoute
+  '/api/rivestream/backblaze': typeof ApiRivestreamBackblazeRoute
+  '/api/rivestream/config': typeof ApiRivestreamConfigRoute
+  '/api/rivestream/play': typeof ApiRivestreamPlayRoute
   '/api/yocinema-axis/poster': typeof ApiYocinemaAxisPosterRoute
   '/api/yocinema-axis/subtitle': typeof ApiYocinemaAxisSubtitleRoute
   '/api/yocinema/download': typeof ApiYocinemaDownloadRoute
@@ -849,6 +982,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/rivestream'
     | '/search'
     | '/series'
     | '/sports'
@@ -866,7 +1000,10 @@ export interface FileRouteTypes {
     | '/series/$slug'
     | '/sports/$matchId'
     | '/title/$detailPath'
+    | '/admin/ad-blocker'
     | '/admin/android-app'
+    | '/admin/backblaze-mirror'
+    | '/admin/bunny-mirror'
     | '/admin/categories'
     | '/admin/devices'
     | '/admin/maintenance'
@@ -878,14 +1015,19 @@ export interface FileRouteTypes {
     | '/admin/plans'
     | '/admin/promo-codes'
     | '/admin/referrals'
+    | '/admin/rivestream'
     | '/admin/security'
     | '/admin/series'
     | '/admin/streaming'
     | '/admin/users'
+    | '/admin/whatsapp-welcome'
     | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/watch/rivestream'
     | '/api/app/download'
+    | '/api/cron/backblaze-mirror'
+    | '/api/cron/bunny-mirror'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
     | '/api/cron/yocinema-sync'
@@ -901,12 +1043,17 @@ export interface FileRouteTypes {
     | '/api/mobile/payments'
     | '/api/mobile/preview-heartbeat'
     | '/api/mobile/referrals'
+    | '/api/mobile/sports'
     | '/api/mobile/stream'
     | '/api/movies/playback-failure'
     | '/api/munowatch/channels'
     | '/api/munowatch/play'
     | '/api/munowatch/stats'
     | '/api/preview/beat'
+    | '/api/public/ad-blocker-config'
+    | '/api/rivestream/backblaze'
+    | '/api/rivestream/config'
+    | '/api/rivestream/play'
     | '/api/yocinema-axis/poster'
     | '/api/yocinema-axis/subtitle'
     | '/api/yocinema/download'
@@ -938,6 +1085,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/rivestream'
     | '/search'
     | '/series'
     | '/sports'
@@ -954,7 +1102,10 @@ export interface FileRouteTypes {
     | '/series/$slug'
     | '/sports/$matchId'
     | '/title/$detailPath'
+    | '/admin/ad-blocker'
     | '/admin/android-app'
+    | '/admin/backblaze-mirror'
+    | '/admin/bunny-mirror'
     | '/admin/categories'
     | '/admin/devices'
     | '/admin/maintenance'
@@ -966,14 +1117,19 @@ export interface FileRouteTypes {
     | '/admin/plans'
     | '/admin/promo-codes'
     | '/admin/referrals'
+    | '/admin/rivestream'
     | '/admin/security'
     | '/admin/series'
     | '/admin/streaming'
     | '/admin/users'
+    | '/admin/whatsapp-welcome'
     | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/watch/rivestream'
     | '/api/app/download'
+    | '/api/cron/backblaze-mirror'
+    | '/api/cron/bunny-mirror'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
     | '/api/cron/yocinema-sync'
@@ -989,12 +1145,17 @@ export interface FileRouteTypes {
     | '/api/mobile/payments'
     | '/api/mobile/preview-heartbeat'
     | '/api/mobile/referrals'
+    | '/api/mobile/sports'
     | '/api/mobile/stream'
     | '/api/movies/playback-failure'
     | '/api/munowatch/channels'
     | '/api/munowatch/play'
     | '/api/munowatch/stats'
     | '/api/preview/beat'
+    | '/api/public/ad-blocker-config'
+    | '/api/rivestream/backblaze'
+    | '/api/rivestream/config'
+    | '/api/rivestream/play'
     | '/api/yocinema-axis/poster'
     | '/api/yocinema-axis/subtitle'
     | '/api/yocinema/download'
@@ -1027,6 +1188,7 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/rivestream'
     | '/search'
     | '/series'
     | '/sports'
@@ -1044,7 +1206,10 @@ export interface FileRouteTypes {
     | '/series/$slug'
     | '/sports/$matchId'
     | '/title/$detailPath'
+    | '/_authenticated/admin/ad-blocker'
     | '/_authenticated/admin/android-app'
+    | '/_authenticated/admin/backblaze-mirror'
+    | '/_authenticated/admin/bunny-mirror'
     | '/_authenticated/admin/categories'
     | '/_authenticated/admin/devices'
     | '/_authenticated/admin/maintenance'
@@ -1056,14 +1221,19 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/plans'
     | '/_authenticated/admin/promo-codes'
     | '/_authenticated/admin/referrals'
+    | '/_authenticated/admin/rivestream'
     | '/_authenticated/admin/security'
     | '/_authenticated/admin/series'
     | '/_authenticated/admin/streaming'
     | '/_authenticated/admin/users'
+    | '/_authenticated/admin/whatsapp-welcome'
     | '/_authenticated/admin/yocinema'
     | '/_authenticated/checkout/$plan'
     | '/_authenticated/watch/$slug'
+    | '/_authenticated/watch/rivestream'
     | '/api/app/download'
+    | '/api/cron/backblaze-mirror'
+    | '/api/cron/bunny-mirror'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
     | '/api/cron/yocinema-sync'
@@ -1079,12 +1249,17 @@ export interface FileRouteTypes {
     | '/api/mobile/payments'
     | '/api/mobile/preview-heartbeat'
     | '/api/mobile/referrals'
+    | '/api/mobile/sports'
     | '/api/mobile/stream'
     | '/api/movies/playback-failure'
     | '/api/munowatch/channels'
     | '/api/munowatch/play'
     | '/api/munowatch/stats'
     | '/api/preview/beat'
+    | '/api/public/ad-blocker-config'
+    | '/api/rivestream/backblaze'
+    | '/api/rivestream/config'
+    | '/api/rivestream/play'
     | '/api/yocinema-axis/poster'
     | '/api/yocinema-axis/subtitle'
     | '/api/yocinema/download'
@@ -1118,6 +1293,7 @@ export interface RootRouteChildren {
   PrivacyRoute: typeof PrivacyRoute
   RegisterRoute: typeof RegisterRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
+  RivestreamRoute: typeof RivestreamRoute
   SearchRoute: typeof SearchRoute
   SeriesRoute: typeof SeriesRouteWithChildren
   SportsRoute: typeof SportsRouteWithChildren
@@ -1130,6 +1306,8 @@ export interface RootRouteChildren {
   MovieSlugRoute: typeof MovieSlugRoute
   TitleDetailPathRoute: typeof TitleDetailPathRoute
   ApiAppDownloadRoute: typeof ApiAppDownloadRoute
+  ApiCronBackblazeMirrorRoute: typeof ApiCronBackblazeMirrorRoute
+  ApiCronBunnyMirrorRoute: typeof ApiCronBunnyMirrorRoute
   ApiCronMunowatchSyncRoute: typeof ApiCronMunowatchSyncRoute
   ApiCronReconcilePaymentsRoute: typeof ApiCronReconcilePaymentsRoute
   ApiCronYocinemaSyncRoute: typeof ApiCronYocinemaSyncRoute
@@ -1145,12 +1323,17 @@ export interface RootRouteChildren {
   ApiMobilePaymentsRoute: typeof ApiMobilePaymentsRoute
   ApiMobilePreviewHeartbeatRoute: typeof ApiMobilePreviewHeartbeatRoute
   ApiMobileReferralsRoute: typeof ApiMobileReferralsRoute
+  ApiMobileSportsRoute: typeof ApiMobileSportsRoute
   ApiMobileStreamRoute: typeof ApiMobileStreamRoute
   ApiMoviesPlaybackFailureRoute: typeof ApiMoviesPlaybackFailureRoute
   ApiMunowatchChannelsRoute: typeof ApiMunowatchChannelsRoute
   ApiMunowatchPlayRoute: typeof ApiMunowatchPlayRoute
   ApiMunowatchStatsRoute: typeof ApiMunowatchStatsRoute
   ApiPreviewBeatRoute: typeof ApiPreviewBeatRoute
+  ApiPublicAdBlockerConfigRoute: typeof ApiPublicAdBlockerConfigRoute
+  ApiRivestreamBackblazeRoute: typeof ApiRivestreamBackblazeRoute
+  ApiRivestreamConfigRoute: typeof ApiRivestreamConfigRoute
+  ApiRivestreamPlayRoute: typeof ApiRivestreamPlayRoute
   ApiYocinemaAxisPosterRoute: typeof ApiYocinemaAxisPosterRoute
   ApiYocinemaAxisSubtitleRoute: typeof ApiYocinemaAxisSubtitleRoute
   ApiYocinemaDownloadRoute: typeof ApiYocinemaDownloadRoute
@@ -1290,6 +1473,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/rivestream': {
+      id: '/rivestream'
+      path: '/rivestream'
+      fullPath: '/rivestream'
+      preLoaderRoute: typeof RivestreamRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/search': {
       id: '/search'
       path: '/search'
@@ -1416,11 +1606,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminIndexRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/ad-blocker': {
+      id: '/_authenticated/admin/ad-blocker'
+      path: '/ad-blocker'
+      fullPath: '/admin/ad-blocker'
+      preLoaderRoute: typeof AuthenticatedAdminAdBlockerRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/android-app': {
       id: '/_authenticated/admin/android-app'
       path: '/android-app'
       fullPath: '/admin/android-app'
       preLoaderRoute: typeof AuthenticatedAdminAndroidAppRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/backblaze-mirror': {
+      id: '/_authenticated/admin/backblaze-mirror'
+      path: '/backblaze-mirror'
+      fullPath: '/admin/backblaze-mirror'
+      preLoaderRoute: typeof AuthenticatedAdminBackblazeMirrorRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
+    '/_authenticated/admin/bunny-mirror': {
+      id: '/_authenticated/admin/bunny-mirror'
+      path: '/bunny-mirror'
+      fullPath: '/admin/bunny-mirror'
+      preLoaderRoute: typeof AuthenticatedAdminBunnyMirrorRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
     '/_authenticated/admin/categories': {
@@ -1500,6 +1711,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminReferralsRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/rivestream': {
+      id: '/_authenticated/admin/rivestream'
+      path: '/rivestream'
+      fullPath: '/admin/rivestream'
+      preLoaderRoute: typeof AuthenticatedAdminRivestreamRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/security': {
       id: '/_authenticated/admin/security'
       path: '/security'
@@ -1528,6 +1746,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminUsersRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/whatsapp-welcome': {
+      id: '/_authenticated/admin/whatsapp-welcome'
+      path: '/whatsapp-welcome'
+      fullPath: '/admin/whatsapp-welcome'
+      preLoaderRoute: typeof AuthenticatedAdminWhatsappWelcomeRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/yocinema': {
       id: '/_authenticated/admin/yocinema'
       path: '/yocinema'
@@ -1549,11 +1774,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedWatchSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/watch/rivestream': {
+      id: '/_authenticated/watch/rivestream'
+      path: '/watch/rivestream'
+      fullPath: '/watch/rivestream'
+      preLoaderRoute: typeof AuthenticatedWatchRivestreamRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/api/app/download': {
       id: '/api/app/download'
       path: '/api/app/download'
       fullPath: '/api/app/download'
       preLoaderRoute: typeof ApiAppDownloadRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/backblaze-mirror': {
+      id: '/api/cron/backblaze-mirror'
+      path: '/api/cron/backblaze-mirror'
+      fullPath: '/api/cron/backblaze-mirror'
+      preLoaderRoute: typeof ApiCronBackblazeMirrorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/cron/bunny-mirror': {
+      id: '/api/cron/bunny-mirror'
+      path: '/api/cron/bunny-mirror'
+      fullPath: '/api/cron/bunny-mirror'
+      preLoaderRoute: typeof ApiCronBunnyMirrorRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/cron/munowatch-sync': {
@@ -1661,6 +1907,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMobileReferralsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/mobile/sports': {
+      id: '/api/mobile/sports'
+      path: '/api/mobile/sports'
+      fullPath: '/api/mobile/sports'
+      preLoaderRoute: typeof ApiMobileSportsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/mobile/stream': {
       id: '/api/mobile/stream'
       path: '/api/mobile/stream'
@@ -1701,6 +1954,34 @@ declare module '@tanstack/react-router' {
       path: '/api/preview/beat'
       fullPath: '/api/preview/beat'
       preLoaderRoute: typeof ApiPreviewBeatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/public/ad-blocker-config': {
+      id: '/api/public/ad-blocker-config'
+      path: '/api/public/ad-blocker-config'
+      fullPath: '/api/public/ad-blocker-config'
+      preLoaderRoute: typeof ApiPublicAdBlockerConfigRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rivestream/backblaze': {
+      id: '/api/rivestream/backblaze'
+      path: '/api/rivestream/backblaze'
+      fullPath: '/api/rivestream/backblaze'
+      preLoaderRoute: typeof ApiRivestreamBackblazeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rivestream/config': {
+      id: '/api/rivestream/config'
+      path: '/api/rivestream/config'
+      fullPath: '/api/rivestream/config'
+      preLoaderRoute: typeof ApiRivestreamConfigRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/rivestream/play': {
+      id: '/api/rivestream/play'
+      path: '/api/rivestream/play'
+      fullPath: '/api/rivestream/play'
+      preLoaderRoute: typeof ApiRivestreamPlayRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/yocinema-axis/poster': {
@@ -1784,7 +2065,10 @@ declare module '@tanstack/react-router' {
 }
 
 interface AuthenticatedAdminRouteChildren {
+  AuthenticatedAdminAdBlockerRoute: typeof AuthenticatedAdminAdBlockerRoute
   AuthenticatedAdminAndroidAppRoute: typeof AuthenticatedAdminAndroidAppRoute
+  AuthenticatedAdminBackblazeMirrorRoute: typeof AuthenticatedAdminBackblazeMirrorRoute
+  AuthenticatedAdminBunnyMirrorRoute: typeof AuthenticatedAdminBunnyMirrorRoute
   AuthenticatedAdminCategoriesRoute: typeof AuthenticatedAdminCategoriesRoute
   AuthenticatedAdminDevicesRoute: typeof AuthenticatedAdminDevicesRoute
   AuthenticatedAdminMaintenanceRoute: typeof AuthenticatedAdminMaintenanceRoute
@@ -1796,16 +2080,22 @@ interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminPlansRoute: typeof AuthenticatedAdminPlansRoute
   AuthenticatedAdminPromoCodesRoute: typeof AuthenticatedAdminPromoCodesRoute
   AuthenticatedAdminReferralsRoute: typeof AuthenticatedAdminReferralsRoute
+  AuthenticatedAdminRivestreamRoute: typeof AuthenticatedAdminRivestreamRoute
   AuthenticatedAdminSecurityRoute: typeof AuthenticatedAdminSecurityRoute
   AuthenticatedAdminSeriesRoute: typeof AuthenticatedAdminSeriesRoute
   AuthenticatedAdminStreamingRoute: typeof AuthenticatedAdminStreamingRoute
   AuthenticatedAdminUsersRoute: typeof AuthenticatedAdminUsersRoute
+  AuthenticatedAdminWhatsappWelcomeRoute: typeof AuthenticatedAdminWhatsappWelcomeRoute
   AuthenticatedAdminYocinemaRoute: typeof AuthenticatedAdminYocinemaRoute
   AuthenticatedAdminIndexRoute: typeof AuthenticatedAdminIndexRoute
 }
 
 const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
+  AuthenticatedAdminAdBlockerRoute: AuthenticatedAdminAdBlockerRoute,
   AuthenticatedAdminAndroidAppRoute: AuthenticatedAdminAndroidAppRoute,
+  AuthenticatedAdminBackblazeMirrorRoute:
+    AuthenticatedAdminBackblazeMirrorRoute,
+  AuthenticatedAdminBunnyMirrorRoute: AuthenticatedAdminBunnyMirrorRoute,
   AuthenticatedAdminCategoriesRoute: AuthenticatedAdminCategoriesRoute,
   AuthenticatedAdminDevicesRoute: AuthenticatedAdminDevicesRoute,
   AuthenticatedAdminMaintenanceRoute: AuthenticatedAdminMaintenanceRoute,
@@ -1817,10 +2107,13 @@ const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminPlansRoute: AuthenticatedAdminPlansRoute,
   AuthenticatedAdminPromoCodesRoute: AuthenticatedAdminPromoCodesRoute,
   AuthenticatedAdminReferralsRoute: AuthenticatedAdminReferralsRoute,
+  AuthenticatedAdminRivestreamRoute: AuthenticatedAdminRivestreamRoute,
   AuthenticatedAdminSecurityRoute: AuthenticatedAdminSecurityRoute,
   AuthenticatedAdminSeriesRoute: AuthenticatedAdminSeriesRoute,
   AuthenticatedAdminStreamingRoute: AuthenticatedAdminStreamingRoute,
   AuthenticatedAdminUsersRoute: AuthenticatedAdminUsersRoute,
+  AuthenticatedAdminWhatsappWelcomeRoute:
+    AuthenticatedAdminWhatsappWelcomeRoute,
   AuthenticatedAdminYocinemaRoute: AuthenticatedAdminYocinemaRoute,
   AuthenticatedAdminIndexRoute: AuthenticatedAdminIndexRoute,
 }
@@ -1835,6 +2128,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedReferralsRoute: typeof AuthenticatedReferralsRoute
   AuthenticatedCheckoutPlanRoute: typeof AuthenticatedCheckoutPlanRoute
   AuthenticatedWatchSlugRoute: typeof AuthenticatedWatchSlugRoute
+  AuthenticatedWatchRivestreamRoute: typeof AuthenticatedWatchRivestreamRoute
   AuthenticatedWatchEpisodeIdRoute: typeof AuthenticatedWatchEpisodeIdRoute
   AuthenticatedWatchTitleDetailPathRoute: typeof AuthenticatedWatchTitleDetailPathRoute
 }
@@ -1846,6 +2140,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedReferralsRoute: AuthenticatedReferralsRoute,
   AuthenticatedCheckoutPlanRoute: AuthenticatedCheckoutPlanRoute,
   AuthenticatedWatchSlugRoute: AuthenticatedWatchSlugRoute,
+  AuthenticatedWatchRivestreamRoute: AuthenticatedWatchRivestreamRoute,
   AuthenticatedWatchEpisodeIdRoute: AuthenticatedWatchEpisodeIdRoute,
   AuthenticatedWatchTitleDetailPathRoute:
     AuthenticatedWatchTitleDetailPathRoute,
@@ -1895,6 +2190,7 @@ const rootRouteChildren: RootRouteChildren = {
   PrivacyRoute: PrivacyRoute,
   RegisterRoute: RegisterRoute,
   ResetPasswordRoute: ResetPasswordRoute,
+  RivestreamRoute: RivestreamRoute,
   SearchRoute: SearchRoute,
   SeriesRoute: SeriesRouteWithChildren,
   SportsRoute: SportsRouteWithChildren,
@@ -1907,6 +2203,8 @@ const rootRouteChildren: RootRouteChildren = {
   MovieSlugRoute: MovieSlugRoute,
   TitleDetailPathRoute: TitleDetailPathRoute,
   ApiAppDownloadRoute: ApiAppDownloadRoute,
+  ApiCronBackblazeMirrorRoute: ApiCronBackblazeMirrorRoute,
+  ApiCronBunnyMirrorRoute: ApiCronBunnyMirrorRoute,
   ApiCronMunowatchSyncRoute: ApiCronMunowatchSyncRoute,
   ApiCronReconcilePaymentsRoute: ApiCronReconcilePaymentsRoute,
   ApiCronYocinemaSyncRoute: ApiCronYocinemaSyncRoute,
@@ -1922,12 +2220,17 @@ const rootRouteChildren: RootRouteChildren = {
   ApiMobilePaymentsRoute: ApiMobilePaymentsRoute,
   ApiMobilePreviewHeartbeatRoute: ApiMobilePreviewHeartbeatRoute,
   ApiMobileReferralsRoute: ApiMobileReferralsRoute,
+  ApiMobileSportsRoute: ApiMobileSportsRoute,
   ApiMobileStreamRoute: ApiMobileStreamRoute,
   ApiMoviesPlaybackFailureRoute: ApiMoviesPlaybackFailureRoute,
   ApiMunowatchChannelsRoute: ApiMunowatchChannelsRoute,
   ApiMunowatchPlayRoute: ApiMunowatchPlayRoute,
   ApiMunowatchStatsRoute: ApiMunowatchStatsRoute,
   ApiPreviewBeatRoute: ApiPreviewBeatRoute,
+  ApiPublicAdBlockerConfigRoute: ApiPublicAdBlockerConfigRoute,
+  ApiRivestreamBackblazeRoute: ApiRivestreamBackblazeRoute,
+  ApiRivestreamConfigRoute: ApiRivestreamConfigRoute,
+  ApiRivestreamPlayRoute: ApiRivestreamPlayRoute,
   ApiYocinemaAxisPosterRoute: ApiYocinemaAxisPosterRoute,
   ApiYocinemaAxisSubtitleRoute: ApiYocinemaAxisSubtitleRoute,
   ApiYocinemaDownloadRoute: ApiYocinemaDownloadRoute,
@@ -1941,13 +2244,3 @@ const rootRouteChildren: RootRouteChildren = {
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

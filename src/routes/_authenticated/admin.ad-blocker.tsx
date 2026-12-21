@@ -61,9 +61,9 @@ const CATEGORY_META: Array<{
 }> = [
   {
     key: "clickShield",
-    title: "VidSrc Click-Shield (Block New-Tab Clicks)",
+    title: "Player Click-Shield (Block New-Tab Clicks)",
     description:
-      "Absorbs clicks over embedded VidSrc players and routes playback through safe host controls so clicks never spawn popunder ad tabs.",
+      "Absorbs clicks over embedded players and routes playback through safe host controls so clicks never spawn popunder ad tabs.",
     ruleSummary: "Active player guard",
   },
   {
@@ -280,7 +280,7 @@ function AdminAdBlockerPage() {
             </div>
             <p className="text-xs text-muted-foreground">
               {liveEnabled
-                ? "All visitors and subscribers automatically receive popup, ad-network, tracker, and VidSrc Click-Shield protection with zero user-facing settings."
+                ? "All visitors and subscribers automatically receive popup, ad-network, tracker, and Click-Shield protection with zero user-facing settings."
                 : "Ad blocking is paused globally until you re-enable it here."}
             </p>
             {data?.updatedAt && (
@@ -307,7 +307,7 @@ function AdminAdBlockerPage() {
                 Enable Ad Blocker for All Users
               </Label>
               <p className="text-xs text-muted-foreground">
-                Applies site-wide across all browsers, VidSrc embeds, and video players.
+                Applies site-wide across all browsers, embedded players, and video players.
               </p>
             </div>
             <div className="flex items-center gap-3">

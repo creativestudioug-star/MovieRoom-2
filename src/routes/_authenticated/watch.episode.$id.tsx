@@ -27,14 +27,8 @@ import {
   buildAvailablePlaybackSources,
   extractRiveStreamMode,
   getPrimaryProviderLabel,
-  isScrpHdSource,
-  isVidSrcSource,
   useRiveStreamConfig,
   useRiveStreamPlayback,
-  useScrpHdConfig,
-  useScrpHdPlayback,
-  useVidSrcConfig,
-  useVidSrcPlayback,
   type PlaybackSourceId,
 } from "@/components/ms/PlaybackSourceSelector";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
@@ -218,8 +212,6 @@ function WatchEpisode() {
       : null;
   const hasTmdbAltSources = typeof seriesTmdbId === "number" && seriesTmdbId > 0;
   const riveConfigQuery = useRiveStreamConfig({ enabled: hasTmdbAltSources });
-  const vidsrcConfigQuery = useVidSrcConfig({ enabled: hasTmdbAltSources });
-  const scrpHdConfigQuery = useScrpHdConfig({ enabled: hasTmdbAltSources });
   const primaryProviderLabel = getPrimaryProviderLabel(
     stream.data?.ok ? stream.data.provider : undefined,
   );
@@ -231,30 +223,19 @@ function WatchEpisode() {
         contentType: "tv",
         tmdbId: seriesTmdbId,
         riveConfig: riveConfigQuery.data,
-        vidsrcConfig: vidsrcConfigQuery.data,
-        scrpHdConfig: scrpHdConfigQuery.data,
       }),
     [
       primaryProviderLabel,
       riveConfigQuery.data,
-      scrpHdConfigQuery.data,
       seriesTmdbId,
       stream.data?.ok,
-      vidsrcConfigQuery.data,
     ],
   );
   const fallbackEmbedSource =
     !stream.isLoading && stream.data && !stream.data.ok && activeSource === "primary"
-      ? (availableSources.find(
-          (src) =>
-            src.provider === "rivestream" ||
-            src.provider === "vidsrc" ||
-            src.provider === "scrphd",
-        )?.id ?? "primary")
+      ? (availableSources.find((src) => src.provider === "rivestream")?.id ?? "primary")
       : activeSource;
   const selectedRiveMode = extractRiveStreamMode(fallbackEmbedSource);
-  const selectedVidSrc = isVidSrcSource(fallbackEmbedSource);
-  const selectedScrpHd = isScrpHdSource(fallbackEmbedSource);
   // Automatically updates whenever the user changes episodes (season_number / episode_number / id)
   const rivePlaybackQuery = useRiveStreamPlayback({
     enabled: selectedRiveMode !== null,
@@ -265,29 +246,6 @@ function WatchEpisode() {
     episode: ep.data?.episode_number,
     seriesId: ep.data?.series?.id,
     episodeId: ep.data?.id,
-  });
-  const vidsrcPlaybackQuery = useVidSrcPlayback({
-    enabled: selectedVidSrc,
-    type: "tv",
-    tmdbId: seriesTmdbId,
-    season: ep.data?.season_number,
-    episode: ep.data?.episode_number,
-    seriesId: ep.data?.series?.id,
-    episodeId: ep.data?.id,
-    autoplay: vidsrcConfigQuery.data?.isCustomDomain ? true : undefined,
-    autonext: true,
-    startAt: pipResumeAt ?? (stream.data?.ok ? stream.data.resumePosition ?? undefined : undefined),
-    dsLang: "en",
-    subUrl: stream.data?.ok ? stream.data.subtitleUrl : undefined,
-    subLabel: stream.data?.ok ? stream.data.subtitleLabel : undefined,
-  });
-  const scrpHdPlaybackQuery = useScrpHdPlayback({
-    enabled: selectedScrpHd,
-    type: "tv",
-    tmdbId: seriesTmdbId,
-    season: ep.data?.season_number,
-    episode: ep.data?.episode_number,
-    title: ep.data?.series?.title,
   });
 
   const telemetryContext = useMemo(
@@ -361,10 +319,7 @@ function WatchEpisode() {
       </div>
     );
   }
-  const canUseEmbedFallback = availableSources.some(
-    (src) =>
-      src.provider === "rivestream" || src.provider === "vidsrc" || src.provider === "scrphd",
-  );
+  const canUseEmbedFallback = availableSources.some((src) => src.provider === "rivestream");
 
   if (!s.ok && (s.reason === "preview-used" || s.reason === "promo-expired")) {
     return (
@@ -379,18 +334,11 @@ function WatchEpisode() {
 
   const effectiveSource: PlaybackSourceId =
     !s.ok && canUseEmbedFallback && activeSource === "primary"
-      ? (availableSources.find(
-          (src) =>
-            src.provider === "rivestream" ||
-            src.provider === "vidsrc" ||
-            src.provider === "scrphd",
-        )?.id ?? "primary")
+      ? (availableSources.find((src) => src.provider === "rivestream")?.id ?? "primary")
       : activeSource;
   const effectiveRiveMode = extractRiveStreamMode(effectiveSource);
-  const effectiveVidSrc = isVidSrcSource(effectiveSource);
-  const effectiveScrpHd = isScrpHdSource(effectiveSource);
 
-  if (!s.ok && !effectiveRiveMode && !effectiveVidSrc && !effectiveScrpHd) {
+  if (!s.ok && !effectiveRiveMode) {
     const errMsg =
       s.reason === "provider-error"
         ? s.message || "The video stream server couldn't be reached right now."
@@ -435,19 +383,7 @@ function WatchEpisode() {
             remaining: rivePlaybackQuery.data.previewRemaining,
             beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
           }
-        : vidsrcPlaybackQuery.data?.success && vidsrcPlaybackQuery.data.previewRemaining !== null
-          ? {
-              remaining: vidsrcPlaybackQuery.data.previewRemaining,
-              beat: (action: "start" | "tick" | "pause") =>
-                beat({ data: { episodeId: id, action } }),
-            }
-          : scrpHdPlaybackQuery.data?.success && scrpHdPlaybackQuery.data.previewRemaining !== null
-            ? {
-                remaining: scrpHdPlaybackQuery.data.previewRemaining,
-                beat: (action: "start" | "tick" | "pause") =>
-                  beat({ data: { episodeId: id, action } }),
-              }
-            : undefined;
+        : undefined;
 
   const sourceSelectorNode = (
     <PlaybackSourceSelector
@@ -494,136 +430,6 @@ function WatchEpisode() {
         primaryLabel={primaryProviderLabel}
         preview={previewConfig}
         next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-      />
-    );
-  }
-
-  if (effectiveVidSrc) {
-    const vidsrcData = vidsrcPlaybackQuery.data;
-    if (
-      vidsrcData &&
-      !vidsrcData.success &&
-      (vidsrcData.code === "PREVIEW_USED" || vidsrcData.code === "PROMO_EXPIRED")
-    ) {
-      return (
-        <Paywall
-          title={e.series.title}
-          backdrop={e.series.backdrop_url}
-          backTo={`/series/${e.series.slug}`}
-          variant={vidsrcData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
-        />
-      );
-    }
-
-    return (
-      <RiveStreamEmbedPlayer
-        key={`vidsrc-ep-${id}-s${e.season_number}e${e.episode_number}`}
-        provider="vidsrc"
-        embedUrl={vidsrcData?.success ? vidsrcData.embedUrl : null}
-        allowedOrigin={vidsrcConfigQuery.data?.allowedOrigin}
-        supportsPlayerEvents={vidsrcConfigQuery.data?.supportsPlayerEvents}
-        modeLabel="Server 4 (HD)"
-        isResolving={vidsrcPlaybackQuery.isLoading || vidsrcPlaybackQuery.isFetching}
-        resolveError={vidsrcData && !vidsrcData.success ? vidsrcData.error : null}
-        title={e.series.title}
-        subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-        poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
-        backTo={`/series/${e.series.slug}`}
-        headerActions={sourceSelectorNode}
-        onFallbackToPrimary={s.ok ? () => setActiveSource("primary") : undefined}
-        primaryLabel={primaryProviderLabel}
-        onProgress={save}
-        preview={previewConfig}
-        next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-      />
-    );
-  }
-
-  if (effectiveScrpHd) {
-    const scrpData = scrpHdPlaybackQuery.data;
-    if (
-      scrpData &&
-      !scrpData.success &&
-      (scrpData.code === "PREVIEW_USED" || scrpData.code === "PROMO_EXPIRED")
-    ) {
-      return (
-        <Paywall
-          title={e.series.title}
-          backdrop={e.series.backdrop_url}
-          backTo={`/series/${e.series.slug}`}
-          variant={scrpData.code === "PROMO_EXPIRED" ? "promo-expired" : "preview-ended"}
-        />
-      );
-    }
-
-    if (scrpHdPlaybackQuery.isLoading || (scrpHdPlaybackQuery.isFetching && !scrpData)) {
-      return (
-        <PlayerLoading
-          backdrop={e.thumbnail_url || e.series.backdrop_url || e.series.poster_url}
-          title={e.series.title}
-          subtitle={`S${e.season_number} E${e.episode_number} · ${e.title}`}
-          backTo={`/series/${e.series.slug}`}
-          stage="Resolving Scrp HD episode stream…"
-        />
-      );
-    }
-
-    if (!scrpData || !scrpData.success || !scrpData.primaryUrl) {
-      const scrpError =
-        scrpData && !scrpData.success
-          ? scrpData.error
-          : "No browser-playable stream was returned by Scrp HD for this episode.";
-      return (
-        <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
-          <div className="mb-4">{sourceSelectorNode}</div>
-          <p className="text-base font-medium text-foreground">Scrp HD stream unavailable</p>
-          <p className="mt-1.5 text-sm text-muted-foreground">{scrpError}</p>
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-            <Button
-              variant="hero"
-              disabled={scrpHdPlaybackQuery.isFetching}
-              onClick={() => void scrpHdPlaybackQuery.refetch()}
-            >
-              <RefreshCw className={`size-4 ${scrpHdPlaybackQuery.isFetching ? "animate-spin" : ""}`} />
-              {scrpHdPlaybackQuery.isFetching ? "Retrying…" : "Retry Scrp HD"}
-            </Button>
-            {s.ok && (
-              <Button variant="secondary" onClick={() => setActiveSource("primary")}>
-                Switch to {primaryProviderLabel}
-              </Button>
-            )}
-            <Button asChild variant="glass">
-              <Link to="/series/$slug" params={{ slug: e.series.slug }}>
-                Back to series
-              </Link>
-            </Button>
-          </div>
-        </div>
-      );
-    }
-
-    const scrpFallbacks = scrpData.sources
-      .filter((item) => item.playableInBrowser && item.url !== scrpData.primaryUrl)
-      .map((item) => item.url);
-    const primarySubtitle = scrpData.subtitles[0];
-
-    return (
-      <VideoPlayer
-        key={`scrphd-ep-${id}-s${e.season_number}e${e.episode_number}-${scrpData.primaryUrl}`}
-        src={scrpData.primaryUrl}
-        fallbackUrls={scrpFallbacks}
-        title={e.series.title}
-        subtitle={`S${e.season_number} E${e.episode_number} · ${e.title} · Scrp HD`}
-        poster={toCdnAssetUrl(e.thumbnail_url || e.series.backdrop_url)}
-        startAt={pipResumeAt ?? (s.ok ? s.resumePosition ?? 0 : 0)}
-        subtitleUrl={primarySubtitle?.url ?? (s.ok ? s.subtitleUrl : undefined)}
-        subtitleLabel={primarySubtitle?.label ?? (s.ok ? s.subtitleLabel : undefined)}
-        onProgress={save}
-        backTo={`/series/${e.series.slug}`}
-        watchUrl={watchUrl}
-        preview={previewConfig}
-        next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-        headerActions={sourceSelectorNode}
       />
     );
   }

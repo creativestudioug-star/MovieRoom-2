@@ -7,7 +7,7 @@
 // Layer 2 (`installSiteAdBlocker`): browser-standard filter list engine (EasyList Ads,
 //   Popups/Popunders, EasyPrivacy Trackers, Cosmetic/Overlay Cleaner, plus user custom rules)
 //   intercepting `fetch`, `XHR`, `sendBeacon`, `WebSocket`, dynamic `script`/`iframe`/`img` src
-//   assignments, and DOM/overlay injections without breaking VidSrc, TMDB, Cinemeta, fonts,
+//   assignments, and DOM/overlay injections without breaking TMDB, Cinemeta, fonts,
 //   or MovieStream API routes.
 
 import {
@@ -15,7 +15,6 @@ import {
   type AdBlockCategory,
   type AdShieldSnapshot,
 } from "./ad-shield-store";
-import { isApprovedVidSrcHostname } from "./vidsrc-player";
 
 export interface AdBlockMatch {
   blocked: boolean;
@@ -324,7 +323,6 @@ export function isAllowlistedUrl(
     const parsed = new URL(trimmed, base);
     const host = parsed.hostname.toLowerCase();
 
-    if (isApprovedVidSrcHostname(host)) return true;
     if (EXPLICITLY_ALLOWED_HOSTS.has(host)) return true;
 
     const customAllowed = state?.customAllowedDomains ?? getAdShieldSnapshot().customAllowedDomains;
@@ -502,7 +500,7 @@ function isExplicitlyAllowedNewTabElement(el: Element | null): boolean {
 
 /**
  * Layer 1: Parent-window popup, new-tab, detached synthetic anchor/form, and top-navigation
- * redirect guard. Active while a VidSrc player is open and AdBlock Shield is enabled.
+ * redirect guard. Active while an embedded player is open and AdBlock Shield is enabled.
  */
 export function installParentNavigationGuard(
   getIframe: () => HTMLIFrameElement | null,
@@ -879,7 +877,7 @@ function inspectAndPruneAdNode(
  * Layer 2: Browser-standard origin Ad Blocker mounted at app root.
  * Intercepts ad/popunder/tracker requests across `window.fetch`, `navigator.sendBeacon`,
  * `XMLHttpRequest`, `WebSocket`, dynamic `script`/`iframe`/`img` src writes, and host DOM
- * injections without interfering with VidSrc playback, TMDB, Cinemeta, Google Fonts, or `/api/*`.
+ * injections without interfering with player playback, TMDB, Cinemeta, Google Fonts, or `/api/*`.
  */
 export function installSiteAdBlocker(
   onBlockedAttempt?: (detail?: BlockedAttemptDetail) => void,

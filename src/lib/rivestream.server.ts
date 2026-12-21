@@ -156,6 +156,8 @@ ON CONFLICT (provider_name) DO NOTHING;
 UPDATE public.playback_provider_settings
 SET enabled = true
 WHERE provider_name = 'rivestream' AND enabled = false AND updated_by IS NULL;
+DELETE FROM public.playback_provider_settings
+WHERE provider_name IN ('scrphd', 'vidsrc');
 ALTER TABLE public.movies ADD COLUMN IF NOT EXISTS tmdb_id integer NULL;
 ALTER TABLE public.series ADD COLUMN IF NOT EXISTS tmdb_id integer NULL;
 CREATE INDEX IF NOT EXISTS idx_movies_tmdb_id ON public.movies (tmdb_id) WHERE tmdb_id IS NOT NULL;

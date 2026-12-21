@@ -3,8 +3,8 @@
 //
 // Uses TMDB v3 API directly when `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` is configured,
 // and seamlessly falls back to live public TMDB-indexed Cinemeta catalogs (`moviedb_id`,
-// IMDb ID, HD posters, backdrops, ratings, genres, descriptions) + VidSrc latest feeds
-// so every category, genre filter, and bulk import works out of the box with zero API keys.
+// IMDb ID, HD posters, backdrops, ratings, genres, descriptions) so every category, genre
+// filter, and bulk import works out of the box with zero API keys.
 
 import { getServerEnv } from "./env.server";
 import {
@@ -14,7 +14,29 @@ import {
   type TmdbGenreOption,
   type TmdbMediaCategory,
 } from "./tmdb-categories";
-import type { VidSrcCatalogItem, VidSrcContentType } from "./vidsrc.server";
+
+export type TmdbContentType = "movie" | "tv";
+
+export type TmdbCatalogItem = {
+  id: string;
+  mediaType: TmdbContentType;
+  itemKind: "movie" | "tv" | "episode";
+  tmdbId: number | null;
+  imdbId: string | null;
+  title: string;
+  releaseYear: number | null;
+  overview: string;
+  genres: string[];
+  rating: number | null;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  quality: string | null;
+  season: number | null;
+  episode: number | null;
+  seasonsCount: number | null;
+  timeAdded: string | null;
+  source: "tmdb-live";
+};
 
 export {
   getGenresForMediaType,
@@ -32,7 +54,7 @@ const TMDB_IMG_POSTER = "https://image.tmdb.org/t/p/w500";
 const TMDB_IMG_BACKDROP = "https://image.tmdb.org/t/p/w1280";
 
 export function resolveGenreOption(
-  mediaType: VidSrcContentType,
+  mediaType: TmdbContentType,
   genreInput?: string | number | null,
 ): TmdbGenreOption | null {
   if (genreInput === undefined || genreInput === null) return null;
@@ -96,7 +118,7 @@ function slugifyName(name: string): string {
 }
 
 export type TmdbCategoryFeedResult = {
-  items: VidSrcCatalogItem[];
+  items: TmdbCatalogItem[];
   hasMorePages: boolean;
   totalPages: number | null;
   provider: "tmdb-v3" | "cinemeta-tmdb";
@@ -120,7 +142,7 @@ function pruneCache() {
  * Fetches directly from TMDB v3 REST API when `TMDB_READ_ACCESS_TOKEN` or `TMDB_API_KEY` is configured.
  */
 async function fetchFromTmdbV3(params: {
-  mediaType: VidSrcContentType;
+  mediaType: TmdbContentType;
   category: TmdbMediaCategory;
   genre: TmdbGenreOption | null;
   query: string;
@@ -206,7 +228,7 @@ async function fetchFromTmdbV3(params: {
     const rows = Array.isArray(json.results) ? json.results : [];
     const genreMap = isTv ? TV_GENRE_NAME_BY_ID : MOVIE_GENRE_NAME_BY_ID;
 
-    const items: VidSrcCatalogItem[] = [];
+    const items: TmdbCatalogItem[] = [];
     for (const row of rows) {
       const tmdbId = parsePositiveInt(row["id"]);
       if (!tmdbId) continue;
@@ -241,7 +263,7 @@ async function fetchFromTmdbV3(params: {
         episode: null,
         seasonsCount: null,
         timeAdded: null,
-        source: "vidsrc-live",
+        source: "tmdb-live",
       });
     }
 
@@ -268,7 +290,7 @@ async function fetchFromTmdbV3(params: {
  * Every entry includes real `moviedb_id` (TMDB ID), IMDb ID, HD poster, backdrop, genres, and rating.
  */
 async function fetchFromCinemetaTmdb(params: {
-  mediaType: VidSrcContentType;
+  mediaType: TmdbContentType;
   category: TmdbMediaCategory;
   genre: TmdbGenreOption | null;
   query: string;
@@ -329,7 +351,7 @@ async function fetchFromCinemetaTmdb(params: {
     const json = (await res.json()) as { metas?: Array<Record<string, unknown>> };
     const metas = Array.isArray(json.metas) ? json.metas : [];
 
-    let items: VidSrcCatalogItem[] = [];
+    let items: TmdbCatalogItem[] = [];
     for (const meta of metas) {
       const rawImdb = typeof meta["id"] === "string" ? meta["id"].trim() : "";
       const imdbId = IMDB_ID_RE.test(rawImdb) ? rawImdb.toLowerCase() : null;
@@ -381,7 +403,7 @@ async function fetchFromCinemetaTmdb(params: {
         episode: null,
         seasonsCount: null,
         timeAdded: null,
-        source: "vidsrc-live",
+        source: "tmdb-live",
       });
     }
 
@@ -414,7 +436,7 @@ async function fetchFromCinemetaTmdb(params: {
  * with optional genre filter, search query, and pagination.
  */
 export async function fetchTmdbCategoryCatalog(params: {
-  mediaType: VidSrcContentType;
+  mediaType: TmdbContentType;
   category?: TmdbMediaCategory | undefined;
   genre?: string | number | null | undefined;
   query?: string | undefined;
@@ -493,7 +515,7 @@ const ALL_IMPORT_CATEGORIES: readonly TmdbMediaCategory[] = [
  * Bulk-imports Movies & TV Shows from all dynamic TMDB categories (`Trending`, `Popular`,
  * `Top Rated`, `New Releases`) — plus optional genres — directly into MovieStream's `movies`,
  * `series`, `genres`, and `movie_genres` tables so the entire catalog is immediately available
- * across MovieStream and playable via VidSrc without triggering any Bunny uploads.
+ * across MovieStream without triggering any Bunny uploads.
  */
 export async function importTmdbCategoriesToDb(options?: {
   includeMovies?: boolean | undefined;
@@ -531,10 +553,10 @@ export async function importTmdbCategoriesToDb(options?: {
 
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
-  const movieMap = new Map<number, VidSrcCatalogItem>();
-  const tvMap = new Map<number, VidSrcCatalogItem>();
+  const movieMap = new Map<number, TmdbCatalogItem>();
+  const tvMap = new Map<number, TmdbCatalogItem>();
 
-  const collectFeed = (target: Map<number, VidSrcCatalogItem>, items: VidSrcCatalogItem[]) => {
+  const collectFeed = (target: Map<number, TmdbCatalogItem>, items: TmdbCatalogItem[]) => {
     for (const item of items) {
       if (!item.tmdbId) continue;
       const existing = target.get(item.tmdbId);

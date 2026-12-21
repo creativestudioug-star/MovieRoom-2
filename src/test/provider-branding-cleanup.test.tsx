@@ -1,4 +1,3 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -6,11 +5,8 @@ import {
   getPrimaryProviderLabel,
 } from "@/components/ms/PlaybackSourceSelector";
 import { RiveStreamEmbedPlayer } from "@/components/ms/RiveStreamEmbedPlayer";
-import { VidSrcPlayer } from "@/components/ms/VidSrcPlayer";
-import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
 import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { CATALOGUE_PROVIDERS } from "@/lib/content-preference";
-import { DEFAULT_PLAYER_SETTINGS } from "@/lib/vidsrc-player";
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement>) => (
@@ -34,7 +30,7 @@ vi.mock("@/components/ms/WatchGate", () => ({
 }));
 
 const FORBIDDEN_PROVIDER_REGEX =
-  /\b(rivestream|vidsrc|munowatch|yocinema|softwatch|bunny\s*stream|axis\s*hd)\b/i;
+  /\b(rivestream|munowatch|yocinema|softwatch|bunny\s*stream|axis\s*hd)\b/i;
 
 describe("MovieStream UI provider branding cleanup", () => {
   it("maps every primary playback provider to neutral MovieStream labels", () => {
@@ -73,14 +69,6 @@ describe("MovieStream UI provider branding cleanup", () => {
         allowedOrigin: "https://www.rivestream.app",
         modes: ["standard", "aggregator", "torrent"],
       },
-      vidsrcConfig: {
-        provider: "vidsrc",
-        enabled: true,
-        domain: "vidsrc.sh",
-        movieEnabled: true,
-        tvEnabled: true,
-        downloadsEnabled: false,
-      },
     });
 
     expect(sources.map((s) => s.id)).toEqual([
@@ -88,7 +76,6 @@ describe("MovieStream UI provider branding cleanup", () => {
       "rivestream:standard",
       "rivestream:aggregator",
       "rivestream:torrent",
-      "vidsrc",
     ]);
 
     for (const source of sources) {
@@ -121,40 +108,6 @@ describe("MovieStream UI provider branding cleanup", () => {
 
     expect(container.textContent ?? "").not.toMatch(FORBIDDEN_PROVIDER_REGEX);
     expect(screen.getByTestId("rivestream-embed-iframe")).toBeInTheDocument();
-  });
-
-  it("renders VidSrcPlayer and TheaterPlayer with neutral MovieStream player copy", () => {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    const vidsrcRender = render(
-      <QueryClientProvider client={queryClient}>
-        <VidSrcPlayer
-          mediaType="movie"
-          sourceId="533535"
-          tmdbId={533535}
-          title="Sample Cinema Title"
-          settings={DEFAULT_PLAYER_SETTINGS}
-        />
-      </QueryClientProvider>,
-    );
-    expect(vidsrcRender.container.textContent ?? "").not.toMatch(FORBIDDEN_PROVIDER_REGEX);
-    vidsrcRender.unmount();
-
-    const theaterRender = render(
-      <QueryClientProvider client={queryClient}>
-        <TheaterPlayer
-          mediaType="movie"
-          tmdbId={533535}
-          title="Sample Cinema Title"
-          settings={DEFAULT_PLAYER_SETTINGS}
-          onClose={vi.fn()}
-        />
-      </QueryClientProvider>,
-    );
-    expect(theaterRender.container.textContent ?? "").not.toMatch(FORBIDDEN_PROVIDER_REGEX);
-    theaterRender.unmount();
   });
 
   it("renders AdBlockerPanel with MovieStream Click-Shield branding instead of third-party names", () => {

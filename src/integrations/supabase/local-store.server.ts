@@ -492,9 +492,24 @@ function loadState(): LocalDbState {
       }
       const parsed = JSON.parse(fs.readFileSync(dbFile, "utf8")) as Partial<LocalDbState>;
       const base = createInitialState();
-      cachedState = { ...base, ...parsed };
+      const merged: LocalDbState = { ...base, ...parsed };
+      let strippedLegacyProviders = false;
+      if (Array.isArray(merged.playback_provider_settings)) {
+        const cleanedProviders = merged.playback_provider_settings.filter((row) => {
+          const name = typeof row?.provider_name === "string" ? row.provider_name.toLowerCase() : "";
+          return name !== "scrphd" && name !== "vidsrc";
+        });
+        if (cleanedProviders.length !== merged.playback_provider_settings.length) {
+          merged.playback_provider_settings = cleanedProviders;
+          strippedLegacyProviders = true;
+        }
+      }
+      cachedState = merged;
       cachedDbFile = dbFile;
       cachedMtimeMs = mtimeMs;
+      if (strippedLegacyProviders) {
+        saveState(merged);
+      }
       return cachedState;
     }
   } catch {

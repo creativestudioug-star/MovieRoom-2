@@ -1,10 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdBlockerPanel } from "@/components/ms/AdBlockerPanel";
 import { RiveStreamEmbedPlayer } from "@/components/ms/RiveStreamEmbedPlayer";
-import { TheaterPlayer } from "@/components/ms/TheaterPlayer";
-import { VidSrcPlayer } from "@/components/ms/VidSrcPlayer";
 import {
   addCustomAllowedDomain,
   addCustomBlockedDomain,
@@ -162,77 +159,6 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
     cleanup();
   });
 
-  it("mounts silent Click-Shield overlay in TheaterPlayer without exposing adblocker settings UI to users", async () => {
-    globalThis.fetch = vi.fn(async () =>
-      new Response(JSON.stringify({ title: "Inception", year: 2010, quality: "HD" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    ) as typeof fetch;
-
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc}>
-        <TheaterPlayer
-          mediaType="movie"
-          imdbId="tt1375666"
-          title="Inception"
-          onClose={() => {}}
-        />
-      </QueryClientProvider>,
-    );
-
-    const iframe = screen.getByTestId("vidsrc-embed-iframe") as HTMLIFrameElement;
-    const postMessageSpy = vi.fn();
-    Object.defineProperty(iframe, "contentWindow", {
-      value: { postMessage: postMessageSpy },
-      configurable: true,
-    });
-
-    // User-facing adblocker buttons & settings panels are strictly hidden
-    expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
-    expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
-    expect(screen.queryByTestId("click-shield-lock-btn")).toBeNull();
-
-    // Silent Click-Shield overlay is active by default from admin policy
-    const overlay = screen.getByTestId("vidsrc-click-shield-overlay");
-    expect(overlay).toBeTruthy();
-
-    // Clicking Play starts playback via postMessage without touching the iframe
-    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
-    expect(postMessageSpy).toHaveBeenCalledWith(
-      { player: true, action: "play" },
-      "https://vidsrc.sh",
-    );
-    expect(getAdShieldSnapshot().categoryCounts.clickShield).toBeGreaterThanOrEqual(1);
-
-    // When admin disables Click-Shield globally, overlay disappears automatically
-    act(() => {
-      setAdShieldCategory("clickShield", false);
-    });
-    expect(screen.queryByTestId("vidsrc-click-shield-overlay")).toBeNull();
-  });
-
-  it("mounts silent Click-Shield and safe transport bar in fullscreen VidSrcPlayer without user adblocker settings", () => {
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    render(
-      <QueryClientProvider client={qc}>
-        <VidSrcPlayer
-          mediaType="movie"
-          sourceId="tt1375666"
-          title="Inception"
-          settings={{ domain: "vidsrc.sh", autoplay: false, autonext: false }}
-        />
-      </QueryClientProvider>,
-    );
-
-    expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
-    expect(screen.getByTestId("vidsrc-transport-bar")).toBeTruthy();
-    expect(screen.queryByTestId("ad-shield-toggle-btn")).toBeNull();
-    expect(screen.queryByTestId("ad-shield-panel")).toBeNull();
-    expect(screen.queryByTestId("click-shield-lock-btn")).toBeNull();
-  });
-
   it("lets admins manage custom domain rules and inspect blocked logs inside AdBlockerPanel", () => {
     render(<AdBlockerPanel />);
 
@@ -279,10 +205,9 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
     cleanup();
   });
 
-  it("enforces sandbox + popup guard on RiveStreamEmbedPlayer and Click-Shield on VidSrc mode", () => {
+  it("enforces sandbox + popup guard on RiveStreamEmbedPlayer", () => {
     const { unmount } = render(
       <RiveStreamEmbedPlayer
-        provider="rivestream"
         embedUrl="https://www.rivestream.app/embed?type=movie&id=27205"
         title="Inception"
       />,
@@ -298,18 +223,5 @@ describe("Built-in Standard AdBlock Shield Engine", () => {
     });
     expect(blockedPopup?.closed).toBe(true);
     unmount();
-
-    const vidsrcRender = render(
-      <RiveStreamEmbedPlayer
-        provider="vidsrc"
-        embedUrl="https://vidsrc.sh/embed/movie/tt1375666"
-        title="Inception"
-      />,
-    );
-    const vidsrcIframe = screen.getByTestId("rivestream-embed-iframe") as HTMLIFrameElement;
-    expect(vidsrcIframe.getAttribute("sandbox")).toBeNull();
-    expect(vidsrcIframe.getAttribute("tabindex")).toBe("-1");
-    expect(screen.getByTestId("vidsrc-click-shield-overlay")).toBeTruthy();
-    vidsrcRender.unmount();
   });
 });
