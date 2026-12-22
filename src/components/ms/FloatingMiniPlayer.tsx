@@ -20,6 +20,7 @@ import {
   toggleNativePictureInPicture,
   useMiniPlayer,
 } from "@/hooks/use-mini-player";
+import { VideoBrandOverlay } from "@/components/ms/VideoBrandOverlay";
 import { preloadHlsLibrary } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
@@ -461,8 +462,10 @@ export function FloatingMiniPlayer() {
           className="size-full object-contain"
         />
 
+        <VideoBrandOverlay videoRef={videoRef} compact />
+
         {loading && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/35">
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/35">
             <Loader2 className="size-6 animate-spin text-primary" />
           </div>
         )}
@@ -470,7 +473,7 @@ export function FloatingMiniPlayer() {
         {/* Top drag bar + quick expand/close controls */}
         <div
           className={cn(
-            "absolute inset-x-0 top-0 flex items-center justify-between gap-1 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-2 py-1.5 transition-opacity duration-150",
+            "absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-1 bg-gradient-to-b from-black/85 via-black/45 to-transparent px-2 py-1.5 transition-opacity duration-150",
             controlsVisible || !playing ? "opacity-100" : "opacity-85 sm:opacity-0 sm:group-hover:opacity-100",
           )}
         >

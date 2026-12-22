@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import { DownloadButton } from "@/components/ms/Premium";
+import { VideoBrandOverlay } from "@/components/ms/VideoBrandOverlay";
 import {
   isNativePictureInPictureSupported,
   isVideoInNativePictureInPicture,
@@ -2652,6 +2653,9 @@ export function VideoPlayer({
           />
         ))}
       </video>
+
+      {/* Brand logo overlay anchored to the rendered video frame to cover the top-right MunoWatch watermark */}
+      {!error && !locked && <VideoBrandOverlay videoRef={video} />}
 
       {/* Explicit Play overlay when browser autoplay policy pauses video after metadata loads */}
       {autoplayBlocked && !playing && !error && !locked && (
