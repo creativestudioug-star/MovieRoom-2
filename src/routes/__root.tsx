@@ -15,6 +15,7 @@ import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { MiniPlayerProvider, useMiniPlayer } from "@/hooks/use-mini-player";
+import { WatchHistorySyncBridge } from "@/hooks/use-watch-history";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { supabase } from "@/integrations/supabase/client";
@@ -35,7 +36,14 @@ const GOOGLE_FONTS_HREF =
   "https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Manrope:wght@400;500;600;700&display=swap";
 
 import { toCdnAssetUrl } from "@/lib/cdn";
-import { isBareChromePath, recordBrowseLocation } from "@/lib/nav-history";
+import {
+  consumePendingScrollRestore,
+  getSavedScrollPosition,
+  isBareChromePath,
+  markPendingScrollRestore,
+  recordBrowseLocation,
+  saveScrollPosition,
+} from "@/lib/nav-history";
 import appCss from "../styles.css?url";
 import { isAbortError } from "../lib/error-capture";
 
@@ -371,7 +379,50 @@ function RootComponent() {
 
   useEffect(() => {
     recordBrowseLocation(resolvedHref);
+
+    if (typeof window === "undefined") return;
+    // Restore saved scroll position when returning via Back button or browser popstate
+    const pendingY = consumePendingScrollRestore(resolvedHref);
+    if (pendingY !== null && pendingY > 0) {
+      let attempts = 0;
+      const tryRestore = () => {
+        window.scrollTo({ top: pendingY, behavior: "instant" as ScrollBehavior });
+        attempts += 1;
+        if (attempts < 6 && Math.abs(window.scrollY - pendingY) > 24) {
+          window.setTimeout(tryRestore, 90);
+        }
+      };
+      window.requestAnimationFrame(tryRestore);
+    }
+
+    // Track scroll position for browse routes so Back restores exact position
+    let scrollTimer: number | undefined;
+    const onScroll = () => {
+      if (scrollTimer !== undefined) return;
+      scrollTimer = window.setTimeout(() => {
+        scrollTimer = undefined;
+        saveScrollPosition(resolvedHref, window.scrollY);
+      }, 180);
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (scrollTimer !== undefined) window.clearTimeout(scrollTimer);
+      saveScrollPosition(resolvedHref, window.scrollY);
+    };
   }, [resolvedHref]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      const targetHref = `${window.location.pathname}${window.location.search}`;
+      if (getSavedScrollPosition(targetHref) !== null) {
+        markPendingScrollRestore(targetHref);
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   const bare = isBareChromePath(pathname) || isBareChromePath(activePathname);
 
@@ -442,6 +493,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <WatchHistorySyncBridge />
         <MiniPlayerProvider>
           <NavigationProgressBar />
           <MaintenanceWatcher pathname={pathname} />

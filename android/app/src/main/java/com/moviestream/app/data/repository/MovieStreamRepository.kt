@@ -157,7 +157,9 @@ class MovieStreamRepository(
         email: String,
         phone: String,
         password: String,
-        referralCode: String? = null
+        referralCode: String? = null,
+        whatsappOptIn: Boolean = true,
+        acceptedTerms: Boolean = true
     ): Result<AuthResponse> = runCatching {
         val cleanRef = referralCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
         val res = api.auth(
@@ -168,6 +170,8 @@ class MovieStreamRepository(
                 phone = phone.trim(),
                 password = password,
                 referralCode = cleanRef,
+                whatsappOptIn = whatsappOptIn,
+                acceptedTerms = acceptedTerms,
                 deviceId = deviceIdentityProvider.getDeviceId(),
                 deviceName = deviceIdentityProvider.getDeviceName(),
                 deviceType = deviceIdentityProvider.getDeviceType()
@@ -568,6 +572,15 @@ class MovieStreamRepository(
 
     suspend fun toggleWatchlist(movieId: String): Result<AccountActionResponse> = runCatching {
         val res = api.accountAction(AccountActionRequest(action = "toggle-watchlist", movieId = movieId))
+        val body = res.body()
+        if (!res.isSuccessful || body == null) error(extractError(res))
+        body
+    }
+
+    suspend fun setContentPreference(preference: String): Result<AccountActionResponse> = runCatching {
+        val res = api.accountAction(
+            AccountActionRequest(action = "set-content-preference", contentPreference = preference)
+        )
         val body = res.body()
         if (!res.isSuccessful || body == null) error(extractError(res))
         body

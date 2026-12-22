@@ -8,241 +8,394 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useRouter, useRouterState } from "@tanstack/react-router";
+import { useLocation, useRouter } from "@tanstack/react-router";
+import type { PlaybackTelemetryContext } from "@/lib/playback-metrics";
+import type { StreamAudioSource } from "@/lib/stream.functions";
+import type { WatchHistoryItem } from "@/lib/watch-history";
+import {
+  getPreWatchBrowseHref,
+  hasInternalPreviousLocation,
+  markPendingScrollRestore,
+  normalizeHref,
+} from "@/lib/nav-history";
+import type {
+  ExternalQualitySource,
+  ExternalSubtitleTrack,
+  PreviewBeatAction,
+} from "@/components/ms/VideoPlayer";
 
-export interface MiniPlayerSession {
+export type WatchHistorySessionMeta = Omit<
+  WatchHistoryItem,
+  "positionSeconds" | "durationSeconds" | "updatedAtMs" | "removedFromContinue" | "removedFromHistory"
+>;
+
+export type PersistentPlayerSession = {
+  /** Stable unique ID for this stream (e.g. "movie:<slug>", "episode:<id>", "axis:<resumeKey>"). */
+  sessionId: string;
   src: string;
   fallbackUrl?: string | null | undefined;
   fallbackUrls?: string[] | undefined;
+  movieId?: string | undefined;
+  externalMovieId?: string | null | undefined;
+  alternateAudioSources?: StreamAudioSource[] | undefined;
+  qualitySources?: ExternalQualitySource[] | undefined;
+  maxAutoResolution?: number | undefined;
+  subtitleTracks?: ExternalSubtitleTrack[] | undefined;
   title: string;
   subtitle?: string | undefined;
   poster?: string | undefined;
-  currentTime: number;
-  duration: number;
-  isPlaying: boolean;
-  muted: boolean;
-  volume: number;
-  playbackRate: number;
-  isLive?: boolean | undefined;
-  /** Exact watch route URL (e.g. /watch/slug, /watch/episode/id, /watch/title/path?type=tv&season=1&episode=2). */
-  returnTo: string;
-  /** Optional free-preview remaining seconds so mini-player never bypasses preview limits. */
-  previewRemaining?: number | null | undefined;
+  startAt?: number | undefined;
+  subtitleUrl?: string | null;
+  subtitleLabel?: string | null;
   onProgress?: ((position: number, duration: number) => void) | undefined;
-}
+  onSourceExpired?: (() => Promise<boolean | void> | boolean | void) | undefined;
+  next?: { label: string; episodeId: string } | undefined;
+  nextHref?: { label: string; href: string } | undefined;
+  preview?:
+    | {
+        remaining: number;
+        beat: (action: PreviewBeatAction) => Promise<{ remaining: number; unlimited: boolean }>;
+      }
+    | undefined;
+  /** Details page fallback (movie or series details page, or "/" if none exists). */
+  backTo: string;
+  /** Exact watch URL to navigate back to when restoring from mini-player. */
+  watchUrl: string;
+  /** Exact browse page the user originally came from before opening `/watch/*`. */
+  returnBrowseTo: string;
+  downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
+  directDownload?: { url: string; filename: string } | undefined;
+  isLive?: boolean | undefined;
+  telemetryContext?: PlaybackTelemetryContext | undefined;
+  /** Full metadata used to save rich cross-device & guest watch history. */
+  watchHistoryMeta?: WatchHistorySessionMeta | undefined;
+};
 
-type ResumeHandoffEntry = {
-  time: number;
-  savedAt: number;
+export type PlayerMode = "full" | "mini";
+
+export type PlayerControllerHandle = {
+  flushProgress: (opts?: { keepalive?: boolean }) => void;
+  isPlaying: () => boolean;
+  isFullscreen: () => boolean;
+  exitFullscreen: () => Promise<void>;
+  seekToBeginning: () => void;
+  getCurrentTime: () => number;
 };
 
 type MiniPlayerContextValue = {
-  session: MiniPlayerSession | null;
-  enterMiniPlayer: (nextSession: MiniPlayerSession, browseTo?: string) => void;
-  closeMiniPlayer: () => void;
-  expandMiniPlayer: (liveTime?: number) => void;
-  recordLivePosition: (returnTo: string, time: number, duration?: number) => void;
-  consumeResumeHandoff: (returnTo: string) => number | null;
+  session: PersistentPlayerSession | null;
+  mode: PlayerMode;
+  /** Starts or attaches to the single persistent video player mounted above routing. */
+  openPlayer: (
+    nextSession: Omit<PersistentPlayerSession, "returnBrowseTo"> & {
+      returnBrowseTo?: string;
+      forceStartFromBeginning?: boolean;
+    },
+  ) => void;
+  /** Minimizes the active player into the floating corner mini-player and returns to the prior browse page. */
+  minimizePlayer: (opts?: { skipNavigation?: boolean }) => void;
+  /** Restores the mini-player seamlessly to full watch mode at the exact same live timestamp. */
+  restorePlayer: () => void;
+  /** Saves progress and completely stops & closes the persistent video player. */
+  closePlayer: (opts?: { navigateBack?: boolean }) => void;
+  /** Handles Back from the watch page: exits fullscreen first, minimizes if playing, otherwise closes. */
+  handleWatchBack: () => void;
+  /** Registers imperative handles from the single mounted VideoPlayer instance. */
+  registerController: (handle: PlayerControllerHandle | null) => void;
+  /** Legacy compatibility helper (always returns null now since single player never reloads). */
+  consumeResumeHandoff: (watchUrl: string) => number | null;
 };
 
-const MiniPlayerContext = createContext<MiniPlayerContextValue | null>(null);
-
-const HANDOFF_TTL_MS = 10 * 60_000;
-
-type SafariPipVideo = HTMLVideoElement & {
-  webkitSupportsPresentationMode?: (mode: "inline" | "fullscreen" | "picture-in-picture") => boolean;
-  webkitSetPresentationMode?: (mode: "inline" | "fullscreen" | "picture-in-picture") => void;
-  webkitPresentationMode?: "inline" | "fullscreen" | "picture-in-picture";
-};
-
-export function isNativePictureInPictureSupported(video?: HTMLVideoElement | null): boolean {
-  if (typeof document === "undefined") return false;
-  if (
-    "pictureInPictureEnabled" in document &&
-    Boolean(document.pictureInPictureEnabled) &&
-    (!video || !video.disablePictureInPicture)
-  ) {
-    return true;
-  }
-  const safariVideo = video as SafariPipVideo | null | undefined;
-  if (
-    safariVideo &&
-    typeof safariVideo.webkitSupportsPresentationMode === "function" &&
-    safariVideo.webkitSupportsPresentationMode("picture-in-picture")
-  ) {
-    return true;
-  }
-  return false;
-}
-
-export function isVideoInNativePictureInPicture(video?: HTMLVideoElement | null): boolean {
-  if (typeof document === "undefined" || !video) return false;
-  if (document.pictureInPictureElement === video) return true;
-  const safariVideo = video as SafariPipVideo;
-  return safariVideo.webkitPresentationMode === "picture-in-picture";
-}
-
-export async function toggleNativePictureInPicture(video: HTMLVideoElement | null): Promise<boolean> {
-  if (typeof document === "undefined" || !video) return false;
-
-  // Standard Picture-in-Picture API (Chrome, Edge, Firefox, Safari 13.1+, Android Chrome)
-  if ("pictureInPictureEnabled" in document && document.pictureInPictureEnabled) {
-    if (document.pictureInPictureElement === video) {
-      await document.exitPictureInPicture();
-      return false;
-    }
-    if (document.pictureInPictureElement) {
-      await document.exitPictureInPicture().catch(() => null);
-    }
-    if (typeof video.requestPictureInPicture === "function") {
-      await video.requestPictureInPicture();
-      return true;
-    }
-  }
-
-  // Safari WebKit fallback
-  const safariVideo = video as SafariPipVideo;
-  if (
-    typeof safariVideo.webkitSupportsPresentationMode === "function" &&
-    typeof safariVideo.webkitSetPresentationMode === "function" &&
-    safariVideo.webkitSupportsPresentationMode("picture-in-picture")
-  ) {
-    const nextMode =
-      safariVideo.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
-    safariVideo.webkitSetPresentationMode(nextMode);
-    return nextMode === "picture-in-picture";
-  }
-
-  return false;
-}
-
-function normalizeRouteKey(url: string): string {
-  const trimmed = url.trim();
-  if (!trimmed) return "";
-  try {
-    const parsed = new URL(trimmed, "https://moviestream.local");
-    return `${parsed.pathname}${parsed.search}`;
-  } catch {
-    return trimmed;
-  }
-}
+const MiniPlayerContext = createContext<MiniPlayerContextValue>({
+  session: null,
+  mode: "full",
+  openPlayer: () => {},
+  minimizePlayer: () => {},
+  restorePlayer: () => {},
+  closePlayer: () => {},
+  handleWatchBack: () => {},
+  registerController: () => {},
+  consumeResumeHandoff: () => null,
+});
 
 export function MiniPlayerProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const pathname = useRouterState({
-    select: (s) => (s.resolvedLocation ?? s.location).pathname,
-  });
-  const [session, setSession] = useState<MiniPlayerSession | null>(null);
-  const handoffMapRef = useRef<Map<string, ResumeHandoffEntry>>(new Map());
-  const sessionRef = useRef<MiniPlayerSession | null>(null);
+  const location = useLocation();
+  const [session, setSession] = useState<PersistentPlayerSession | null>(null);
+  const [mode, setMode] = useState<PlayerMode>("full");
+
+  const sessionRef = useRef<PersistentPlayerSession | null>(null);
   sessionRef.current = session;
+  const modeRef = useRef<PlayerMode>("full");
+  modeRef.current = mode;
+  const controllerRef = useRef<PlayerControllerHandle | null>(null);
+  const explicitExitRef = useRef(false);
 
-  // Automatically dismiss the floating mini-player whenever the user navigates to any full watch page
-  // so two players never produce overlapping audio.
-  useEffect(() => {
-    if (pathname.startsWith("/watch") && sessionRef.current) {
-      setSession(null);
-    }
-  }, [pathname]);
-
-  const recordLivePosition = useCallback((returnTo: string, time: number, duration?: number) => {
-    const key = normalizeRouteKey(returnTo);
-    if (!key || !Number.isFinite(time) || time < 0) return;
-    handoffMapRef.current.set(key, { time, savedAt: Date.now() });
-    setSession((prev) => {
-      if (!prev || normalizeRouteKey(prev.returnTo) !== key) return prev;
-      const nextDuration =
-        typeof duration === "number" && Number.isFinite(duration) && duration > 0
-          ? duration
-          : prev.duration;
-      if (Math.abs(prev.currentTime - time) < 0.75 && prev.duration === nextDuration) return prev;
-      return { ...prev, currentTime: time, duration: nextDuration };
-    });
+  const registerController = useCallback((handle: PlayerControllerHandle | null) => {
+    controllerRef.current = handle;
   }, []);
 
-  const consumeResumeHandoff = useCallback((returnTo: string): number | null => {
-    const key = normalizeRouteKey(returnTo);
-    if (!key) return null;
-    const entry = handoffMapRef.current.get(key);
-    if (!entry) return null;
-    handoffMapRef.current.delete(key);
-    if (Date.now() - entry.savedAt > HANDOFF_TTL_MS) return null;
-    return entry.time > 0 ? entry.time : null;
-  }, []);
-
-  const enterMiniPlayer = useCallback(
-    (nextSession: MiniPlayerSession, browseTo?: string) => {
-      const normalizedReturn = normalizeRouteKey(nextSession.returnTo);
-      if (normalizedReturn && Number.isFinite(nextSession.currentTime) && nextSession.currentTime > 0) {
-        handoffMapRef.current.set(normalizedReturn, {
-          time: nextSession.currentTime,
-          savedAt: Date.now(),
-        });
-      }
-      setSession({
-        ...nextSession,
-        returnTo: normalizedReturn || nextSession.returnTo,
-      });
-
-      // Navigate away from /watch/... so the user can browse the app immediately
+  const navigateToReturnTarget = useCallback(
+    (targetHref: string) => {
       const safeTarget =
-        browseTo && browseTo.startsWith("/") && !browseTo.startsWith("/watch")
-          ? browseTo
+        targetHref && targetHref.startsWith("/") && !targetHref.startsWith("//") && !targetHref.startsWith("/watch")
+          ? targetHref
           : "/";
-      if (typeof window !== "undefined" && window.location.pathname.startsWith("/watch")) {
-        void router.navigate({ to: safeTarget });
+      markPendingScrollRestore(safeTarget);
+
+      // Prefer real browser history.back() when we know the user came from an internal page,
+      // so Browser Back, Phone Back, and Minimize/Back stay 100% aligned with zero duplicate entries.
+      const currentHref = `${location.pathname}${location.searchStr ?? ""}`;
+      if (
+        typeof window !== "undefined" &&
+        window.history.length > 1 &&
+        hasInternalPreviousLocation(currentHref)
+      ) {
+        window.history.back();
+        return;
       }
+
+      void Promise.resolve(router.navigate({ href: safeTarget, replace: true })).catch(() => {
+        if (typeof window !== "undefined") {
+          window.location.assign(safeTarget);
+        }
+      });
     },
-    [router],
+    [location.pathname, location.searchStr, router],
   );
 
-  const closeMiniPlayer = useCallback(() => {
-    setSession(null);
-  }, []);
+  const openPlayer = useCallback(
+    (
+      nextInput: Omit<PersistentPlayerSession, "returnBrowseTo"> & {
+        returnBrowseTo?: string;
+        forceStartFromBeginning?: boolean;
+      },
+    ) => {
+      const current = sessionRef.current;
 
-  const expandMiniPlayer = useCallback(
-    (liveTime?: number) => {
-      const active = sessionRef.current;
-      if (!active) return;
-      const key = normalizeRouteKey(active.returnTo);
-      const resumeAt =
-        typeof liveTime === "number" && Number.isFinite(liveTime) && liveTime > 0
-          ? liveTime
-          : active.currentTime;
-      if (key && resumeAt > 0) {
-        handoffMapRef.current.set(key, { time: resumeAt, savedAt: Date.now() });
+      // Same video already mounted (e.g. user clicked Restore from mini-player or navigated back to watch route)
+      if (current && current.sessionId === nextInput.sessionId) {
+        if (nextInput.forceStartFromBeginning) {
+          controllerRef.current?.seekToBeginning();
+        }
+        setSession((prev) =>
+          prev && prev.sessionId === nextInput.sessionId
+            ? {
+                ...prev,
+                ...nextInput,
+                // Keep original returnBrowseTo so minimizing again still returns to where user started
+                returnBrowseTo: prev.returnBrowseTo,
+                // Keep original src unless stream explicitly refreshed with a different URL
+                src: nextInput.src || prev.src,
+              }
+            : prev,
+        );
+        setMode("full");
+        return;
       }
-      const target = active.returnTo || "/";
+
+      // Starting another movie or episode: save outgoing playback progress FIRST before replacing!
+      if (current && current.sessionId !== nextInput.sessionId) {
+        controllerRef.current?.flushProgress({ keepalive: true });
+      }
+
+      // Preserve returnBrowseTo across consecutive episode switches (e.g. S1E1 -> S1E2 still returns to series/browse page)
+      const inheritedReturn =
+        current && location.pathname.startsWith("/watch") ? current.returnBrowseTo : undefined;
+      const resolvedReturn =
+        nextInput.returnBrowseTo ||
+        inheritedReturn ||
+        getPreWatchBrowseHref(nextInput.backTo);
+
+      setSession({
+        ...nextInput,
+        returnBrowseTo: resolvedReturn,
+      });
+      setMode("full");
+    },
+    [location.pathname],
+  );
+
+  const minimizePlayer = useCallback(
+    (opts?: { skipNavigation?: boolean }) => {
+      const current = sessionRef.current;
+      if (!current) return;
+
+      // Save progress immediately on minimize
+      controllerRef.current?.flushProgress();
+
+      // Exit fullscreen first if active
+      if (controllerRef.current?.isFullscreen()) {
+        void controllerRef.current.exitFullscreen();
+      }
+
+      setMode("mini");
+
+      if (!opts?.skipNavigation && location.pathname.startsWith("/watch")) {
+        const target = current.returnBrowseTo || getPreWatchBrowseHref(current.backTo);
+        navigateToReturnTarget(target);
+      }
+    },
+    [location.pathname, navigateToReturnTarget],
+  );
+
+  const restorePlayer = useCallback(() => {
+    const current = sessionRef.current;
+    if (!current) return;
+    setMode("full");
+    const targetWatchUrl = normalizeHref(current.watchUrl);
+    const currentHref = normalizeHref(`${location.pathname}${location.searchStr ?? ""}`);
+    if (currentHref !== targetWatchUrl) {
+      void Promise.resolve(router.navigate({ href: targetWatchUrl })).catch(() => {
+        if (typeof window !== "undefined") {
+          window.location.assign(targetWatchUrl);
+        }
+      });
+    }
+  }, [location.pathname, location.searchStr, router]);
+
+  const closePlayer = useCallback(
+    (opts?: { navigateBack?: boolean }) => {
+      const current = sessionRef.current;
+      explicitExitRef.current = true;
+      controllerRef.current?.flushProgress({ keepalive: true });
+      if (controllerRef.current?.isFullscreen()) {
+        void controllerRef.current.exitFullscreen();
+      }
       setSession(null);
-      void router.navigate({ to: target });
+      setMode("full");
+
+      if (opts?.navigateBack && location.pathname.startsWith("/watch")) {
+        const target = current?.returnBrowseTo || getPreWatchBrowseHref(current?.backTo || "/");
+        navigateToReturnTarget(target);
+      }
     },
-    [router],
+    [location.pathname, navigateToReturnTarget],
   );
+
+  const handleWatchBack = useCallback(() => {
+    const current = sessionRef.current;
+    const ctrl = controllerRef.current;
+
+    // 1. If player is in fullscreen, FIRST Back exits fullscreen without leaving the watch page
+    if (ctrl?.isFullscreen()) {
+      void ctrl.exitFullscreen();
+      return;
+    }
+
+    // 2. While video is actively playing on the watch page, pressing Back minimizes instead of closing
+    if (current && ctrl?.isPlaying()) {
+      minimizePlayer();
+      return;
+    }
+
+    // 3. Otherwise (paused / ended / error / locked), save progress, close player, and return to prior page
+    closePlayer({ navigateBack: true });
+  }, [closePlayer, minimizePlayer]);
+
+  // Coordinate browser / phone Back & Forward with the single persistent player:
+  // - Leaving `/watch/*` while video is playing automatically switches to mini-player (zero reload!)
+  // - Leaving `/watch/*` while paused/ended saves progress and closes cleanly
+  // - Returning via Forward/link to the same `/watch/*` URL seamlessly restores full mode!
+  useEffect(() => {
+    const current = sessionRef.current;
+    if (!current) {
+      explicitExitRef.current = false;
+      return;
+    }
+
+    const isOnWatchRoute = location.pathname.startsWith("/watch");
+    if (!isOnWatchRoute) {
+      if (explicitExitRef.current) {
+        explicitExitRef.current = false;
+        return;
+      }
+      if (modeRef.current === "full") {
+        if (controllerRef.current?.isPlaying()) {
+          controllerRef.current.flushProgress();
+          setMode("mini");
+        } else {
+          controllerRef.current?.flushProgress({ keepalive: true });
+          setSession(null);
+        }
+      }
+      return;
+    }
+
+    // Back on the exact same watch URL -> restore full mode automatically
+    const currentHref = normalizeHref(`${location.pathname}${location.searchStr ?? ""}`);
+    const sessionHref = normalizeHref(current.watchUrl);
+    if (currentHref === sessionHref && modeRef.current === "mini") {
+      setMode("full");
+    }
+  }, [location.pathname, location.searchStr]);
+
+  const consumeResumeHandoff = useCallback((_watchUrl: string) => null, []);
 
   const value = useMemo<MiniPlayerContextValue>(
     () => ({
       session,
-      enterMiniPlayer,
-      closeMiniPlayer,
-      expandMiniPlayer,
-      recordLivePosition,
+      mode,
+      openPlayer,
+      minimizePlayer,
+      restorePlayer,
+      closePlayer,
+      handleWatchBack,
+      registerController,
       consumeResumeHandoff,
     }),
-    [session, enterMiniPlayer, closeMiniPlayer, expandMiniPlayer, recordLivePosition, consumeResumeHandoff],
+    [
+      session,
+      mode,
+      openPlayer,
+      minimizePlayer,
+      restorePlayer,
+      closePlayer,
+      handleWatchBack,
+      registerController,
+      consumeResumeHandoff,
+    ],
   );
 
   return <MiniPlayerContext.Provider value={value}>{children}</MiniPlayerContext.Provider>;
 }
 
-const NOOP_MINI_PLAYER: MiniPlayerContextValue = {
-  session: null,
-  enterMiniPlayer: () => {},
-  closeMiniPlayer: () => {},
-  expandMiniPlayer: () => {},
-  recordLivePosition: () => {},
-  consumeResumeHandoff: () => null,
-};
-
 export function useMiniPlayer(): MiniPlayerContextValue {
-  return useContext(MiniPlayerContext) ?? NOOP_MINI_PLAYER;
+  return useContext(MiniPlayerContext);
+}
+
+/** Checks whether the browser supports native Picture-in-Picture on `<video>`. */
+export function isNativePictureInPictureSupported(videoEl?: HTMLVideoElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  const doc = document as Document & { pictureInPictureEnabled?: boolean };
+  if (!doc.pictureInPictureEnabled) return false;
+  const v = videoEl as (HTMLVideoElement & { disablePictureInPicture?: boolean }) | null | undefined;
+  if (v && v.disablePictureInPicture) return false;
+  return typeof HTMLVideoElement !== "undefined" && "requestPictureInPicture" in HTMLVideoElement.prototype;
+}
+
+export function isVideoInNativePictureInPicture(videoEl?: HTMLVideoElement | null): boolean {
+  if (typeof document === "undefined" || !videoEl) return false;
+  const doc = document as Document & { pictureInPictureElement?: Element | null };
+  return doc.pictureInPictureElement === videoEl;
+}
+
+export async function toggleNativePictureInPicture(videoEl: HTMLVideoElement): Promise<boolean> {
+  const doc = document as Document & {
+    pictureInPictureElement?: Element | null;
+    exitPictureInPicture?: () => Promise<void>;
+  };
+  const v = videoEl as HTMLVideoElement & {
+    requestPictureInPicture?: () => Promise<unknown>;
+  };
+
+  if (doc.pictureInPictureElement === videoEl && typeof doc.exitPictureInPicture === "function") {
+    await doc.exitPictureInPicture();
+    return false;
+  }
+  if (typeof v.requestPictureInPicture === "function") {
+    await v.requestPictureInPicture();
+    return true;
+  }
+  throw new Error("Picture-in-Picture is not supported in this browser");
 }

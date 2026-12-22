@@ -39,15 +39,19 @@ export const Route = createFileRoute("/search")({
 
 function NonTranslatedSearchView({
   initialQuery,
+  initialType,
   onQueryChange,
+  onTypeChange,
 }: {
   initialQuery: string;
+  initialType: "all" | "movie" | "tv";
   onQueryChange: (q: string) => void;
+  onTypeChange: (t: "all" | "movie" | "tv") => void;
 }) {
   const fetchSearch = useServerFn(fetchAxisSearchFn);
   const fetchTrending = useServerFn(fetchAxisTrendingFn);
   const [input, setInput] = useState(initialQuery);
-  const [typeFilter, setTypeFilter] = useState<"all" | "movie" | "tv">("all");
+  const typeFilter = initialType;
 
   useEffect(() => {
     setInput(initialQuery);
@@ -204,7 +208,7 @@ function NonTranslatedSearchView({
                 type="button"
                 size="sm"
                 variant={typeFilter === tab.id ? "hero" : "secondary"}
-                onClick={() => setTypeFilter(tab.id)}
+                onClick={() => onTypeChange(tab.id)}
               >
                 {tab.label}
               </Button>
@@ -249,10 +253,27 @@ function SearchPage() {
   const { user, contentPreference } = useAuth();
 
   if (user && contentPreference === "non_translated") {
+    const initialType: "all" | "movie" | "tv" =
+      filters.type === "movies" ? "movie" : filters.type === "series" ? "tv" : "all";
     return (
       <NonTranslatedSearchView
         initialQuery={filters.q ?? ""}
-        onQueryChange={(q) => navigate({ search: q ? { q } : {}, replace: true })}
+        initialType={initialType}
+        onQueryChange={(q) =>
+          navigate({
+            search: clean({ ...filters, q: q || undefined }),
+            replace: true,
+          })
+        }
+        onTypeChange={(t) =>
+          navigate({
+            search: clean({
+              ...filters,
+              type: t === "movie" ? "movies" : t === "tv" ? "series" : undefined,
+            }),
+            replace: true,
+          })
+        }
       />
     );
   }

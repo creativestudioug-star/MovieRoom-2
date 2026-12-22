@@ -9,6 +9,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -84,9 +86,15 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.nativeKeyCode
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -105,6 +113,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -113,11 +122,11 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.R
 import com.moviestream.app.data.media.VideoSegmentCachePolicy
 import com.moviestream.app.data.model.StreamQualityDto
 import com.moviestream.app.data.model.SubtitleTrackDto
 import com.moviestream.app.data.remote.ApiClient
-import com.moviestream.app.ui.components.BunnyStreamWebPlayer
 import com.moviestream.app.ui.components.ShimmerBox
 import com.moviestream.app.ui.components.SubscriptionRequiredDialog
 import com.moviestream.app.ui.theme.MsBgPrimary
@@ -141,6 +150,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 internal fun formatVideoQualityLabel(height: Int, bitrate: Int): String {
     val resLabel = when {
@@ -206,7 +217,9 @@ fun VideoPlayerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(false) }
     var streamError by remember { mutableStateOf<String?>(null) }
-    var bunnyEmbedUrl by remember { mutableStateOf<String?>(null) }
+    var videoWidth by remember { mutableIntStateOf(0) }
+    var videoHeight by remember { mutableIntStateOf(0) }
+    var playerContainerSize by remember { mutableStateOf(IntSize.Zero) }
     var effectiveResumeSec by remember(contentId, startPositionSec) { mutableIntStateOf(startPositionSec) }
     var streamUrl by remember { mutableStateOf<String?>(null) }
     var primaryRemoteUrl by remember { mutableStateOf<String?>(null) }
@@ -333,7 +346,8 @@ fun VideoPlayerScreen(
         isLoading = true
         isBuffering = false
         streamError = null
-        bunnyEmbedUrl = null
+        videoWidth = 0
+        videoHeight = 0
         streamUrl = null
         primaryRemoteUrl = null
         candidateUrls = emptyList()
@@ -383,13 +397,6 @@ fun VideoPlayerScreen(
             } else null
 
             previewRemaining = auth.previewRemaining
-
-            // Default to the official Bunny Stream Media Player whenever the backend provides a Bunny embed URL
-            if (localOffline == null && !auth.embedUrl.isNullOrBlank()) {
-                bunnyEmbedUrl = auth.embedUrl
-                isLoading = false
-                return@onSuccess
-            }
 
             val sortedQualities = auth.qualities
                 .filter { !it.url.isNullOrBlank() }
@@ -587,15 +594,45 @@ fun VideoPlayerScreen(
         seekFeedbackLabel = "Switched to $label for smoother playback"
     }
 
-    // Listen to ExoPlayer events -> track selection, auto-fallback, auto-next, preview heartbeats
+    // Fast startup stall failover: if initial buffering stalls for > 5.5s before playback begins
+    // and another untried candidate URL (e.g., proxy or alternate CDN) is available, switch seamlessly.
+    LaunchedEffect(isBuffering, streamUrl, isPlaying) {
+        val currentUrl = streamUrl ?: return@LaunchedEffect
+        if (!isBuffering || isPlaying) return@LaunchedEffect
+        delay(5_500L)
+        if (!isBuffering || isPlaying || streamUrl != currentUrl) return@LaunchedEffect
+        val nextCandidate = candidateUrls.firstOrNull { candidate ->
+            candidate != currentUrl && candidate !in triedCandidateUrls
+        } ?: return@LaunchedEffect
+        val savedPos = exoPlayer.currentPosition.coerceAtLeast(currentPosMs)
+        if (savedPos > 0L) {
+            currentPosMs = savedPos
+        }
+        triedCandidateUrls = triedCandidateUrls + nextCandidate
+        streamUrl = nextCandidate
+    }
+
+    // Listen to ExoPlayer events -> video size, track selection, auto-fallback, auto-next, preview heartbeats
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     isLoading = false
                     streamError = null
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
+                    val sz = exoPlayer.videoSize
+                    if (sz.width > 0 && sz.height > 0) {
+                        videoWidth = sz.width
+                        videoHeight = sz.height
+                    }
                     extractTracks(exoPlayer.currentTracks)
                 } else if (playbackState == Player.STATE_ENDED) {
                     if (
@@ -786,61 +823,6 @@ fun VideoPlayerScreen(
         }
     }
 
-    // Render embedded MovieStream Player when backend provides an embed URL
-    val activeBunnyEmbed = bunnyEmbedUrl
-    if (!activeBunnyEmbed.isNullOrBlank()) {
-        Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            BunnyStreamWebPlayer(
-                embedUrl = activeBunnyEmbed,
-                title = title,
-                startPositionSec = effectiveResumeSec,
-                previewRemaining = previewRemaining,
-                isLocked = showSubscriptionModal,
-                nextEpisodeId = nextEpisodeId,
-                nextEpisodeTitle = nextEpisodeTitle,
-                autoPlayNextEpisode = autoPlayNextEpisode,
-                onBack = onBack,
-                onProgressSave = { posSec, durSec ->
-                    viewModel.savePlaybackProgressAsync(
-                        movieId = if (!isEpisode) contentId else null,
-                        episodeId = if (isEpisode) contentId else null,
-                        progressSeconds = posSec,
-                        durationSeconds = durSec
-                    )
-                },
-                onPreviewBeat = { action ->
-                    viewModel.repository.sendPreviewBeat(action).getOrNull()?.let { beat ->
-                        beat.remaining to beat.unlimited
-                    }
-                },
-                onPreviewPauseAsync = {
-                    viewModel.sendPreviewBeatAsync("pause")
-                },
-                onPreviewLimitReached = {
-                    previewRemaining = 0
-                    showSubscriptionModal = true
-                },
-                onPlayNextEpisode = onPlayNextEpisode
-            )
-
-            if (showSubscriptionModal) {
-                SubscriptionRequiredDialog(
-                    title = title,
-                    variant = subscriptionModalVariant,
-                    onViewPlans = {
-                        showSubscriptionModal = false
-                        onOpenPlans()
-                    },
-                    onMaybeLater = {
-                        showSubscriptionModal = false
-                        onBack()
-                    }
-                )
-            }
-        }
-        return
-    }
-
     LaunchedEffect(seekFeedbackLabel) {
         if (seekFeedbackLabel != null) {
             delay(1_100L)
@@ -876,6 +858,7 @@ fun VideoPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onSizeChanged { playerContainerSize = it }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || showSubscriptionModal || showTrackDialog != null) {
                     return@onPreviewKeyEvent false
@@ -951,6 +934,17 @@ fun VideoPlayerScreen(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+
+            // Embedded MovieStream logo badge positioned over the top-right video picture corner
+            // (covers burned-in source watermarks cleanly across 2.39:1, 16:9, and 4:3 videos)
+            if (streamError == null && !isLoading) {
+                VideoBrandBadgeOverlay(
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    containerSize = playerContainerSize,
+                    isTvMode = isTvMode
+                )
+            }
         }
 
         // Dark cinema loading / buffering skeleton overlay (synced with website video player)
@@ -1066,13 +1060,20 @@ fun VideoPlayerScreen(
             }
         }
 
-        // Free-preview remaining badge when watching without an active subscription
+        // Free-preview remaining badge placed TopStart (clear of the top-right MovieStream video badge)
         previewRemaining?.let { rem ->
             if (!showSubscriptionModal) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 14.dp, end = 14.dp)
+                        .align(Alignment.TopStart)
+                        .let { mod ->
+                            if (isLandscape) mod.displayCutoutPadding()
+                            else mod.statusBarsPadding()
+                        }
+                        .padding(
+                            top = if (controlsVisible && !isLocked) 58.dp else 14.dp,
+                            start = 14.dp
+                        )
                         .clip(RoundedCornerShape(8.dp))
                         .background(MsBgPrimary.copy(alpha = 0.88f))
                         .border(1.dp, MsRed.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
@@ -1262,7 +1263,10 @@ fun VideoPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(onClick = { isLocked = !isLocked }) {
+                        PlayerControlIconButton(
+                            onClick = { isLocked = !isLocked },
+                            isTvMode = isTvMode
+                        ) {
                             Icon(
                                 imageVector = if (isLocked) Icons.Filled.Lock else Icons.Filled.LockOpen,
                                 contentDescription = if (isLocked) "Unlock" else "Lock",
@@ -1270,57 +1274,98 @@ fun VideoPlayerScreen(
                             )
                         }
                         if (!isLocked) {
-                            IconButton(onClick = {
-                                isMuted = !isMuted
-                                exoPlayer.volume = if (isMuted) 0f else 1f
-                                val audio = context.getSystemService(AudioManager::class.java)
-                                if (!isMuted && audio != null) {
-                                    audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
-                                }
-                            }) {
+                            PlayerControlIconButton(
+                                onClick = {
+                                    isMuted = !isMuted
+                                    exoPlayer.volume = if (isMuted) 0f else 1f
+                                    val audio = context.getSystemService(AudioManager::class.java)
+                                    if (!isMuted && audio != null) {
+                                        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_SAME, AudioManager.FLAG_SHOW_UI)
+                                    }
+                                },
+                                isTvMode = isTvMode
+                            ) {
                                 Icon(
                                     imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                                     contentDescription = "Volume",
                                     tint = MsTextPrimary
                                 )
                             }
-                            IconButton(onClick = { showTrackDialog = "quality" }) {
+                            PlayerControlIconButton(
+                                onClick = { showTrackDialog = "quality" },
+                                isTvMode = isTvMode
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.HighQuality,
                                     contentDescription = "Video Quality",
                                     tint = if (!selectedVideoQualityAuto) MsRed else MsTextPrimary
                                 )
                             }
-                            IconButton(onClick = { showTrackDialog = "audio" }) {
+                            PlayerControlIconButton(
+                                onClick = { showTrackDialog = "audio" },
+                                isTvMode = isTvMode
+                            ) {
                                 Icon(
                                     imageVector = Icons.Filled.Audiotrack,
                                     contentDescription = "Audio Track",
                                     tint = if (audioTracks.size > 1) MsRed else MsTextPrimary
                                 )
                             }
-                            IconButton(onClick = { showTrackDialog = "subtitles" }) {
+                            PlayerControlIconButton(
+                                onClick = { showTrackDialog = "subtitles" },
+                                isTvMode = isTvMode
+                            ) {
                                 Icon(
                                     imageVector = if (subtitlesEnabled && textTracks.isNotEmpty()) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionDisabled,
                                     contentDescription = "Subtitles",
                                     tint = if (subtitlesEnabled && textTracks.isNotEmpty()) MsRed else MsTextPrimary
                                 )
                             }
-                            IconButton(onClick = { showTrackDialog = "speed" }) {
-                                Icon(
-                                    imageVector = Icons.Filled.Speed,
-                                    contentDescription = "Playback Speed",
-                                    tint = if (playbackSpeed != 1.0f) MsRed else MsTextPrimary
-                                )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .tvFocusable(
+                                        onClick = { showTrackDialog = "speed" },
+                                        shape = RoundedCornerShape(10.dp),
+                                        focusedScale = if (isTvMode) 1.12f else 1.0f,
+                                        focusedBorderColor = MsTextPrimary
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Speed,
+                                        contentDescription = "Playback Speed",
+                                        tint = if (playbackSpeed != 1.0f) MsRed else MsTextPrimary
+                                    )
+                                    if (playbackSpeed != 1.0f) {
+                                        Text(
+                                            text = "${playbackSpeed}x",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MsRed,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                             if (!nextEpisodeId.isNullOrBlank() && onPlayNextEpisode != null) {
-                                IconButton(onClick = {
-                                    onPlayNextEpisode(nextEpisodeId, nextEpisodeTitle ?: "Next Episode")
-                                }) {
+                                PlayerControlIconButton(
+                                    onClick = {
+                                        onPlayNextEpisode(nextEpisodeId, nextEpisodeTitle ?: "Next Episode")
+                                    },
+                                    isTvMode = isTvMode
+                                ) {
                                     Icon(Icons.Filled.SkipNext, contentDescription = "Next Episode", tint = MsTextPrimary)
                                 }
                             }
                             if (!isTvMode) {
-                                IconButton(onClick = { isLandscape = !isLandscape }) {
+                                PlayerControlIconButton(
+                                    onClick = { isLandscape = !isLandscape },
+                                    isTvMode = false
+                                ) {
                                     Icon(
                                         imageVector = if (isLandscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
                                         contentDescription = "Fullscreen",
@@ -1519,13 +1564,16 @@ fun VideoPlayerScreen(
             }
 
             "speed" -> {
-                val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+                val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
                 AlertDialog(
                     onDismissRequest = { showTrackDialog = null },
                     containerColor = MsBgSecondary,
                     title = { Text("Playback Speed", color = MsTextPrimary) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.verticalScroll(rememberScrollState())
+                        ) {
                             speeds.forEach { sp ->
                                 TrackOptionRow(
                                     label = if (sp == 1.0f) "1.0x (Normal)" else "${sp}x",
@@ -1533,6 +1581,7 @@ fun VideoPlayerScreen(
                                     onClick = {
                                         playbackSpeed = sp
                                         exoPlayer.playbackParameters = PlaybackParameters(sp)
+                                        seekFeedbackLabel = if (sp == 1.0f) "Speed: Normal" else "Speed: ${sp}x"
                                         showTrackDialog = null
                                     }
                                 )
@@ -1593,5 +1642,92 @@ private fun TrackOptionRow(
         if (selected) {
             Icon(Icons.Filled.Check, contentDescription = null, tint = MsRed, modifier = Modifier.size(18.dp))
         }
+    }
+}
+
+@Composable
+private fun PlayerControlIconButton(
+    onClick: () -> Unit,
+    isTvMode: Boolean,
+    content: @Composable () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(44.dp)
+            .tvFocusable(
+                onClick = onClick,
+                shape = CircleShape,
+                focusedScale = if (isTvMode) 1.14f else 1.0f,
+                focusedBorderColor = MsTextPrimary
+            )
+    ) {
+        content()
+    }
+}
+
+/**
+ * Anchors the opaque white MovieStream logo badge directly over the top-right corner of the
+ * active rendered video picture (`RESIZE_MODE_FIT`) so burned-in source watermarks remain cleanly
+ * covered across 2.39:1 cinemascope, 16:9 HD, and 4:3 videos on both Android Phone and Android TV.
+ */
+@Composable
+private fun VideoBrandBadgeOverlay(
+    videoWidth: Int,
+    videoHeight: Int,
+    containerSize: IntSize,
+    isTvMode: Boolean
+) {
+    val cw = containerSize.width.toFloat()
+    val ch = containerSize.height.toFloat()
+    if (cw <= 0f || ch <= 0f) return
+
+    val density = LocalDensity.current
+    val vw = if (videoWidth > 0) videoWidth.toFloat() else 16f
+    val vh = if (videoHeight > 0) videoHeight.toFloat() else 9f
+    val videoAspect = vw / vh
+    val containerAspect = cw / ch
+
+    val renderW: Float
+    val renderH: Float
+    val offsetX: Float
+    val offsetY: Float
+    if (containerAspect > videoAspect) {
+        renderH = ch
+        renderW = ch * videoAspect
+        offsetX = (cw - renderW) / 2f
+        offsetY = 0f
+    } else {
+        renderW = cw
+        renderH = cw / videoAspect
+        offsetX = 0f
+        offsetY = (ch - renderH) / 2f
+    }
+
+    val minW = with(density) { (if (isTvMode) 96.dp else 72.dp).toPx() }
+    val minH = with(density) { (if (isTvMode) 30.dp else 24.dp).toPx() }
+    val badgeW = max(minW, renderW * 0.175f)
+    val badgeH = max(minH, max(badgeW / 3.05f, renderH * 0.058f))
+    val leftPx = max(offsetX, offsetX + renderW - renderW * 0.002f - badgeW)
+    val topPx = max(offsetY + renderH * 0.012f, offsetY + renderH * 0.086f - badgeH / 2f)
+
+    val badgeWidthDp = with(density) { badgeW.toDp() }
+    val badgeHeightDp = with(density) { badgeH.toDp() }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .offset { IntOffset(leftPx.roundToInt(), topPx.roundToInt()) }
+            .size(width = badgeWidthDp, height = badgeHeightDp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color.White)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.moviestream_video_badge),
+            contentDescription = "MovieStream",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }

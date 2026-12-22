@@ -130,7 +130,7 @@ class TvNavigationAndQualityTest {
 
     @Test
     fun catalogueCategorySupportsFlexibleSwitchingAndParsing() {
-        assertEquals(CatalogueCategory.ALL, CatalogueCategory.fromStored(null))
+        assertEquals(CatalogueCategory.TRANSLATED, CatalogueCategory.fromStored(null))
         assertEquals(CatalogueCategory.NON_TRANSLATED, CatalogueCategory.fromStored("non_translated"))
         assertEquals(CatalogueCategory.NIGERIA, CatalogueCategory.fromStored("nigeria"))
         assertEquals(CatalogueCategory.ALL, CatalogueCategory.fromStored("all"))

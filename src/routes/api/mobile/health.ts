@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { YOCINEMA_ONLY_CATALOG } from "@/lib/catalog";
 import { isDrizzleDatabaseConfigured } from "@/lib/db.server";
-import { getBunnyCdnOriginServer, getServerEnv } from "@/lib/env.server";
+import { getBunnyCdnOriginServer } from "@/lib/env.server";
 import { createServerAuthClient, mobileJson, mobileOptions } from "@/lib/mobile-auth.server";
 import { marzpayConfigured } from "@/lib/marzpay.server";
 import { yocinemaConfigured } from "@/lib/yocinema.server";
@@ -14,11 +14,6 @@ export const Route = createFileRoute("/api/mobile/health")({
         const startedAt = Date.now();
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
         const authClient = await createServerAuthClient();
-        const bunnyConfigured = Boolean(
-          getServerEnv("BUNNY_STREAM_LIBRARY_ID") &&
-            getServerEnv("BUNNY_STREAM_API_KEY") &&
-            getServerEnv("BUNNY_STREAM_CDN_HOSTNAME"),
-        );
         const bunnyCdnConfigured = Boolean(getBunnyCdnOriginServer());
 
         try {
@@ -56,7 +51,6 @@ export const Route = createFileRoute("/api/mobile/health")({
               drizzleDbConfigured: isDrizzleDatabaseConfigured(),
               yocinemaConfigured: yocinemaConfigured(),
               marzpayConfigured: marzpayConfigured(),
-              bunnyConfigured,
               bunnyCdnConfigured,
               counts: {
                 movies: moviesRes.count ?? 0,
@@ -79,7 +73,6 @@ export const Route = createFileRoute("/api/mobile/health")({
               drizzleDbConfigured: isDrizzleDatabaseConfigured(),
               yocinemaConfigured: yocinemaConfigured(),
               marzpayConfigured: marzpayConfigured(),
-              bunnyConfigured,
               bunnyCdnConfigured,
               counts: { movies: 0, series: 0, plans: 0, genres: 0 },
               latencyMs: Date.now() - startedAt,

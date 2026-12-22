@@ -33,6 +33,8 @@ data class AuthRequest(
     val password: String? = null,
     val fullName: String? = null,
     val referralCode: String? = null,
+    val whatsappOptIn: Boolean? = null,
+    val acceptedTerms: Boolean? = null,
     val refreshToken: String? = null,
     val currentPassword: String? = null,
     val newPassword: String? = null,

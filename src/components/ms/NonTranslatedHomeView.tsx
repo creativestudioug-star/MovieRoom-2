@@ -6,6 +6,8 @@ import { Film, ListVideo, RefreshCw, Trophy } from "lucide-react";
 import { fetchAxisHomeFn, type AxisHomeResponse } from "@/lib/yocinema-axis.functions";
 import { Button } from "@/components/ui/button";
 import { AxisHeroCarousel, AxisSubjectRail } from "@/components/ms/AxisCatalog";
+import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
+import { RecentlyWatchedRow } from "@/components/ms/RecentlyWatchedRow";
 import { preconnectKnownAxisCdn } from "@/lib/stream-warm";
 import { cn } from "@/lib/utils";
 
@@ -166,6 +168,9 @@ export default function NonTranslatedHomeView() {
             </Link>
           </div>
         </section>
+
+        <ContinueWatchingRow catalog="non_translated" />
+        <RecentlyWatchedRow catalog="non_translated" />
 
         {home.sections.map((section, idx) => {
           if (section.type === "categories" && section.categories?.length) {

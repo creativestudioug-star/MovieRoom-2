@@ -96,7 +96,7 @@ fun TvNavigationRail(
     onSelect: (TvNavDestination) -> Unit,
     modifier: Modifier = Modifier,
     isPremium: Boolean = false,
-    selectedCatalogue: CatalogueCategory = CatalogueCategory.ALL,
+    selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
     onSwitchCategory: () -> Unit = {}
 ) {
     Row(

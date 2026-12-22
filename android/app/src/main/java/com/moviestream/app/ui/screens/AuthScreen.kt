@@ -31,6 +31,8 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -96,7 +98,9 @@ fun AuthScreen(
     var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var confirmPasswordVisible by remember { mutableStateOf(false) }
-    var preferredCategory by remember { mutableStateOf<CatalogueCategory?>(null) }
+    var preferredCategory by remember { mutableStateOf<CatalogueCategory?>(CatalogueCategory.TRANSLATED) }
+    var whatsappOptIn by remember { mutableStateOf(false) }
+    var acceptedTerms by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
@@ -391,6 +395,31 @@ fun AuthScreen(
                     }
                 }
 
+                if (isRegister) {
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AuthConsentCheckboxRow(
+                            checked = whatsappOptIn,
+                            text = "I agree to opt in and receive WhatsApp messages from MovieStream (welcome messages, account updates, and support). *",
+                            onToggle = {
+                                whatsappOptIn = !whatsappOptIn
+                                errorMessage = null
+                            }
+                        )
+                        AuthConsentCheckboxRow(
+                            checked = acceptedTerms,
+                            text = "I agree to the Terms and Conditions and Privacy Policy (moviestream.uk/terms & /privacy). *",
+                            onToggle = {
+                                acceptedTerms = !acceptedTerms
+                                errorMessage = null
+                            }
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(18.dp))
 
                 MovieRoomGradientButton(
@@ -409,6 +438,10 @@ fun AuthScreen(
                                     errorMessage = "Password must be at least 8 characters"
                                 password != confirmPassword ->
                                     errorMessage = "Passwords do not match"
+                                !whatsappOptIn ->
+                                    errorMessage = "Please opt in to receive WhatsApp messages from MovieStream to continue."
+                                !acceptedTerms ->
+                                    errorMessage = "Please agree to the Terms and Conditions and Privacy Policy to create an account."
                                 else -> {
                                     isLoading = true
                                     viewModel.signUp(
@@ -417,7 +450,9 @@ fun AuthScreen(
                                         phone = phone,
                                         password = password,
                                         referralCode = referralCode.takeIf { it.isNotBlank() },
-                                        preferredCategory = preferredCategory
+                                        preferredCategory = preferredCategory,
+                                        whatsappOptIn = whatsappOptIn,
+                                        acceptedTerms = acceptedTerms
                                     ) { res ->
                                         isLoading = false
                                         res.onSuccess { needsConfirmation ->
@@ -657,6 +692,46 @@ private fun AuthTabButton(
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) MsTextPrimary else MsTextSecondary
+        )
+    }
+}
+
+@Composable
+private fun AuthConsentCheckboxRow(
+    checked: Boolean,
+    text: String,
+    onToggle: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .tvFocusable(
+                onClick = onToggle,
+                shape = RoundedCornerShape(10.dp),
+                focusedScale = 1.02f,
+                focusedBorderColor = MsTextPrimary,
+                unfocusedBorderColor = if (checked) MsRed.copy(alpha = 0.55f) else MsBorder
+            )
+            .background(MsCardBg, RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Checkbox(
+            checked = checked,
+            onCheckedChange = null,
+            colors = CheckboxDefaults.colors(
+                checkedColor = MsRed,
+                uncheckedColor = MsTextSecondary,
+                checkmarkColor = MsTextPrimary
+            ),
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MsTextSecondary,
+            modifier = Modifier.weight(1f)
         )
     }
 }

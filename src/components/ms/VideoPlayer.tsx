@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import type Hls from "hls.js";
 import { Link, useRouter } from "@tanstack/react-router";
 import {
-  AlertCircle, ArrowLeft, Captions, Download, ExternalLink, Maximize, Minimize, Pause, PictureInPicture2, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
+  AlertCircle, ArrowLeft, Captions, Download, ExternalLink, Maximize, Maximize2, Minimize, Pause, PictureInPicture2, Play, RefreshCw, Settings, SkipForward, Volume2, VolumeX, RotateCcw, RotateCw, X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Slider } from "@/components/ui/slider";
@@ -16,8 +16,12 @@ import {
   isNativePictureInPictureSupported,
   isVideoInNativePictureInPicture,
   toggleNativePictureInPicture,
-  useMiniPlayer,
+  type PlayerControllerHandle,
+  type PlayerMode,
+  type WatchHistorySessionMeta,
 } from "@/hooks/use-mini-player";
+import { saveWatchProgress } from "@/hooks/use-watch-history";
+import { isCompletedProgress } from "@/lib/watch-history";
 import { supabase } from "@/integrations/supabase/client";
 import {
   captureAudioDecodeSnapshot,
@@ -135,6 +139,12 @@ export function VideoPlayer({
   isLive = false,
   telemetryContext,
   headerActions,
+  watchHistoryMeta,
+  presentationMode = "full",
+  onMinimize,
+  onRestore,
+  onCloseMini,
+  onRegisterController,
 }: {
   /** Free-preview mode: seconds left, and a server heartbeat that returns the authoritative remaining time. */
   preview?: {
@@ -171,9 +181,9 @@ export function VideoPlayer({
   /** Optional arbitrary link for "Up next" (used by YoCinema Axis TV episodes). */
   nextHref?: { label: string; href: string } | undefined;
   backTo?: string | undefined;
-  /** Optional custom callback for inline players (e.g. closing an overlay player on the same route). */
+  /** Optional custom callback for inline or persistent players. */
   onBack?: (() => void) | undefined;
-  /** Exact watch route URL used by Picture-in-Picture mini-player to return to this video. */
+  /** Exact watch route URL used to restore this video. */
   watchUrl?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
   /** Direct self-authorizing download link (no headers needed) for premium users. */
@@ -184,9 +194,21 @@ export function VideoPlayer({
   telemetryContext?: PlaybackTelemetryContext | undefined;
   /** Optional actions rendered inside the player top bar (e.g. playback source selector). */
   headerActions?: ReactNode;
+  /** Rich metadata persisted to cross-device & guest watch history. */
+  watchHistoryMeta?: WatchHistorySessionMeta | undefined;
+  /** Controls whether the single mounted player renders full-viewport or as a floating corner mini-player. */
+  presentationMode?: PlayerMode | undefined;
+  /** Minimizes this persistent player without unmounting `<video>`. */
+  onMinimize?: (() => void) | undefined;
+  /** Restores this persistent player back to full watch mode. */
+  onRestore?: (() => void) | undefined;
+  /** Stops and closes this persistent player from mini mode. */
+  onCloseMini?: (() => void) | undefined;
+  /** Registers imperative handles on the root persistent player provider. */
+  onRegisterController?: ((handle: PlayerControllerHandle | null) => void) | undefined;
 }) {
   const router = useRouter();
-  const { enterMiniPlayer } = useMiniPlayer();
+  const isMini = presentationMode === "mini";
   const [nativePip, setNativePip] = useState(false);
   const [nativePipSupported, setNativePipSupported] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -1647,14 +1669,132 @@ export function VideoPlayer({
     return () => window.clearInterval(timer);
   }, [actuallyPlaying, muted, volume, recoverAudioPipeline]);
 
-  const save = useCallback((force = false) => {
-    const v = video.current;
-    if (!v || !onProgress || !Number.isFinite(v.duration)) return;
-    const now = Date.now();
-    if (!force && now - lastSave.current < 10000) return;
-    lastSave.current = now;
-    onProgress(Math.floor(v.currentTime), Math.floor(v.duration));
-  }, [onProgress]);
+  const watchHistoryMetaRef = useRef<WatchHistorySessionMeta | undefined>(watchHistoryMeta);
+  watchHistoryMetaRef.current = watchHistoryMeta;
+  const fsHistoryPushedRef = useRef(false);
+
+  const save = useCallback(
+    (force = false, keepalive = false) => {
+      if (isLive) return;
+      const v = video.current;
+      const rawPos = v && Number.isFinite(v.currentTime) ? v.currentTime : lastKnownTimeRef.current;
+      const rawDur = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration;
+      if (!Number.isFinite(rawDur) || rawDur <= 0) return;
+      const now = Date.now();
+      if (!force && now - lastSave.current < 10_000) return;
+      lastSave.current = now;
+      const posSec = Math.max(0, Math.floor(rawPos));
+      const durSec = Math.max(0, Math.floor(rawDur));
+      onProgress?.(posSec, durSec);
+      const meta = watchHistoryMetaRef.current;
+      if (meta) {
+        saveWatchProgress(
+          {
+            ...meta,
+            positionSeconds: posSec,
+            durationSeconds: durSec,
+          },
+          { keepalive, token: accessTokenRef.current },
+        );
+      }
+    },
+    [duration, isLive, onProgress],
+  );
+
+  // Save playback progress immediately when the browser tab becomes hidden or page unloads
+  useEffect(() => {
+    if (typeof window === "undefined" || isLive) return;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        save(true, true);
+      }
+    };
+    const onPageHide = () => {
+      save(true, true);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [isLive, save]);
+
+  // If free preview hits 0 while minimized, automatically restore so the subscription paywall is shown
+  useEffect(() => {
+    if (locked && isMini) {
+      onRestore?.();
+    }
+  }, [locked, isMini, onRestore]);
+
+  // Register imperative handles on the persistent player controller above routing
+  useEffect(() => {
+    if (!onRegisterController) return;
+    const handle: PlayerControllerHandle = {
+      flushProgress: (opts) => save(true, Boolean(opts?.keepalive)),
+      isPlaying: () => {
+        const v = video.current;
+        if (locked || error || ended) return false;
+        if (v) return !v.paused && !v.ended;
+        return playing;
+      },
+      isFullscreen: () => full,
+      exitFullscreen: () => exitAllFullscreen(),
+      seekToBeginning: () => {
+        const v = video.current;
+        if (v && !locked) {
+          try {
+            v.currentTime = 0;
+          } catch {
+            // Ignore seek before metadata
+          }
+        }
+        lastKnownTimeRef.current = 0;
+        setTime(0);
+        setEnded(false);
+      },
+      getCurrentTime: () => video.current?.currentTime ?? lastKnownTimeRef.current ?? 0,
+    };
+    onRegisterController(handle);
+    return () => onRegisterController(null);
+  }, [ended, error, exitAllFullscreen, full, locked, onRegisterController, playing, save]);
+
+  // Browser/Phone Back button while in fullscreen: first Back exits fullscreen without leaving the watch page
+  useEffect(() => {
+    if (typeof window === "undefined" || isMini) return;
+    if (full && !fsHistoryPushedRef.current) {
+      try {
+        window.history.pushState(
+          { ...(window.history.state ?? {}), __msPlayerFs: true },
+          "",
+          window.location.href,
+        );
+        fsHistoryPushedRef.current = true;
+      } catch {
+        // Ignore history pushState restriction
+      }
+    }
+    if (!full && fsHistoryPushedRef.current) {
+      fsHistoryPushedRef.current = false;
+      if (window.history.state && (window.history.state as { __msPlayerFs?: boolean }).__msPlayerFs) {
+        window.history.back();
+      }
+    }
+  }, [full, isMini]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      if (fsHistoryPushedRef.current) {
+        fsHistoryPushedRef.current = false;
+        if (full) {
+          void exitAllFullscreen();
+        }
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [exitAllFullscreen, full]);
 
   // Automatically resume playback after temporary network drops without tearing down the player
   useEffect(() => {
@@ -1703,7 +1843,7 @@ export function VideoPlayer({
     window.clearTimeout(hideTimer.current);
     document.documentElement.removeAttribute("data-player-fullscreen");
     flushPlaybackSummary();
-    save(true);
+    save(true, true);
   }, [save, flushPlaybackSummary]);
 
   const notifySeekBlocked = useCallback(() => {
@@ -1751,9 +1891,24 @@ export function VideoPlayer({
     window.clearTimeout(backResetTimer.current);
     backResetTimer.current = window.setTimeout(() => {
       backInFlightRef.current = false;
-    }, 800);
+    }, 350);
+
+    // 1. If player is in fullscreen, FIRST Back action exits fullscreen without stopping playback or leaving the watch page
+    if (full) {
+      void exitAllFullscreen();
+      return;
+    }
 
     save(true);
+
+    // 2. Persistent player mode (mounted above routing): delegate to provider without tearing down `<video>`
+    //    so pressing Back while playing seamlessly minimizes into the floating mini-player!
+    if (onBack) {
+      onBack();
+      return;
+    }
+
+    // 3. Standalone inline player fallback
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
     window.clearTimeout(bufferingDelayTimer.current);
@@ -1784,18 +1939,13 @@ export function VideoPlayer({
     }
     void exitAllFullscreen();
 
-    if (onBack) {
-      onBack();
-      return;
-    }
-
     const safeTarget = backTo && backTo.startsWith("/") ? backTo : "/";
     void Promise.resolve(router.navigate({ href: safeTarget, replace: true })).catch(() => {
       if (typeof window !== "undefined") {
         window.location.replace(safeTarget);
       }
     });
-  }, [backTo, exitAllFullscreen, onBack, router, save]);
+  }, [backTo, exitAllFullscreen, full, onBack, router, save]);
 
   const scheduleAutoHide = useCallback(() => {
     window.clearTimeout(hideTimer.current);
@@ -1971,87 +2121,30 @@ export function VideoPlayer({
   const handleEnterMiniPlayer = useCallback(async () => {
     if (locked) return;
     const v = video.current;
-    const currentPos =
-      v && Number.isFinite(v.currentTime) && v.currentTime > 0
-        ? v.currentTime
-        : time > 0
-          ? time
-          : lastKnownTimeRef.current;
-    const currentDur =
-      v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration;
-    const isCurrentlyPlaying = v ? !v.paused && !v.ended : playing;
-    const currentRate = Number(rate);
-
     if (v && isVideoInNativePictureInPicture(v)) {
       await toggleNativePictureInPicture(v).catch(() => {});
     }
     if (full) {
       await exitAllFullscreen().catch(() => {});
     }
-    if (currentPos > 0 && currentDur > 0) {
-      onProgress?.(Math.floor(currentPos), Math.floor(currentDur));
+    save(true);
+    if (onMinimize) {
+      onMinimize();
+      return;
     }
+    if (v && isNativePictureInPictureSupported(v)) {
+      void toggleNativePictureInPicture(v).catch(() => {});
+    }
+  }, [exitAllFullscreen, full, locked, onMinimize, save]);
 
-    const resolvedReturnTo =
-      watchUrl ||
-      (typeof window !== "undefined"
-        ? `${window.location.pathname}${window.location.search}`
-        : "/");
-
-    const browseTarget =
-      backTo && backTo.startsWith("/") && !backTo.startsWith("/watch") ? backTo : "/";
-
-    enterMiniPlayer(
-      {
-        src: activeSrc,
-        fallbackUrl: fallbackUrl ?? null,
-        fallbackUrls: orderedFallbacks,
-        title,
-        subtitle,
-        poster,
-        currentTime: currentPos,
-        duration: currentDur,
-        isPlaying: isCurrentlyPlaying || wantsToPlayRef.current,
-        muted,
-        volume,
-        playbackRate: Number.isFinite(currentRate) && currentRate > 0 ? currentRate : 1,
-        isLive,
-        returnTo: resolvedReturnTo,
-        previewRemaining: previewLeft,
-        onProgress,
-      },
-      browseTarget,
-    );
-  }, [
-    activeSrc,
-    backTo,
-    duration,
-    enterMiniPlayer,
-    exitAllFullscreen,
-    fallbackUrl,
-    full,
-    isLive,
-    locked,
-    muted,
-    onProgress,
-    orderedFallbacks,
-    playing,
-    poster,
-    previewLeft,
-    rate,
-    subtitle,
-    time,
-    title,
-    volume,
-    watchUrl,
-  ]);
-
-  // Properly memoized keyboard listener (Escape exits pseudo-fullscreen too)
+  // Properly memoized keyboard listener (only active in full mode so typing on browse/search pages while mini-player runs is never hijacked)
   useEffect(() => {
+    if (isMini) return;
     const key = (e: KeyboardEvent) => {
       if (locked) return;
-      if ((e.target as HTMLElement)?.tagName === "INPUT") return;
-      if (e.key === "Escape" && pseudoFull) {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "Escape" && full) {
         e.preventDefault();
         void exitAllFullscreen();
         return;
@@ -2066,7 +2159,7 @@ export function VideoPlayer({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [locked, pseudoFull, exitAllFullscreen, toggle, skip, toggleFull, handleEnterMiniPlayer, poke]);
+  }, [isMini, locked, full, exitAllFullscreen, toggle, skip, toggleFull, handleEnterMiniPlayer, poke]);
 
   // Touch-friendly video surface interaction:
   // - Touch: tapping reveals hidden controls (without pausing); tapping again hides them when playing.
@@ -2160,29 +2253,41 @@ export function VideoPlayer({
   }, [fallbackIndex, orderedFallbacks.length, requestSourceRefresh, failPlayback]);
 
   const containerDimensions =
-    pseudoFull && viewportSize
+    !isMini && pseudoFull && viewportSize
       ? { width: `${viewportSize.w}px`, height: `${viewportSize.h}px` }
-      : undefined;
+      : isMini
+        ? { bottom: "max(0.75rem, env(safe-area-inset-bottom))" }
+        : undefined;
+
+  const showUpNextOffer =
+    !isMini &&
+    !locked &&
+    !isFreePreview &&
+    Boolean(next || nextHref) &&
+    (ended || isCompletedProgress(time, duration));
 
   return (
     <div
       ref={wrap}
-      data-ms-ui="video-player"
+      data-ms-ui={isMini ? "mini-player" : "video-player"}
       style={containerDimensions}
       onPointerDown={(e) => {
         lastPointerTypeRef.current = e.pointerType || "mouse";
       }}
       onMouseMove={() => {
-        if (lastPointerTypeRef.current !== "touch") poke();
+        if (!isMini && lastPointerTypeRef.current !== "touch") poke();
       }}
       className={cn(
         "ms-player-root overflow-hidden bg-black select-none touch-manipulation",
-        pseudoFull
-          ? "fixed inset-0 z-[9999] h-[100dvh] w-[100vw] max-w-none rounded-none"
-          : "fixed inset-0 z-[60] h-[100dvh] w-full max-w-full rounded-none",
-        !showUi && !locked && "cursor-none",
+        isMini
+          ? "fixed right-3 z-50 w-[280px] max-w-[calc(100vw-1.5rem)] rounded-xl border border-white/15 shadow-2xl shadow-black/75 sm:right-5 sm:w-[356px]"
+          : pseudoFull
+            ? "fixed inset-0 z-[9999] h-[100dvh] w-[100vw] max-w-none rounded-none"
+            : "fixed inset-0 z-[60] h-[100dvh] w-full max-w-full rounded-none",
+        !isMini && !showUi && !locked && "cursor-none",
       )}
     >
+      <div className={cn("relative bg-black", isMini ? "aspect-video w-full" : "h-full w-full")}>
       <video
         ref={video}
         poster={poster}
@@ -2193,8 +2298,18 @@ export function VideoPlayer({
         crossOrigin={requiresCrossOriginForSubtitles ? "anonymous" : undefined}
         className="h-full w-full object-contain"
         onPointerDown={handleVideoPointerDown}
-        onClick={handleVideoClick}
+        onClick={() => {
+          if (isMini) {
+            onRestore?.();
+            return;
+          }
+          handleVideoClick();
+        }}
         onDoubleClick={() => {
+          if (isMini) {
+            onRestore?.();
+            return;
+          }
           if (lastPointerTypeRef.current !== "touch") void toggleFull();
         }}
         onLoadStart={(e) => {
@@ -2482,6 +2597,7 @@ export function VideoPlayer({
             src: activeSrc,
             video: el,
           });
+          save(true);
           if (el.readyState >= 2 && !hasFirstFrameRef.current) {
             hasFirstFrameRef.current = true;
             setLoading(false);
@@ -2655,10 +2771,107 @@ export function VideoPlayer({
       </video>
 
       {/* Brand logo overlay anchored to the rendered video frame to cover the top-right MunoWatch watermark */}
-      {!error && !locked && <VideoBrandOverlay videoRef={video} />}
+      {!error && !locked && <VideoBrandOverlay videoRef={video} compact={isMini} />}
+
+      {/* Compact mini-player quick overlay & top-right preview badge */}
+      {isMini && previewLeft !== null && !locked && (
+        <div className="pointer-events-none absolute left-2 top-2 z-20 rounded bg-black/80 px-1.5 py-0.5 text-[10px] font-medium text-white tabular-nums">
+          Preview {fmt(previewLeft)}
+        </div>
+      )}
+
+      {isMini && loading && !error && !locked && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/35">
+          <span className="size-7 animate-spin rounded-full border-2 border-white/20 border-t-primary" />
+        </div>
+      )}
+      </div>
+
+      {/* Compact floating mini-player controls bar (zero reload on browse / restore) */}
+      {isMini && (
+        <div className="border-t border-white/10 bg-surface/98 text-foreground">
+          {!isLive && (
+            <div className="h-1 w-full bg-white/15">
+              <div
+                className="h-full bg-primary transition-[width] duration-300"
+                style={{
+                  width: `${duration > 0 ? Math.min(100, (time / duration) * 100) : 0}%`,
+                }}
+              />
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 px-2.5 py-2">
+            <button
+              type="button"
+              onClick={() => onRestore?.()}
+              className="min-w-0 flex-1 text-left"
+              title="Return to full player"
+            >
+              <p className="truncate text-xs font-semibold text-foreground">{title}</p>
+              <p className="truncate text-[11px] text-muted-foreground tabular-nums">
+                {subtitle ? `${subtitle} · ` : ""}
+                {isLive ? "LIVE" : `${fmt(time)} / ${fmt(duration)}`}
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                toggle();
+              }}
+              aria-label={playing ? "Pause mini-player" : "Play mini-player"}
+              title={playing ? "Pause" : "Play"}
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg text-foreground transition hover:bg-white/10 active:scale-95"
+            >
+              {playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (muted || volume === 0) {
+                  handleUnmute();
+                } else {
+                  setMuted(true);
+                }
+              }}
+              aria-label={muted ? "Unmute mini-player" : "Mute mini-player"}
+              title={muted ? "Unmute" : "Mute"}
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-white/10 hover:text-foreground active:scale-95"
+            >
+              {muted || volume === 0 ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRestore?.();
+              }}
+              aria-label="Restore full player"
+              title="Restore full player"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-white/10 hover:text-foreground active:scale-95"
+            >
+              <Maximize2 className="size-4" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                save(true, true);
+                onCloseMini?.();
+              }}
+              aria-label="Close mini-player"
+              title="Close player"
+              className="flex size-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition hover:bg-destructive/20 hover:text-destructive active:scale-95"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Explicit Play overlay when browser autoplay policy pauses video after metadata loads */}
-      {autoplayBlocked && !playing && !error && !locked && (
+      {!isMini && autoplayBlocked && !playing && !error && !locked && (
         <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-black/45">
           <button
             type="button"
@@ -2687,7 +2900,7 @@ export function VideoPlayer({
       )}
 
       {/* Simple non-blocking loader while playback is not ready or buffering */}
-      {loading && !error && !locked && !autoplayBlocked && (
+      {!isMini && loading && !error && !locked && !autoplayBlocked && (
         <div
           role="status"
           aria-label="Loading playback"
@@ -2699,7 +2912,7 @@ export function VideoPlayer({
       )}
 
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
-      {!error && !locked && !autoplayBlocked && !loading && (
+      {!isMini && !error && !locked && !autoplayBlocked && !loading && (
         <div
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-7 transition-opacity duration-200 sm:hidden",
@@ -2743,7 +2956,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {error && !locked && (
+      {!isMini && error && !locked && (
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 p-6 text-center">
           <p className="max-w-md text-sm text-white/90 sm:text-base">{error}</p>
           <button
@@ -2756,7 +2969,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {autoplayMuted && muted && !error && !locked && (
+      {!isMini && autoplayMuted && muted && !error && !locked && (
         <button
           type="button"
           data-testid="tap-to-unmute-btn"
@@ -2773,7 +2986,7 @@ export function VideoPlayer({
         </button>
       )}
 
-      {(audioLostBanner || audioRecovering) && !error && !locked && (
+      {!isMini && (audioLostBanner || audioRecovering) && !error && !locked && (
         <div
           role="status"
           data-testid="audio-recovery-banner"
@@ -2825,7 +3038,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {previewLeft !== null && !locked && (
+      {!isMini && previewLeft !== null && !locked && (
         <div
           style={{ top: "max(4rem, calc(env(safe-area-inset-top) + 3.5rem))", right: "max(0.75rem, env(safe-area-inset-right))" }}
           className="absolute z-20 max-w-[calc(100vw-1.5rem)] truncate rounded-full border border-border/80 bg-surface/90 px-2.5 py-1 text-[11px] shadow-card sm:px-3 sm:py-1.5 sm:text-xs"
@@ -2835,7 +3048,7 @@ export function VideoPlayer({
         </div>
       )}
 
-      {locked && (
+      {!isMini && locked && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/92 p-4 sm:p-6">
           <SubscriptionRequiredModal
             title={title}
@@ -2845,16 +3058,27 @@ export function VideoPlayer({
         </div>
       )}
 
-      {ended && (next || nextHref) && !locked && (
-        <div className="absolute bottom-24 left-3 right-3 z-20 animate-fade-up rounded-xl bg-surface/95 p-4 shadow-card sm:bottom-28 sm:left-auto sm:right-6 sm:max-w-xs">
-          <p className="text-xs text-muted-foreground">Up next</p>
+      {showUpNextOffer && (
+        <div className="absolute bottom-24 left-3 right-3 z-20 animate-fade-up rounded-xl border border-border/80 bg-surface/95 p-4 shadow-card sm:bottom-28 sm:left-auto sm:right-6 sm:max-w-xs">
+          <p className="text-xs font-medium text-muted-foreground">Up next</p>
           <p className="mb-3 truncate font-display text-xl sm:text-2xl">{next?.label ?? nextHref?.label}</p>
           {next ? (
-            <Link to="/watch/episode/$id" params={{ id: next.episodeId }} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto">
+            <Link
+              to="/watch/episode/$id"
+              params={{ id: next.episodeId }}
+              replace
+              onClick={() => save(true, true)}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto"
+            >
               <SkipForward className="size-4" /> Play next episode
             </Link>
           ) : nextHref ? (
-            <Link to={nextHref.href} className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto">
+            <Link
+              to={nextHref.href}
+              replace
+              onClick={() => save(true, true)}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground sm:w-auto"
+            >
               <SkipForward className="size-4" /> Play next episode
             </Link>
           ) : null}
@@ -2862,6 +3086,7 @@ export function VideoPlayer({
       )}
 
       {/* Top bar (respects iPhone notch / Dynamic Island / landscape safe-area insets) */}
+      {!isMini && (
       <div
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
@@ -2905,9 +3130,22 @@ export function VideoPlayer({
             <span className="hidden sm:inline">Download</span>
           </a>
         )}
+        {onMinimize && !locked && (
+          <button
+            type="button"
+            onClick={() => void handleEnterMiniPlayer()}
+            aria-label="Minimize to mini-player"
+            title="Minimize player (I)"
+            className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-white transition hover:bg-white/15 active:scale-95"
+          >
+            <PictureInPicture2 className="size-5" />
+          </button>
+        )}
       </div>
+      )}
 
       {/* Bottom controls (respects home indicator & landscape safe-area insets, 44px touch targets) */}
+      {!isMini && (
       <div
         className={cn(
           "ms-player-safe-bottom absolute inset-x-0 bottom-0 z-20 space-y-2 bg-gradient-to-t from-black/95 via-black/60 to-transparent pt-10 transition-opacity duration-200 sm:space-y-3 sm:pt-14",
@@ -2995,6 +3233,8 @@ export function VideoPlayer({
               <Link
                 to="/watch/episode/$id"
                 params={{ id: next.episodeId }}
+                replace
+                onClick={() => save(true, true)}
                 aria-label="Next episode"
                 className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
               >
@@ -3004,6 +3244,8 @@ export function VideoPlayer({
             {!next && nextHref && !isFreePreview && (
               <Link
                 to={nextHref.href}
+                replace
+                onClick={() => save(true, true)}
                 aria-label="Next episode"
                 className="flex size-10 items-center justify-center rounded-full hover:bg-white/15 sm:size-9"
               >
@@ -3193,6 +3435,7 @@ export function VideoPlayer({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }

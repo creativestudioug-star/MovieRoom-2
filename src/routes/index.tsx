@@ -2,16 +2,14 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Film, ListVideo, Loader2, Mic2, RefreshCw } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
+import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
+import { RecentlyWatchedRow } from "@/components/ms/RecentlyWatchedRow";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
   homepageCatalogQuery,
-  isVisiblePublicCatalogRecord,
-  normaliseMovie,
-  MOVIE_CARD_SELECT,
   seedLocalCatalogFromHomepage,
   type HomepageCatalog,
 } from "@/lib/catalog";
@@ -91,33 +89,6 @@ export const Route = createFileRoute("/")({
   component: Home,
 });
 
-function useContinueWatching(enabled: boolean) {
-  const { user } = useAuth();
-  return useQuery({
-    queryKey: ["continue", user?.id],
-    enabled: Boolean(user && enabled && !HIDE_ALL_PUBLIC_CATALOG),
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    queryFn: async () => {
-      const { data } = await supabase
-        .from("watch_history")
-        .select(`position_seconds, duration_seconds, movies(${MOVIE_CARD_SELECT})`)
-        .eq("user_id", user!.id)
-        .not("movie_id", "is", null)
-        .order("updated_at", { ascending: false })
-        .limit(12);
-      return (data ?? [])
-        .filter(
-          (r) =>
-            r.movies &&
-            isVisiblePublicCatalogRecord(r.movies) &&
-            (r.duration_seconds === 0 || r.position_seconds < r.duration_seconds - 30),
-        )
-        .map((r) => normaliseMovie(r.movies));
-    },
-  });
-}
-
 function TranslatedHomeView() {
   const { data, isLoading, isError, isFetching, refetch } = useQuery(homepageCatalogQuery());
   useEffect(() => {
@@ -127,7 +98,6 @@ function TranslatedHomeView() {
     data && typeof data === "object" && !Array.isArray(data)
       ? { ...EMPTY_HOME, ...data }
       : EMPTY_HOME;
-  const { data: continueWatching = [] } = useContinueWatching(true);
 
   const seeAll = (search: Record<string, string>) => (
     <Link to="/movies" search={search} className="text-sm text-muted-foreground hover:text-primary">
@@ -284,14 +254,14 @@ function TranslatedHomeView() {
             </section>
           )}
 
-          {continueWatching.length > 0 && (
-            <MovieRow title="Continue Watching" movies={continueWatching} priority />
-          )}
+          <ContinueWatchingRow catalog="translated" />
+          <RecentlyWatchedRow catalog="translated" />
+
           <MovieRow
             title="Trending Now"
             movies={rows.trending}
             loading={isLoading}
-            priority={continueWatching.length === 0}
+            priority
           />
           <MovieRow
             title="Latest Releases"

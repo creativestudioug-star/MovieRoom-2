@@ -194,25 +194,12 @@ fun CategorySwitcherDialog(
                         }
                     }
 
-                    // Primary Language & Regional Categories: All, Translated, Non-Translated, Nollywood
+                    // Primary Language & Regional Categories: Translated (Default), All, Non-Translated, Nollywood
                     if (isTvMode) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            CategoryOptionCard(
-                                category = CatalogueCategory.ALL,
-                                icon = Icons.Filled.Apps,
-                                selected = selectedCategory == CatalogueCategory.ALL,
-                                onClick = { onSelectCategory(CatalogueCategory.ALL) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .let {
-                                        if (selectedCategory == CatalogueCategory.ALL || isSignInPrompt) {
-                                            it.focusRequester(initialFocusRequester)
-                                        } else it
-                                    }
-                            )
                             CategoryOptionCard(
                                 category = CatalogueCategory.TRANSLATED,
                                 icon = Icons.Filled.Translate,
@@ -221,7 +208,20 @@ fun CategorySwitcherDialog(
                                 modifier = Modifier
                                     .weight(1f)
                                     .let {
-                                        if (!isSignInPrompt && selectedCategory == CatalogueCategory.TRANSLATED) {
+                                        if (selectedCategory == CatalogueCategory.TRANSLATED || isSignInPrompt) {
+                                            it.focusRequester(initialFocusRequester)
+                                        } else it
+                                    }
+                            )
+                            CategoryOptionCard(
+                                category = CatalogueCategory.ALL,
+                                icon = Icons.Filled.Apps,
+                                selected = selectedCategory == CatalogueCategory.ALL,
+                                onClick = { onSelectCategory(CatalogueCategory.ALL) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .let {
+                                        if (!isSignInPrompt && selectedCategory == CatalogueCategory.ALL) {
                                             it.focusRequester(initialFocusRequester)
                                         } else it
                                     }
@@ -261,19 +261,19 @@ fun CategorySwitcherDialog(
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             CategoryOptionCard(
-                                category = CatalogueCategory.ALL,
-                                icon = Icons.Filled.Apps,
-                                selected = selectedCategory == CatalogueCategory.ALL,
-                                onClick = { onSelectCategory(CatalogueCategory.ALL) },
+                                category = CatalogueCategory.TRANSLATED,
+                                icon = Icons.Filled.Translate,
+                                selected = selectedCategory == CatalogueCategory.TRANSLATED,
+                                onClick = { onSelectCategory(CatalogueCategory.TRANSLATED) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(initialFocusRequester)
                             )
                             CategoryOptionCard(
-                                category = CatalogueCategory.TRANSLATED,
-                                icon = Icons.Filled.Translate,
-                                selected = selectedCategory == CatalogueCategory.TRANSLATED,
-                                onClick = { onSelectCategory(CatalogueCategory.TRANSLATED) },
+                                category = CatalogueCategory.ALL,
+                                icon = Icons.Filled.Apps,
+                                selected = selectedCategory == CatalogueCategory.ALL,
+                                onClick = { onSelectCategory(CatalogueCategory.ALL) },
                                 modifier = Modifier.fillMaxWidth()
                             )
                             CategoryOptionCard(

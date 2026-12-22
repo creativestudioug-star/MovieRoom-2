@@ -60,7 +60,7 @@ data class AppUiState(
     val isLoadingCatalog: Boolean = false,
     val isRefreshing: Boolean = false,
     val catalogError: String? = null,
-    val selectedCatalogue: CatalogueCategory = CatalogueCategory.ALL,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
     val showCategorySwitcher: Boolean = false,
     val isCategorySignInPrompt: Boolean = false,
     val catalog: CatalogResponse = CatalogResponse(),
@@ -285,12 +285,24 @@ class AppViewModel(
                     val accRes = repository.loadAccount()
                     if (accRes.isSuccess) {
                         val acc = accRes.getOrThrow()
+                        val serverPref = CatalogueCategory.fromServerPreference(acc.profile.contentPreference)
+                        val prefsSnap = withContext(Dispatchers.IO) { preferencesStore.getSnapshot() }
+                        val syncedCatalogue = if (!prefsSnap.hasSeenCategoryPrompt && serverPref != null) {
+                            withContext(Dispatchers.IO) { preferencesStore.setSelectedCatalogue(serverPref) }
+                            serverPref
+                        } else {
+                            null
+                        }
                         _uiState.update {
                             it.copy(
                                 isAuthenticated = true,
                                 account = acc,
+                                selectedCatalogue = syncedCatalogue ?: it.selectedCatalogue,
                                 watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
                             )
+                        }
+                        if (syncedCatalogue != null && syncedCatalogue != activeCatalogue) {
+                            refreshCatalog(forceRefresh = true)
                         }
                     } else if (!repository.isLoggedIn()) {
                         // Refresh token explicitly rejected (401/revoked): transition cleanly to Auth
@@ -423,6 +435,12 @@ class AppViewModel(
         }
         viewModelScope.launch {
             preferencesStore.setSelectedCatalogue(category)
+            if (
+                repository.isLoggedIn() &&
+                (category == CatalogueCategory.TRANSLATED || category == CatalogueCategory.NON_TRANSLATED)
+            ) {
+                launch { repository.setContentPreference(category.apiValue) }
+            }
             if (!changed) return@launch
 
             val cached = repository.loadCachedCatalog(catalogue = category.apiValue)
@@ -1027,6 +1045,12 @@ class AppViewModel(
     private suspend fun applyPostAuthCategoryPreference(preferredCategory: CatalogueCategory?) {
         if (preferredCategory != null) {
             preferencesStore.setSelectedCatalogue(preferredCategory)
+            if (
+                repository.isLoggedIn() &&
+                (preferredCategory == CatalogueCategory.TRANSLATED || preferredCategory == CatalogueCategory.NON_TRANSLATED)
+            ) {
+                runCatching { repository.setContentPreference(preferredCategory.apiValue) }
+            }
             _uiState.update {
                 it.copy(
                     selectedCatalogue = preferredCategory,
@@ -1063,10 +1087,20 @@ class AppViewModel(
         password: String,
         referralCode: String? = null,
         preferredCategory: CatalogueCategory? = null,
+        whatsappOptIn: Boolean = true,
+        acceptedTerms: Boolean = true,
         onResult: (Result<Boolean>) -> Unit
     ) {
         viewModelScope.launch {
-            repository.signUp(fullName, email, phone, password, referralCode)
+            repository.signUp(
+                fullName = fullName,
+                email = email,
+                phone = phone,
+                password = password,
+                referralCode = referralCode,
+                whatsappOptIn = whatsappOptIn,
+                acceptedTerms = acceptedTerms
+            )
                 .onSuccess { res ->
                     if (!res.needsEmailConfirmation && res.accessToken.isNotBlank()) {
                         applyPostAuthCategoryPreference(preferredCategory)

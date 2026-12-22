@@ -119,7 +119,7 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
     }.collectAsState(initial = false)
     val selectedCatalogue by remember(viewModel) {
         viewModel.uiState.map { it.selectedCatalogue }.distinctUntilChanged()
-    }.collectAsState(initial = CatalogueCategory.ALL)
+    }.collectAsState(initial = CatalogueCategory.TRANSLATED)
     val showCategorySwitcher by remember(viewModel) {
         viewModel.uiState.map { it.showCategorySwitcher }.distinctUntilChanged()
     }.collectAsState(initial = false)

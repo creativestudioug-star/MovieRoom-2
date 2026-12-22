@@ -91,7 +91,7 @@ enum class CatalogueCategory(
             val clean = value?.trim()?.lowercase().orEmpty()
             return entries.firstOrNull {
                 it.apiValue == clean || it.name.equals(clean, ignoreCase = true)
-            } ?: ALL
+            } ?: TRANSLATED
         }
 
         fun fromServerPreference(value: String?): CatalogueCategory? {
@@ -114,7 +114,7 @@ data class UserPreferences(
     val downloadLocationMode: DownloadLocationMode = DownloadLocationMode.DOWNLOADS_PUBLIC,
     val customDownloadFolderUri: String? = null,
     val customDownloadFolderLabel: String? = null,
-    val selectedCatalogue: CatalogueCategory = CatalogueCategory.ALL,
+    val selectedCatalogue: CatalogueCategory = CatalogueCategory.TRANSLATED,
     val hasSeenCategoryPrompt: Boolean = false
 ) {
     val activeDownloadLocationLabel: String

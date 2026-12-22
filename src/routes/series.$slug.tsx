@@ -19,7 +19,17 @@ import { BackButton } from "@/components/ms/BackButton";
 import { DownloadButton } from "@/components/ms/Premium";
 import { Poster3DShowcase } from "@/components/ms/PosterCardFrame";
 
+type SeriesSearch = {
+  season?: number | undefined;
+};
+
 export const Route = createFileRoute("/series/$slug")({
+  validateSearch: (s: Record<string, unknown>): SeriesSearch => {
+    const sn = Number(s["season"]);
+    return {
+      season: Number.isFinite(sn) && sn >= 1 ? Math.floor(sn) : undefined,
+    };
+  },
   loader: async ({ context, params }) => {
     if (typeof window !== "undefined") {
       const cached =
@@ -49,6 +59,8 @@ export const Route = createFileRoute("/series/$slug")({
 
 function SeriesDetails() {
   const { slug } = Route.useParams();
+  const routeSearch = Route.useSearch();
+  const navigate = Route.useNavigate();
   const { user } = useAuth();
   const { data: s, isLoading } = useQuery({
     ...seriesQuery(slug),
@@ -69,7 +81,13 @@ function SeriesDetails() {
       };
     },
   });
-  const [selectedSeason, setSelectedSeason] = useState<number | null>(null);
+  const [selectedSeason, setSelectedSeason] = useState<number | null>(routeSearch.season ?? null);
+
+  useEffect(() => {
+    if (routeSearch.season != null) {
+      setSelectedSeason(routeSearch.season);
+    }
+  }, [routeSearch.season]);
 
   const epIds = useMemo(() => (s?.episodes ?? []).map((e) => e.id), [s]);
 
@@ -234,7 +252,10 @@ function SeriesDetails() {
                 <button
                   key={sn}
                   type="button"
-                  onClick={() => setSelectedSeason(sn)}
+                  onClick={() => {
+                    setSelectedSeason(sn);
+                    void navigate({ search: { season: sn }, replace: true });
+                  }}
                   className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition-colors ${
                     sn === activeSeason
                       ? "bg-primary text-primary-foreground"

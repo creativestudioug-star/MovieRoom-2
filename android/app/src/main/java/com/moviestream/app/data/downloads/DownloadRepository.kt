@@ -380,7 +380,18 @@ class DownloadRepository(
                     val reasonCode = if (reasonIdx >= 0) cursor.getInt(reasonIdx) else 0
                     val downloaded = if (downloadedIdx >= 0) cursor.getLong(downloadedIdx) else 0L
                     val reportedTotal = if (totalIdx >= 0) cursor.getLong(totalIdx) else 0L
-                    val total = if (reportedTotal > 0L) reportedTotal else item.totalBytes
+                    val statusLabel = when (statusCode) {
+                        DownloadManager.STATUS_SUCCESSFUL -> "completed"
+                        DownloadManager.STATUS_FAILED -> "failed"
+                        DownloadManager.STATUS_PAUSED -> "paused"
+                        else -> "downloading"
+                    }
+                    val total = when {
+                        reportedTotal > 0L -> reportedTotal
+                        statusLabel == "completed" && downloaded > 0L -> downloaded
+                        item.totalBytes > 0L -> maxOf(item.totalBytes, downloaded)
+                        else -> downloaded
+                    }
                     val cursorUri = if (uriIdx >= 0) cursor.getString(uriIdx) else null
                     val contentUri = if (statusCode == DownloadManager.STATUS_SUCCESSFUL) {
                         runCatching { manager.getUriForDownloadedFile(item.downloadManagerId)?.toString() }
@@ -390,20 +401,16 @@ class DownloadRepository(
                     }
                     val resolvedLocalUri = contentUri ?: cursorUri ?: item.localUri
 
-                    val pct = if (total > 0L) {
-                        ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                    } else {
-                        item.progressPercent
-                    }
-                    val statusLabel = when (statusCode) {
-                        DownloadManager.STATUS_SUCCESSFUL -> "completed"
-                        DownloadManager.STATUS_FAILED -> "failed"
-                        DownloadManager.STATUS_PAUSED -> "paused"
-                        else -> "downloading"
+                    val pct = when {
+                        statusLabel == "completed" -> 100
+                        reportedTotal > 0L -> ((downloaded * 100L) / reportedTotal).toInt().coerceIn(0, 99)
+                        item.totalBytes > 0L -> ((downloaded * 100L) / item.totalBytes).toInt().coerceIn(0, 99)
+                        downloaded > 0L -> ((downloaded / (1024L * 1024L)).toInt()).coerceIn(5, 95)
+                        else -> item.progressPercent
                     }
                     val updatedItem = item.copy(
                         status = statusLabel,
-                        progressPercent = if (statusLabel == "completed") 100 else pct,
+                        progressPercent = pct,
                         totalBytes = total,
                         localUri = resolvedLocalUri,
                         failureReason = describeReason(statusCode, reasonCode)

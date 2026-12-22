@@ -1,97 +1,280 @@
-const MAX_HISTORY_ENTRIES = 50;
+// Client-side navigation history, pre-watch return target, and scroll-position restoration.
+// Persists in sessionStorage so refreshes, mobile back gestures, and SPA back buttons
+// always restore the true previous page, search query, filters, selected season, and scroll position.
 
-const NON_BROWSE_PREFIXES = [
-  "/watch",
-  "/auth",
-  "/choose-catalogue",
-  "/maintenance",
-  "/forgot-password",
-  "/reset-password",
-];
+const MAX_BROWSE_HISTORY = 40;
+const MAX_SCROLL_ENTRIES = 60;
 
-function matchesPathPrefix(pathname: string, prefix: string): boolean {
-  return pathname === prefix || pathname.startsWith(`${prefix}/`);
+const STACK_STORAGE_KEY = "ms:nav:browse-stack:v2";
+const SCROLL_STORAGE_KEY = "ms:nav:scroll-map:v2";
+const PRE_WATCH_STORAGE_KEY = "ms:nav:pre-watch:v2";
+
+let browseStack: string[] = [];
+let scrollMap: Record<string, number> = {};
+let preWatchBrowseHref: string | null = null;
+let hydratedFromStorage = false;
+let pendingScrollRestoreHref: string | null = null;
+
+function ensureHydrated(): void {
+  if (hydratedFromStorage || typeof window === "undefined") return;
+  hydratedFromStorage = true;
+  try {
+    const rawStack = window.sessionStorage.getItem(STACK_STORAGE_KEY);
+    if (rawStack) {
+      const parsed = JSON.parse(rawStack) as unknown;
+      if (Array.isArray(parsed)) {
+        browseStack = parsed
+          .filter((v): v is string => typeof v === "string" && v.startsWith("/") && !v.startsWith("//"))
+          .slice(-MAX_BROWSE_HISTORY);
+      }
+    }
+    const rawScroll = window.sessionStorage.getItem(SCROLL_STORAGE_KEY);
+    if (rawScroll) {
+      const parsed = JSON.parse(rawScroll) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const cleanMap: Record<string, number> = {};
+        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+            cleanMap[k] = Math.floor(v);
+          }
+        }
+        scrollMap = cleanMap;
+      }
+    }
+    const rawPreWatch = window.sessionStorage.getItem(PRE_WATCH_STORAGE_KEY);
+    if (rawPreWatch && rawPreWatch.startsWith("/") && !rawPreWatch.startsWith("//")) {
+      preWatchBrowseHref = rawPreWatch;
+    }
+  } catch {
+    // Ignore storage access failures in private browsing
+  }
 }
 
+function persistState(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(STACK_STORAGE_KEY, JSON.stringify(browseStack.slice(-MAX_BROWSE_HISTORY)));
+    const entries = Object.entries(scrollMap).slice(-MAX_SCROLL_ENTRIES);
+    window.sessionStorage.setItem(SCROLL_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    if (preWatchBrowseHref) {
+      window.sessionStorage.setItem(PRE_WATCH_STORAGE_KEY, preWatchBrowseHref);
+    } else {
+      window.sessionStorage.removeItem(PRE_WATCH_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+/**
+ * Normalizes an internal href so trailing empty "?" or "#" don't create duplicate entries.
+ */
+export function normalizeHref(href: string): string {
+  const trimmed = (href || "/").trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return "/";
+  const withoutHash = trimmed.split("#")[0] || "/";
+  return withoutHash.endsWith("?") ? withoutHash.slice(0, -1) || "/" : withoutHash;
+}
+
+export function getPathnameOf(href: string): string {
+  const normalized = normalizeHref(href);
+  return normalized.split("?")[0] || "/";
+}
+
+/**
+ * Returns true for full-screen / distraction-free routes that should hide global chrome
+ * (Navbar, Footer, etc.) and should NOT be pushed into the browse-back stack.
+ */
 export function isBareChromePath(pathname: string): boolean {
   return (
-    matchesPathPrefix(pathname, "/maintenance") ||
-    matchesPathPrefix(pathname, "/choose-catalogue") ||
-    matchesPathPrefix(pathname, "/watch") ||
-    matchesPathPrefix(pathname, "/admin")
+    pathname === "/auth" ||
+    pathname.startsWith("/auth/") ||
+    pathname === "/watch" ||
+    pathname.startsWith("/watch/") ||
+    pathname === "/reset-password" ||
+    pathname.startsWith("/reset-password/")
   );
 }
 
-function normalizeHref(href: string): string | null {
-  if (!href || !href.startsWith("/")) return null;
-  const hashIdx = href.indexOf("#");
-  const withoutHash = hashIdx >= 0 ? href.slice(0, hashIdx) : href;
-  return withoutHash || "/";
-}
-
-function extractPathname(href: string): string {
-  const qIdx = href.indexOf("?");
-  return qIdx >= 0 ? href.slice(0, qIdx) : href;
-}
-
-export function isBrowseableHref(href: string): boolean {
-  const normalized = normalizeHref(href);
-  if (!normalized) return false;
-  const pathname = extractPathname(normalized);
-  return !NON_BROWSE_PREFIXES.some((prefix) => matchesPathPrefix(pathname, prefix));
-}
-
-const browseStack: string[] = [];
-
 /**
- * Records a settled in-app browse location so Back buttons can navigate
- * synchronously to the previous browse screen without ever bouncing back into
- * /watch/* or /auth or stalling on window.history.back().
+ * Records a user-facing browse location (e.g. "/", "/movies?genre=action", "/series/slug?season=2", "/search?q=...").
+ * If only search params on the same pathname changed (e.g. typing search text, switching filters, or picking a season),
+ * updates the top entry in place so Back returns to the previous page rather than stepping through every keystroke.
  */
 export function recordBrowseLocation(href: string): void {
+  ensureHydrated();
   const normalized = normalizeHref(href);
-  if (!normalized || !isBrowseableHref(normalized)) return;
+  const pathname = getPathnameOf(normalized);
+  if (isBareChromePath(pathname)) return;
+
+  preWatchBrowseHref = normalized;
 
   const top = browseStack[browseStack.length - 1];
-  if (top === normalized) return;
+  if (top === normalized) {
+    persistState();
+    return;
+  }
 
-  // If the user navigated back to the previous stack entry (e.g. via browser Back),
-  // unwind the top entry instead of creating a cycle.
-  if (browseStack.length >= 2 && browseStack[browseStack.length - 2] === normalized) {
-    browseStack.pop();
+  if (top && getPathnameOf(top) === pathname) {
+    // Same route with updated filters/search/season — update in-place without adding duplicate history
+    browseStack[browseStack.length - 1] = normalized;
+    persistState();
+    return;
+  }
+
+  // If the user navigated back to an earlier entry in our stack (e.g. via Browser/Phone Back),
+  // unwind the stack cleanly to that entry instead of pushing a duplicate forward entry.
+  const existingIdx = browseStack.lastIndexOf(normalized);
+  if (existingIdx >= 0 && existingIdx >= browseStack.length - 3) {
+    browseStack = browseStack.slice(0, existingIdx + 1);
+    persistState();
     return;
   }
 
   browseStack.push(normalized);
-  if (browseStack.length > MAX_HISTORY_ENTRIES) {
-    browseStack.splice(0, browseStack.length - MAX_HISTORY_ENTRIES);
+  if (browseStack.length > MAX_BROWSE_HISTORY) {
+    browseStack.shift();
   }
+  persistState();
+}
+
+export function saveScrollPosition(href: string, scrollY: number): void {
+  ensureHydrated();
+  const normalized = normalizeHref(href);
+  if (isBareChromePath(getPathnameOf(normalized))) return;
+  if (!Number.isFinite(scrollY) || scrollY < 0) return;
+  scrollMap[normalized] = Math.floor(scrollY);
+  const keys = Object.keys(scrollMap);
+  if (keys.length > MAX_SCROLL_ENTRIES) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_SCROLL_ENTRIES)) {
+      delete scrollMap[oldKey];
+    }
+  }
+  persistState();
+}
+
+export function getSavedScrollPosition(href: string): number | null {
+  ensureHydrated();
+  const normalized = normalizeHref(href);
+  const exact = scrollMap[normalized];
+  if (typeof exact === "number" && Number.isFinite(exact)) return exact;
+  return null;
+}
+
+export function markPendingScrollRestore(href: string): void {
+  pendingScrollRestoreHref = normalizeHref(href);
+}
+
+export function consumePendingScrollRestore(href: string): number | null {
+  const normalized = normalizeHref(href);
+  if (pendingScrollRestoreHref && pendingScrollRestoreHref === normalized) {
+    pendingScrollRestoreHref = null;
+    return getSavedScrollPosition(normalized);
+  }
+  return null;
 }
 
 /**
- * Resolves the immediate target URL for a Back button click and updates the
- * in-app browse stack so consecutive Back presses continue walking backwards.
+ * Returns the exact page the user came from before entering `/watch/*` (preserving search query,
+ * category filters, selected season, etc.), falling back to the movie/series details page,
+ * and using `/` ONLY when no details page exists.
+ */
+export function getPreWatchBrowseHref(fallbackDetailHref?: string): string {
+  ensureHydrated();
+  if (preWatchBrowseHref && !isBareChromePath(getPathnameOf(preWatchBrowseHref))) {
+    return preWatchBrowseHref;
+  }
+  for (let i = browseStack.length - 1; i >= 0; i--) {
+    const candidate = browseStack[i];
+    if (candidate && !isBareChromePath(getPathnameOf(candidate))) {
+      return candidate;
+    }
+  }
+  const safeFallback = normalizeHref(fallbackDetailHref || "/");
+  return isBareChromePath(getPathnameOf(safeFallback)) ? "/" : safeFallback;
+}
+
+/**
+ * Returns true if we have a distinct previous internal browse location before `currentHref`.
+ */
+export function hasInternalPreviousLocation(currentHref: string): boolean {
+  ensureHydrated();
+  const current = normalizeHref(currentHref);
+  const currentPath = getPathnameOf(current);
+  for (let i = browseStack.length - 1; i >= 0; i--) {
+    const candidate = browseStack[i];
+    if (!candidate) continue;
+    if (candidate !== current && getPathnameOf(candidate) !== currentPath) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pops back to the previous distinct browse location (falling back to `fallbackTo`, e.g.
+ * movie/series details page, or `/` only when no details page exists).
  */
 export function popPreviousBrowseLocation(currentHref: string, fallbackTo = "/"): string {
+  ensureHydrated();
   const current = normalizeHref(currentHref);
-  const safeFallback = normalizeHref(fallbackTo) ?? "/";
+  const currentPath = getPathnameOf(current);
 
-  while (browseStack.length > 0 && browseStack[browseStack.length - 1] === current) {
-    browseStack.pop();
+  while (browseStack.length > 0) {
+    const top = browseStack[browseStack.length - 1];
+    if (!top) {
+      browseStack.pop();
+      continue;
+    }
+    if (top === current || getPathnameOf(top) === currentPath) {
+      browseStack.pop();
+      continue;
+    }
+    break;
   }
 
-  const prev = browseStack.pop();
-  if (prev && prev !== current) {
-    return prev;
+  const previous = browseStack[browseStack.length - 1];
+  if (previous && previous !== current && getPathnameOf(previous) !== currentPath) {
+    preWatchBrowseHref = previous;
+    markPendingScrollRestore(previous);
+    persistState();
+    return previous;
   }
 
-  return safeFallback;
+  const safeFallback = normalizeHref(fallbackTo);
+  const resolved = safeFallback && safeFallback !== current ? safeFallback : "/";
+  markPendingScrollRestore(resolved);
+  persistState();
+  return resolved;
 }
 
-export function getBrowseHistorySnapshot(): readonly string[] {
-  return [...browseStack];
+export function peekPreviousBrowseLocation(currentHref: string, fallbackTo = "/"): string {
+  ensureHydrated();
+  const current = normalizeHref(currentHref);
+  const currentPath = getPathnameOf(current);
+  for (let i = browseStack.length - 1; i >= 0; i--) {
+    const candidate = browseStack[i];
+    if (candidate && candidate !== current && getPathnameOf(candidate) !== currentPath) {
+      return candidate;
+    }
+  }
+  return normalizeHref(fallbackTo);
 }
 
-export function resetNavHistoryForTests(): void {
-  browseStack.length = 0;
+/** Reset helper for unit tests. */
+export function _resetBrowseHistoryForTests(): void {
+  browseStack = [];
+  scrollMap = {};
+  preWatchBrowseHref = null;
+  pendingScrollRestoreHref = null;
+  hydratedFromStorage = true;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(STACK_STORAGE_KEY);
+      window.sessionStorage.removeItem(SCROLL_STORAGE_KEY);
+      window.sessionStorage.removeItem(PRE_WATCH_STORAGE_KEY);
+    } catch {
+      // Ignore
+    }
+  }
 }

@@ -29,7 +29,17 @@ import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/cata
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 import { cn } from "@/lib/utils";
 
+type TitleDetailSearch = {
+  season?: number | undefined;
+};
+
 export const Route = createFileRoute("/title/$detailPath")({
+  validateSearch: (s: Record<string, unknown>): TitleDetailSearch => {
+    const sn = Number(s["season"]);
+    return {
+      season: Number.isFinite(sn) && sn >= 1 ? Math.floor(sn) : undefined,
+    };
+  },
   beforeLoad: () => {
     if (HIDE_ALL_PUBLIC_CATALOG || !AXIS_NON_TRANSLATED_ENABLED) {
       throw redirect({ to: "/movies" });
@@ -43,11 +53,19 @@ export const Route = createFileRoute("/title/$detailPath")({
 
 function AxisTitleDetailPage() {
   const { detailPath } = Route.useParams();
+  const routeSearch = Route.useSearch();
+  const navigate = Route.useNavigate();
   const fetchDetails = useServerFn(fetchAxisTitleDetailsFn);
 
   const [selectedDubPath, setSelectedDubPath] = useState<string | null>(null);
-  const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [selectedSeason, setSelectedSeason] = useState<number>(routeSearch.season ?? 1);
   const [trailerOpen, setTrailerOpen] = useState(false);
+
+  useEffect(() => {
+    if (routeSearch.season != null) {
+      setSelectedSeason(routeSearch.season);
+    }
+  }, [routeSearch.season]);
 
   const detailsQuery = useQuery({
     queryKey: ["axis-details", detailPath],
@@ -388,7 +406,10 @@ function AxisTitleDetailPage() {
               <button
                 key={s.season}
                 type="button"
-                onClick={() => setSelectedSeason(s.season)}
+                onClick={() => {
+                  setSelectedSeason(s.season);
+                  void navigate({ search: { season: s.season }, replace: true });
+                }}
                 className={cn(
                   "rounded-lg border px-4 py-2 text-sm font-semibold transition-colors",
                   s.season === activeSeasonNum

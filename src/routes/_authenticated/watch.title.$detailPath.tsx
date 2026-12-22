@@ -20,13 +20,15 @@ import {
 } from "@/lib/stream-warm";
 import { previewHeartbeat } from "@/lib/stream.functions";
 import {
+  fetchAxisTitleDetailsFn,
   getAxisCaptionsFn,
   getAxisPlaybackStreamFn,
 } from "@/lib/yocinema-axis.functions";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
-import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
-import { useMiniPlayer } from "@/hooks/use-mini-player";
+import { useMiniPlayer, type WatchHistorySessionMeta } from "@/hooks/use-mini-player";
+import { getResumePositionForKey } from "@/hooks/use-watch-history";
+import { buildAxisEpisodeItemKey, buildAxisMovieItemKey } from "@/lib/watch-history";
 
 type WatchTitleSearch = {
   type?: "movie" | "tv" | undefined;
@@ -35,6 +37,7 @@ type WatchTitleSearch = {
   maxEp?: number | undefined;
   back?: string | undefined;
   title?: string | undefined;
+  start?: number | undefined;
 };
 
 export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")({
@@ -47,6 +50,7 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
     const seasonNum = Number(s["season"]);
     const episodeNum = Number(s["episode"]);
     const maxEpNum = Number(s["maxEp"]);
+    const startNum = Number(s["start"]);
     return {
       type: s["type"] === "tv" ? "tv" : "movie",
       season: Number.isFinite(seasonNum) && seasonNum >= 1 ? Math.floor(seasonNum) : undefined,
@@ -54,6 +58,7 @@ export const Route = createFileRoute("/_authenticated/watch/title/$detailPath")(
       maxEp: Number.isFinite(maxEpNum) && maxEpNum >= 1 ? Math.floor(maxEpNum) : undefined,
       back: typeof s["back"] === "string" && s["back"].trim() ? s["back"].trim() : undefined,
       title: typeof s["title"] === "string" && s["title"].trim() ? s["title"].trim() : undefined,
+      start: Number.isFinite(startNum) && startNum >= 0 ? Math.floor(startNum) : undefined,
     };
   },
   loaderDeps: ({ search }) => ({
@@ -113,6 +118,7 @@ function WatchAxisTitlePage() {
   const navigate = useNavigate();
   const fetchStream = useServerFn(getAxisPlaybackStreamFn);
   const fetchCaptions = useServerFn(getAxisCaptionsFn);
+  const fetchDetails = useServerFn(fetchAxisTitleDetailsFn);
   const beat = useServerFn(previewHeartbeat);
 
   const authRedirectedRef = useRef(false);
@@ -120,13 +126,19 @@ function WatchAxisTitlePage() {
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
-  const { consumeResumeHandoff } = useMiniPlayer();
+  const { session: activePlayerSession, openPlayer } = useMiniPlayer();
   const isTv = search.type === "tv";
   const season = isTv ? search.season ?? 1 : undefined;
   const episode = isTv ? search.episode ?? 1 : undefined;
   const backDetailPath = search.back || detailPath;
-  const backTo = `/title/${encodeURIComponent(backDetailPath)}`;
+  const backTo = `/title/${encodeURIComponent(backDetailPath)}${isTv && season ? `?season=${season}` : ""}`;
   const resumeKey = isTv ? `tv:${detailPath}:s${season}e${episode}` : `movie:${detailPath}`;
+  const sessionId = `axis:${resumeKey}`;
+  const isSameActivePlayer = activePlayerSession?.sessionId === sessionId;
+  const forceStartFromBeginning = search.start === 0;
+  const itemKey = isTv
+    ? buildAxisEpisodeItemKey(detailPath, season ?? 1, episode ?? 1)
+    : buildAxisMovieItemKey(detailPath);
 
   const watchUrl = useMemo(() => {
     const qs = new URLSearchParams();
@@ -142,10 +154,12 @@ function WatchAxisTitlePage() {
     return `/watch/title/${encodeURIComponent(detailPath)}${suffix ? `?${suffix}` : ""}`;
   }, [detailPath, isTv, season, episode, search.maxEp, search.back, search.title]);
 
-  const initialResumeAt = useMemo(
-    () => consumeResumeHandoff(watchUrl) ?? getLocalResumePosition(resumeKey),
-    [consumeResumeHandoff, watchUrl, resumeKey],
-  );
+  const initialResumeAt = useMemo(() => {
+    if (forceStartFromBeginning) return 0;
+    const historyResume = getResumePositionForKey(itemKey);
+    if (historyResume !== null && historyResume > 0) return historyResume;
+    return getLocalResumePosition(resumeKey) ?? 0;
+  }, [forceStartFromBeginning, itemKey, resumeKey]);
 
   const handleSaveProgress = useCallback(
     (pos: number, dur: number) => {
@@ -153,6 +167,14 @@ function WatchAxisTitlePage() {
     },
     [resumeKey],
   );
+
+  // Reuse cached title details (poster + full seasons list for cross-season S(n+1)E1 auto-offer)
+  const detailsQuery = useQuery({
+    queryKey: ["axis-details", backDetailPath],
+    staleTime: 1000 * 60 * 30,
+    refetchOnWindowFocus: false,
+    queryFn: () => fetchDetails({ data: { detailPath: backDetailPath } }),
+  });
 
   useEffect(() => {
     preconnectKnownAxisCdn();
@@ -287,6 +309,143 @@ function WatchAxisTitlePage() {
     [clientStreamFetchMs, streamQuery.data],
   );
 
+  const s = streamQuery.data;
+  const axisDetails = detailsQuery.data?.ok ? detailsQuery.data.details : null;
+  const displayTitle = search.title || (s?.ok ? s.title : "") || axisDetails?.title || detailPath;
+  const coverPoster = axisDetails?.cover || undefined;
+
+  // Support moving to both next episode in current season AND Episode 1 of the next season!
+  const nextEpisodePlan = useMemo(() => {
+    if (!isTv || season == null || episode == null) return null;
+    const axisSeasons = detailsQuery.data?.ok ? detailsQuery.data.seasons?.seasons ?? [] : [];
+    const currentSeasonObj = axisSeasons.find((x) => x.season === season);
+    const currentMaxEp = currentSeasonObj?.maxEp ?? search.maxEp;
+    if (currentMaxEp != null && episode < currentMaxEp) {
+      const nextEpNum = episode + 1;
+      const href = `/watch/title/${encodeURIComponent(detailPath)}?type=tv&season=${season}&episode=${nextEpNum}&maxEp=${currentMaxEp}&back=${encodeURIComponent(backDetailPath)}&title=${encodeURIComponent(displayTitle)}`;
+      return {
+        seasonNumber: season,
+        episodeNumber: nextEpNum,
+        label: `Season ${season} · Episode ${nextEpNum}`,
+        href,
+      };
+    }
+    const sortedSeasons = [...axisSeasons].sort((a, b) => a.season - b.season);
+    const nextSeasonObj = sortedSeasons.find((x) => x.season > season && x.maxEp > 0);
+    if (nextSeasonObj) {
+      const href = `/watch/title/${encodeURIComponent(detailPath)}?type=tv&season=${nextSeasonObj.season}&episode=1&maxEp=${nextSeasonObj.maxEp}&back=${encodeURIComponent(backDetailPath)}&title=${encodeURIComponent(displayTitle)}`;
+      return {
+        seasonNumber: nextSeasonObj.season,
+        episodeNumber: 1,
+        label: `Season ${nextSeasonObj.season} · Episode 1`,
+        href,
+      };
+    }
+    return null;
+  }, [isTv, season, episode, detailsQuery.data, search.maxEp, detailPath, backDetailPath, displayTitle]);
+
+  const watchHistoryMeta = useMemo<WatchHistorySessionMeta>(
+    () => ({
+      itemKey,
+      mediaType: isTv ? "episode" : "movie",
+      catalog: "non_translated",
+      detailPath: backDetailPath,
+      seriesKey: isTv ? `axis_series:${backDetailPath}` : null,
+      seriesTitle: isTv ? displayTitle : null,
+      title: displayTitle,
+      episodeTitle: isTv && episode ? `Episode ${episode}` : null,
+      posterUrl: coverPoster ?? null,
+      thumbnailUrl: coverPoster ?? null,
+      watchUrl,
+      detailUrl: `/title/${encodeURIComponent(backDetailPath)}`,
+      seasonNumber: isTv ? (season ?? 1) : null,
+      episodeNumber: isTv ? (episode ?? 1) : null,
+      nextEpisode: nextEpisodePlan
+        ? {
+            watchUrl: nextEpisodePlan.href,
+            title: `Episode ${nextEpisodePlan.episodeNumber}`,
+            seasonNumber: nextEpisodePlan.seasonNumber,
+            episodeNumber: nextEpisodePlan.episodeNumber,
+            thumbnailUrl: coverPoster ?? null,
+          }
+        : null,
+    }),
+    [itemKey, isTv, backDetailPath, displayTitle, episode, coverPoster, watchUrl, season, nextEpisodePlan],
+  );
+
+  const previewConfig = useMemo(
+    () =>
+      s?.ok && s.previewRemaining !== null
+        ? {
+            remaining: s.previewRemaining,
+            beat: (action: "start" | "tick" | "pause") => beat({ data: { action } }),
+          }
+        : undefined,
+    [s, beat],
+  );
+
+  const directDownload = useMemo(() => {
+    if (!s?.ok) return undefined;
+    const bestQuality = s.qualities[0];
+    if (!s.isPremium || !bestQuality?.downloadUrl) return undefined;
+    return {
+      url: bestQuality.downloadUrl,
+      filename: buildDownloadFilename(displayTitle, s.type, season, episode, bestQuality.resolution),
+    };
+  }, [s, displayTitle, season, episode]);
+
+  useEffect(() => {
+    if (!s?.ok) return;
+    openPlayer({
+      sessionId,
+      src: s.url,
+      qualitySources: s.qualities,
+      maxAutoResolution: 720,
+      subtitleTracks,
+      title: displayTitle,
+      subtitle: isTv ? `Season ${season} · Episode ${episode}` : "Original Audio",
+      poster: coverPoster,
+      startAt: initialResumeAt,
+      onProgress: handleSaveProgress,
+      backTo,
+      watchUrl,
+      directDownload,
+      nextHref: nextEpisodePlan
+        ? { label: nextEpisodePlan.label, href: nextEpisodePlan.href }
+        : undefined,
+      preview: previewConfig,
+      onSourceExpired: handleSourceExpired,
+      telemetryContext,
+      watchHistoryMeta,
+      forceStartFromBeginning,
+    });
+  }, [
+    s,
+    openPlayer,
+    sessionId,
+    subtitleTracks,
+    displayTitle,
+    isTv,
+    season,
+    episode,
+    coverPoster,
+    initialResumeAt,
+    handleSaveProgress,
+    backTo,
+    watchUrl,
+    directDownload,
+    nextEpisodePlan,
+    previewConfig,
+    handleSourceExpired,
+    telemetryContext,
+    watchHistoryMeta,
+    forceStartFromBeginning,
+  ]);
+
+  if (isSameActivePlayer) {
+    return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
+  }
+
   if (isAuthErr) {
     return (
       <PlayerLoading
@@ -308,7 +467,6 @@ function WatchAxisTitlePage() {
     );
   }
 
-  const s = streamQuery.data;
   if (streamQuery.error || !s) {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
@@ -364,56 +522,5 @@ function WatchAxisTitlePage() {
     );
   }
 
-  const displayTitle = search.title || s.title;
-  const bestQuality = s.qualities[0];
-  const directDownload =
-    s.isPremium && bestQuality?.downloadUrl
-      ? {
-          url: bestQuality.downloadUrl,
-          filename: buildDownloadFilename(
-            displayTitle,
-            s.type,
-            season,
-            episode,
-            bestQuality.resolution,
-          ),
-        }
-      : undefined;
-
-  const previewConfig =
-    s.previewRemaining === null
-      ? undefined
-      : {
-          remaining: s.previewRemaining,
-          beat: (action: "start" | "tick" | "pause") => beat({ data: { action } }),
-        };
-
-  const hasNextEpisode = isTv && episode != null && search.maxEp != null && episode < search.maxEp;
-  const nextHref = hasNextEpisode
-    ? {
-        label: `Season ${season} · Episode ${episode! + 1}`,
-        href: `/watch/title/${encodeURIComponent(detailPath)}?type=tv&season=${season}&episode=${episode! + 1}&maxEp=${search.maxEp}&back=${encodeURIComponent(backDetailPath)}&title=${encodeURIComponent(displayTitle)}`,
-      }
-    : undefined;
-
-  return (
-    <VideoPlayer
-      key={resumeKey}
-      src={s.url}
-      qualitySources={s.qualities}
-      maxAutoResolution={720}
-      subtitleTracks={subtitleTracks}
-      title={displayTitle}
-      subtitle={isTv ? `Season ${season} · Episode ${episode}` : "Original Audio"}
-      startAt={initialResumeAt}
-      onProgress={handleSaveProgress}
-      backTo={backTo}
-      watchUrl={watchUrl}
-      directDownload={directDownload}
-      nextHref={nextHref}
-      preview={previewConfig}
-      onSourceExpired={handleSourceExpired}
-      telemetryContext={telemetryContext}
-    />
-  );
+  return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
 }

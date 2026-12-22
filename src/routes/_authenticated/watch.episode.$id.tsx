@@ -19,12 +19,13 @@ import {
   isUnauthorizedAuthError,
   savePendingAuthIntent,
 } from "@/lib/auth-guard";
-import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
-import { useMiniPlayer } from "@/hooks/use-mini-player";
+import { useMiniPlayer, type WatchHistorySessionMeta } from "@/hooks/use-mini-player";
+import { getResumePositionForKey } from "@/hooks/use-watch-history";
 import { fetchCatalogEpisodeById } from "@/lib/catalog.functions";
+import { buildEpisodeItemKey } from "@/lib/watch-history";
 
 const episodeDetailQuery = (id: string) =>
   queryOptions({
@@ -67,9 +68,10 @@ function WatchEpisode() {
   const authRedirectedRef = useRef(false);
   const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const { consumeResumeHandoff } = useMiniPlayer();
+  const { session: activePlayerSession, openPlayer } = useMiniPlayer();
   const watchUrl = `/watch/episode/${encodeURIComponent(id)}`;
-  const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
+  const sessionId = `episode:${id}`;
+  const isSameActivePlayer = activePlayerSession?.sessionId === sessionId;
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
@@ -214,6 +216,124 @@ function WatchEpisode() {
     [clientStreamFetchMs, stream.data],
   );
 
+  const e = ep.data;
+  const s = stream.data;
+  const seriesSlug = e?.series?.slug;
+  const backTo = seriesSlug ? `/series/${seriesSlug}` : "/series";
+  const seriesTitle = e?.series?.title || "Episode";
+  const epSubtitle = e ? `S${e.season_number} E${e.episode_number} · ${e.title}` : undefined;
+  const poster = toCdnAssetUrl(e?.thumbnail_url || e?.series?.backdrop_url);
+  const seriesPoster = toCdnAssetUrl(e?.series?.poster_url || e?.series?.backdrop_url || e?.thumbnail_url);
+
+  const nextEp = useMemo(() => {
+    const list = [...(e?.series?.episodes ?? [])].sort(
+      (a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number,
+    );
+    const idx = e ? list.findIndex((x) => x.id === e.id) : -1;
+    return idx >= 0 ? list[idx + 1] : undefined;
+  }, [e]);
+
+  const episodeItemKey = buildEpisodeItemKey(id);
+  const watchHistoryMeta = useMemo<WatchHistorySessionMeta>(
+    () => ({
+      itemKey: episodeItemKey,
+      mediaType: "episode",
+      catalog: "translated",
+      contentId: id,
+      seriesKey: seriesSlug ? `series:${seriesSlug}` : e?.series?.id ? `series_id:${e.series.id}` : null,
+      seriesSlug: seriesSlug ?? null,
+      seriesTitle,
+      title: seriesTitle,
+      episodeTitle: e?.title ?? null,
+      posterUrl: seriesPoster || poster || null,
+      thumbnailUrl: poster || seriesPoster || null,
+      watchUrl,
+      detailUrl: backTo,
+      seasonNumber: e?.season_number ?? null,
+      episodeNumber: e?.episode_number ?? null,
+      nextEpisode: nextEp
+        ? {
+            watchUrl: `/watch/episode/${encodeURIComponent(nextEp.id)}`,
+            title: nextEp.title || `Episode ${nextEp.episode_number}`,
+            seasonNumber: nextEp.season_number,
+            episodeNumber: nextEp.episode_number,
+            episodeId: nextEp.id,
+            thumbnailUrl: toCdnAssetUrl(nextEp.thumbnail_url || e?.series?.backdrop_url || e?.series?.poster_url) || null,
+          }
+        : null,
+    }),
+    [episodeItemKey, id, seriesSlug, e, seriesTitle, seriesPoster, poster, watchUrl, backTo, nextEp],
+  );
+
+  const previewConfig = useMemo(
+    () =>
+      s?.ok && s.previewRemaining !== null
+        ? {
+            remaining: s.previewRemaining,
+            beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
+          }
+        : undefined,
+    [s, beat, id],
+  );
+
+  const resolvedStartAt = useMemo(() => {
+    const localResume = getResumePositionForKey(episodeItemKey);
+    const serverResume = s?.ok ? s.resumePosition ?? 0 : 0;
+    if (localResume !== null && localResume > 0) return localResume;
+    return serverResume;
+  }, [episodeItemKey, s]);
+
+  useEffect(() => {
+    if (!s?.ok || s.embedUrl) return;
+    openPlayer({
+      sessionId,
+      src: s.url,
+      fallbackUrl: s.fallbackUrl,
+      alternateAudioSources: s.alternateAudioSources,
+      title: seriesTitle,
+      subtitle: epSubtitle,
+      poster,
+      startAt: resolvedStartAt,
+      subtitleUrl: s.subtitleUrl,
+      subtitleLabel: s.subtitleLabel,
+      onProgress: save,
+      onSourceExpired: handleSourceExpired,
+      backTo,
+      watchUrl,
+      downloadTarget,
+      preview: previewConfig,
+      next: nextEp
+        ? {
+            label: `S${nextEp.season_number} E${nextEp.episode_number} · ${nextEp.title}`,
+            episodeId: nextEp.id,
+          }
+        : undefined,
+      telemetryContext,
+      watchHistoryMeta,
+    });
+  }, [
+    s,
+    openPlayer,
+    sessionId,
+    seriesTitle,
+    epSubtitle,
+    poster,
+    resolvedStartAt,
+    save,
+    handleSourceExpired,
+    backTo,
+    watchUrl,
+    downloadTarget,
+    previewConfig,
+    nextEp,
+    telemetryContext,
+    watchHistoryMeta,
+  ]);
+
+  if (isSameActivePlayer && !s?.embedUrl) {
+    return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
+  }
+
   if (isAuthErr) {
     return (
       <PlayerLoading
@@ -237,13 +357,6 @@ function WatchEpisode() {
       />
     );
   }
-  const e = ep.data;
-  const s = stream.data;
-  const seriesSlug = e?.series?.slug;
-  const backTo = seriesSlug ? `/series/${seriesSlug}` : "/series";
-  const seriesTitle = e?.series?.title || "Episode";
-  const epSubtitle = e ? `S${e.season_number} E${e.episode_number} · ${e.title}` : undefined;
-  const poster = toCdnAssetUrl(e?.thumbnail_url || e?.series?.backdrop_url);
 
   if (!s?.ok && (!e || !e.series) && !ep.isLoading) {
     return <div className="p-20 text-center">Episode not found. <Link to="/series" className="text-primary">Browse series</Link></div>;
@@ -322,18 +435,6 @@ function WatchEpisode() {
     );
   }
 
-  const list = [...(e?.series?.episodes ?? [])].sort((a, b) => a.season_number - b.season_number || a.episode_number - b.episode_number);
-  const idx = e ? list.findIndex((x) => x.id === e.id) : -1;
-  const nextEp = idx >= 0 ? list[idx + 1] : undefined;
-
-  const previewConfig =
-    s.previewRemaining !== null
-      ? {
-          remaining: s.previewRemaining,
-          beat: (action: "start" | "tick" | "pause") => beat({ data: { episodeId: id, action } }),
-        }
-      : undefined;
-
   if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
@@ -342,36 +443,15 @@ function WatchEpisode() {
         title={seriesTitle}
         subtitle={epSubtitle}
         poster={poster}
-        startAt={s.resumePosition ?? 0}
+        startAt={resolvedStartAt}
         onProgress={save}
         backTo={backTo}
         downloadTarget={downloadTarget}
         preview={previewConfig}
-        next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
+        next={nextEp ? { label: `S${nextEp.season_number} E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
       />
     );
   }
 
-  return (
-    <VideoPlayer
-      key={id}
-      src={s.url}
-      fallbackUrl={s.fallbackUrl}
-      alternateAudioSources={s.alternateAudioSources}
-      title={seriesTitle}
-      subtitle={epSubtitle}
-      poster={poster}
-      startAt={pipResumeAt ?? s.resumePosition ?? 0}
-      subtitleUrl={s.subtitleUrl}
-      subtitleLabel={s.subtitleLabel}
-      onProgress={save}
-      onSourceExpired={handleSourceExpired}
-      backTo={backTo}
-      watchUrl={watchUrl}
-      downloadTarget={downloadTarget}
-      preview={previewConfig}
-      next={nextEp ? { label: `E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
-      telemetryContext={telemetryContext}
-    />
-  );
+  return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
 }

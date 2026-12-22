@@ -20,13 +20,24 @@ import {
   isUnauthorizedAuthError,
   savePendingAuthIntent,
 } from "@/lib/auth-guard";
-import { VideoPlayer } from "@/components/ms/VideoPlayer";
 import { BunnyStreamPlayer } from "@/components/ms/BunnyStreamPlayer";
 import { Paywall, PlayerLoading } from "@/components/ms/WatchGate";
 import { useSaveProgress } from "@/hooks/use-progress";
-import { useMiniPlayer } from "@/hooks/use-mini-player";
+import { useMiniPlayer, type WatchHistorySessionMeta } from "@/hooks/use-mini-player";
+import { getResumePositionForKey } from "@/hooks/use-watch-history";
+import { buildMovieItemKey } from "@/lib/watch-history";
+
+type WatchMovieSearch = {
+  start?: number | undefined;
+};
 
 export const Route = createFileRoute("/_authenticated/watch/$slug")({
+  validateSearch: (s: Record<string, unknown>): WatchMovieSearch => {
+    const startVal = Number(s["start"]);
+    return {
+      start: Number.isFinite(startVal) && startVal >= 0 ? Math.floor(startVal) : undefined,
+    };
+  },
   loader: ({ context, params }) => {
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(movieQuery(params.slug)).catch(() => null);
@@ -59,6 +70,7 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
 
 function WatchMovie() {
   const { slug } = Route.useParams();
+  const search = Route.useSearch();
   const { userId } = Route.useRouteContext();
   const navigate = useNavigate();
   const fetchStream = useServerFn(getStream);
@@ -66,9 +78,11 @@ function WatchMovie() {
   const authRedirectedRef = useRef(false);
   const autoRefreshCountRef = useRef(0);
   const [refreshNonce, setRefreshNonce] = useState(0);
-  const { consumeResumeHandoff } = useMiniPlayer();
+  const { session: activePlayerSession, openPlayer } = useMiniPlayer();
   const watchUrl = `/watch/${encodeURIComponent(slug)}`;
-  const pipResumeAt = useMemo(() => consumeResumeHandoff(watchUrl), [consumeResumeHandoff, watchUrl]);
+  const sessionId = `movie:${slug}`;
+  const isSameActivePlayer = activePlayerSession?.sessionId === sessionId;
+  const forceStartFromBeginning = search.start === 0;
   const clickStartedAtRef = useRef<number | undefined>(undefined);
   const [clientStreamFetchMs, setClientStreamFetchMs] = useState<number | undefined>(undefined);
 
@@ -227,6 +241,102 @@ function WatchMovie() {
     [clientStreamFetchMs, stream.data],
   );
 
+  const s = stream.data;
+  const displayTitle =
+    movie?.title ??
+    (s?.ok && s.title ? s.title : slug.replace(/-mw-\d+$/i, "").replace(/-/g, " "));
+  const displaySlug = movie?.slug ?? slug;
+  const displaySubtitle = movie ? `${movie.release_year} · ${movie.age_rating}` : undefined;
+  const displayPoster = movie ? toCdnAssetUrl(movie.backdrop_url || movie.poster_url) : undefined;
+  const cardPoster = movie ? toCdnAssetUrl(movie.poster_url || movie.backdrop_url) : undefined;
+  const movieItemKey = buildMovieItemKey(displaySlug);
+
+  const watchHistoryMeta = useMemo<WatchHistorySessionMeta>(
+    () => ({
+      itemKey: movieItemKey,
+      mediaType: "movie",
+      catalog: "translated",
+      contentId: resolvedMovieUuid ?? null,
+      slug: displaySlug,
+      title: displayTitle,
+      posterUrl: cardPoster ?? displayPoster ?? null,
+      thumbnailUrl: displayPoster ?? cardPoster ?? null,
+      watchUrl,
+      detailUrl: `/movie/${encodeURIComponent(displaySlug)}`,
+    }),
+    [movieItemKey, resolvedMovieUuid, displaySlug, displayTitle, cardPoster, displayPoster, watchUrl],
+  );
+
+  const previewConfig = useMemo(
+    () =>
+      s?.ok && s.previewRemaining !== null
+        ? {
+            remaining: s.previewRemaining,
+            beat: (action: "start" | "tick" | "pause") =>
+              beat({ data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action } }),
+          }
+        : undefined,
+    [s, beat, resolvedMovieUuid],
+  );
+
+  const resolvedStartAt = useMemo(() => {
+    if (forceStartFromBeginning) return 0;
+    const localResume = getResumePositionForKey(movieItemKey);
+    const serverResume = s?.ok ? s.resumePosition ?? 0 : 0;
+    if (localResume !== null && localResume > 0) return localResume;
+    return serverResume;
+  }, [forceStartFromBeginning, movieItemKey, s]);
+
+  useEffect(() => {
+    if (!s?.ok || s.embedUrl) return;
+    openPlayer({
+      sessionId,
+      src: s.url,
+      fallbackUrl: s.fallbackUrl,
+      fallbackUrls: s.fallbackUrls,
+      movieId: resolvedMovieUuid,
+      externalMovieId: s.externalMovieId,
+      alternateAudioSources: s.alternateAudioSources,
+      title: displayTitle,
+      subtitle: displaySubtitle,
+      poster: displayPoster,
+      startAt: resolvedStartAt,
+      subtitleUrl: s.subtitleUrl,
+      subtitleLabel: s.subtitleLabel,
+      onProgress: save,
+      onSourceExpired: handleSourceExpired,
+      backTo: `/movie/${displaySlug}`,
+      watchUrl,
+      downloadTarget,
+      preview: previewConfig,
+      telemetryContext,
+      watchHistoryMeta,
+      forceStartFromBeginning,
+    });
+  }, [
+    s,
+    openPlayer,
+    sessionId,
+    resolvedMovieUuid,
+    displayTitle,
+    displaySubtitle,
+    displayPoster,
+    resolvedStartAt,
+    save,
+    handleSourceExpired,
+    displaySlug,
+    watchUrl,
+    downloadTarget,
+    previewConfig,
+    telemetryContext,
+    watchHistoryMeta,
+    forceStartFromBeginning,
+  ]);
+
+  if (isSameActivePlayer && !s?.embedUrl) {
+    return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
+  }
+
   if (isAuthErr) {
     return (
       <PlayerLoading
@@ -250,16 +360,9 @@ function WatchMovie() {
       />
     );
   }
-  const s = stream.data;
   if (!movie && (!s || !s.ok)) {
     return <div className="p-20 text-center">Movie not found. <Link to="/" className="text-primary">Go home</Link></div>;
   }
-  const displayTitle =
-    movie?.title ??
-    (s?.ok && s.title ? s.title : slug.replace(/-mw-\d+$/i, "").replace(/-/g, " "));
-  const displaySlug = movie?.slug ?? slug;
-  const displaySubtitle = movie ? `${movie.release_year} · ${movie.age_rating}` : undefined;
-  const displayPoster = movie ? toCdnAssetUrl(movie.backdrop_url || movie.poster_url) : undefined;
   if (stream.error || !s) {
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
@@ -326,15 +429,6 @@ function WatchMovie() {
     );
   }
 
-  const previewConfig =
-    s.previewRemaining !== null
-      ? {
-          remaining: s.previewRemaining,
-          beat: (action: "start" | "tick" | "pause") =>
-            beat({ data: { ...(resolvedMovieUuid ? { movieId: resolvedMovieUuid } : {}), action } }),
-        }
-      : undefined;
-
   if (s.embedUrl) {
     return (
       <BunnyStreamPlayer
@@ -343,7 +437,7 @@ function WatchMovie() {
         title={displayTitle}
         subtitle={displaySubtitle}
         poster={displayPoster}
-        startAt={s.resumePosition ?? 0}
+        startAt={resolvedStartAt}
         onProgress={save}
         backTo={`/movie/${displaySlug}`}
         downloadTarget={downloadTarget}
@@ -352,28 +446,5 @@ function WatchMovie() {
     );
   }
 
-  return (
-    <VideoPlayer
-      key={displaySlug}
-      src={s.url}
-      fallbackUrl={s.fallbackUrl}
-      fallbackUrls={s.fallbackUrls}
-      movieId={resolvedMovieUuid}
-      externalMovieId={s.externalMovieId}
-      alternateAudioSources={s.alternateAudioSources}
-      title={displayTitle}
-      subtitle={displaySubtitle}
-      poster={displayPoster}
-      startAt={pipResumeAt ?? s.resumePosition ?? 0}
-      subtitleUrl={s.subtitleUrl}
-      subtitleLabel={s.subtitleLabel}
-      onProgress={save}
-      onSourceExpired={handleSourceExpired}
-      backTo={`/movie/${displaySlug}`}
-      watchUrl={watchUrl}
-      downloadTarget={downloadTarget}
-      preview={previewConfig}
-      telemetryContext={telemetryContext}
-    />
-  );
+  return <div className="fixed inset-0 bg-black" aria-hidden="true" />;
 }

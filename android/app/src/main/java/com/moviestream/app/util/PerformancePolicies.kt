@@ -108,8 +108,8 @@ object PlaybackBufferProfile {
             PlaybackBufferConfig(
                 minBufferMs = 12_000,
                 maxBufferMs = 30_000,
-                bufferForPlaybackMs = 500,
-                bufferForPlaybackAfterRebufferMs = 1_200,
+                bufferForPlaybackMs = 350,
+                bufferForPlaybackAfterRebufferMs = 900,
                 backBufferDurationMs = 5_000,
                 targetBufferBytes = 24 * 1024 * 1024
             )
@@ -117,8 +117,8 @@ object PlaybackBufferProfile {
             PlaybackBufferConfig(
                 minBufferMs = 15_000,
                 maxBufferMs = 45_000,
-                bufferForPlaybackMs = 600,
-                bufferForPlaybackAfterRebufferMs = 1_500,
+                bufferForPlaybackMs = 400,
+                bufferForPlaybackAfterRebufferMs = 1_000,
                 backBufferDurationMs = 8_000,
                 targetBufferBytes = 48 * 1024 * 1024
             )

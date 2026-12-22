@@ -369,15 +369,25 @@ class ApiClient(
 
     /**
      * Streaming HTTP client used by Media3 ExoPlayer (supports HTTP Range requests,
-     * cross-protocol CDN redirects, and generous read timeouts for TV & mobile networks).
+     * cross-protocol CDN redirects, Referer stripping for direct BunnyCDN/edge links,
+     * and generous read timeouts for TV & mobile networks).
      */
     val mediaOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectionPool(sharedConnectionPool)
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val req = original.newBuilder()
+                    .removeHeader("Referer")
+                    .removeHeader("Origin")
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                chain.proceed(req)
+            }
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .build()
     }
@@ -399,7 +409,7 @@ class ApiClient(
 
     companion object {
         private const val HEADER_AUTH_RETRY = "X-MovieStream-Auth-Retry"
-        const val USER_AGENT = "MovieStreamAndroid/2.1 (Linux; Android)"
+        const val USER_AGENT = "MovieStreamAndroid/2.3 (Linux; Android)"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

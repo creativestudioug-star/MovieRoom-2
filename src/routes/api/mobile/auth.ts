@@ -568,13 +568,24 @@ export const Route = createFileRoute("/api/mobile/auth")({
           }
 
           const origin = getPublicSiteOrigin(request);
+          const nowIso = new Date().toISOString();
+          const whatsappOptIn = body.whatsappOptIn !== false;
+          const acceptedTerms = body.acceptedTerms !== false;
 
           const { data, error } = await sb.auth.signUp({
             email,
             password: body.password,
             options: {
               emailRedirectTo: `${origin}/auth`,
-              data: { full_name: fullName, phone },
+              data: {
+                full_name: fullName,
+                phone,
+                whatsapp_invite_status: whatsappOptIn ? "pending" : "opted_out",
+                whatsapp_opt_in: whatsappOptIn,
+                whatsapp_opt_in_at: whatsappOptIn ? nowIso : null,
+                terms_accepted: acceptedTerms,
+                terms_accepted_at: acceptedTerms ? nowIso : null,
+              },
             },
           });
 
@@ -624,7 +635,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
                 { onConflict: "id" },
               );
 
-            if (phone) {
+            if (phone && whatsappOptIn) {
               const { sendSignupWelcomeWhatsApp } = await import("@/lib/whatsapp-welcome.server");
               await sendSignupWelcomeWhatsApp({
                 userId: data.user.id,

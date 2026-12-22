@@ -1,7 +1,12 @@
 import { useRouter } from "@tanstack/react-router";
 import { ArrowLeft } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
-import { popPreviousBrowseLocation } from "@/lib/nav-history";
+import {
+  hasInternalPreviousLocation,
+  markPendingScrollRestore,
+  peekPreviousBrowseLocation,
+  popPreviousBrowseLocation,
+} from "@/lib/nav-history";
 import { cn } from "@/lib/utils";
 
 export function PageBackButton({
@@ -23,8 +28,20 @@ export function PageBackButton({
       : typeof window !== "undefined"
         ? `${window.location.pathname}${window.location.search}`
         : "/";
+
+    if (
+      typeof window !== "undefined" &&
+      window.history.length > 1 &&
+      hasInternalPreviousLocation(currentHref)
+    ) {
+      const expectedPrev = peekPreviousBrowseLocation(currentHref, fallbackTo);
+      markPendingScrollRestore(expectedPrev);
+      window.history.back();
+      return;
+    }
+
     const target = popPreviousBrowseLocation(currentHref, fallbackTo);
-    void Promise.resolve(router.navigate({ href: target })).catch(() => {
+    void Promise.resolve(router.navigate({ href: target, replace: true })).catch(() => {
       if (typeof window !== "undefined") {
         window.location.assign(target);
       }

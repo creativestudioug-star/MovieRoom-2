@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { getRemainingPreviewSeconds, verifyActiveSubscription } from "@/lib/access.server";
+import {
+  getRemainingPreviewSeconds,
+  peekCachedActiveSubscription,
+  primePreviewGateCache,
+  verifyActiveSubscription,
+} from "@/lib/access.server";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
@@ -7,7 +12,6 @@ import {
   MUNOWATCH_API_DISCONNECTED,
   isVisiblePublicCatalogRecord,
 } from "@/lib/catalog";
-import { getServerEnv } from "@/lib/env.server";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import {
   mobileJson,
@@ -96,9 +100,14 @@ export const Route = createFileRoute("/api/mobile/stream")({
           resolveSupabaseStorageStreamUrl,
         } = await import("@/lib/storage-stream.server");
 
-        // Start subscription & free-preview verification in parallel with coalesced media lookup
-        const accessPromise = verifyActiveSubscription(supabaseAdmin, authUser.userId);
-        const previewPromise = getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
+        // Fast-path L1 subscription check to avoid redundant DB roundtrips for active subscribers
+        const cachedAccess = peekCachedActiveSubscription(authUser.userId);
+        const accessPromise = cachedAccess
+          ? Promise.resolve(cachedAccess)
+          : verifyActiveSubscription(supabaseAdmin, authUser.userId);
+        const previewPromise = cachedAccess?.hasUnlimitedAccess
+          ? Promise.resolve(FREE_PREVIEW_SECONDS)
+          : getRemainingPreviewSeconds(supabaseAdmin, authUser.userId);
 
         // Non-Translated (Original-Language) title playback with full entitlement & preview checks
         if (
@@ -176,6 +185,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
         let isLiveMunowatchTarget = false;
         let liveMunowatchEpisodeId: string | null = null;
+        let liveDirectPlayingUrl: string | null = null;
         let cachedEpRow: Awaited<ReturnType<typeof loadCachedEpisodeStreamBundle>>["episode"] = null;
 
         if (resolvedMovieId) {
@@ -197,6 +207,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
             if (liveHit) {
               isLiveMunowatchTarget = true;
               resolvedMovieId = munowatchMovieUuid(liveHit.munowatchId);
+              if (liveHit.playingurl) {
+                liveDirectPlayingUrl = liveHit.playingurl;
+              }
               const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
                 "@/lib/unpublished-movies.server"
               );
@@ -225,6 +238,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
             if (liveEp) {
               isLiveMunowatchTarget = true;
               liveMunowatchEpisodeId = liveEp.munowatchId;
+              if (liveEp.playingurl) {
+                liveDirectPlayingUrl = liveEp.playingurl;
+              }
             }
           }
         }
@@ -240,7 +256,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
               : historyQuery.eq("episode_id", body.episodeId!)
             ).maybeSingle(),
           ).catch(() => ({ data: null })),
-          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 400)),
+          new Promise<{ data: null }>((resolve) => setTimeout(() => resolve({ data: null }), 180)),
         ]);
         const [verification, rawPreviewRemaining, historyRes] = await Promise.all([
           accessPromise,
@@ -253,6 +269,9 @@ export const Route = createFileRoute("/api/mobile/stream")({
         const isAdmin = verification.reason === "admin";
         const previewRemaining = premium ? null : rawPreviewRemaining;
         const historyRow = historyRes.data;
+        if (!premium && typeof previewRemaining === "number") {
+          primePreviewGateCache(authUser.userId, previewRemaining, false);
+        }
 
         // Block unauthorized streaming of unpublished/draft or hidden catalog movies/episodes
         if (!isAdmin) {
@@ -361,20 +380,6 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         const src = srcRes.data;
-        const {
-          buildBunnyEmbedPlaybackUrl,
-          buildBunnySignedCdnUrl,
-          getBunnyServerConfig,
-          resolveBunnySourceFromMediaRow,
-        } = await import("@/lib/bunny-stream.server");
-        const bunnyCfg = getBunnyServerConfig();
-        const bunnyRef = resolveBunnySourceFromMediaRow(
-          src,
-          bunnyCfg.defaultLibraryId ?? undefined,
-          bunnyCfg.cdnHostname ?? undefined,
-        );
-        const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
-
         const munoMod = await import("@/lib/munowatch.server");
         const munoVideoRef = HIDE_MUNOWATCH_CATALOG
           ? null
@@ -395,7 +400,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
         let munowatchSeasonNum: number | null = null;
         let munowatchEpisodeNum: number | null = null;
 
-        if (!HIDE_MUNOWATCH_CATALOG && !bunnyRef && !hasBunnyCdnFallback && !munowatchId) {
+        if (!HIDE_MUNOWATCH_CATALOG && !munowatchId) {
           if (resolvedMovieId) {
             if (!munowatchId && !munowatchSeriesCode && movieRowFallback?.slug) {
               const slugMwMatch = /-mw-(\d+)$/i.exec(movieRowFallback.slug.trim());
@@ -425,12 +430,11 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
-        // Fallback to yocinema_id on movies or episodes/series only when Bunny Stream is not configured on media_sources
         let yocinemaMovieId: string | null = src?.yocinema_movie_id ?? null;
         let yocinemaSeason: number | null = src?.yocinema_season ?? null;
         let yocinemaEpisode: number | null = src?.yocinema_episode ?? null;
 
-        if (!bunnyRef && !hasBunnyCdnFallback && !munowatchId && !yocinemaMovieId) {
+        if (!munowatchId && !yocinemaMovieId) {
           yocinemaMovieId = movieRowFallback?.yocinema_id ?? null;
           if (!yocinemaMovieId && resolvedMovieId) {
             const { data: movieRow } = await supabaseAdmin
@@ -456,7 +460,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
           }
         }
 
-        if (!src && !bunnyRef && !munowatchId && !munowatchSeriesCode && !yocinemaMovieId) {
+        if (!src && !munowatchId && !munowatchSeriesCode && !yocinemaMovieId) {
           return mobileJson(
             { ok: false, reason: "not-found", message: "No playable stream found for this title." },
             404,
@@ -465,19 +469,20 @@ export const Route = createFileRoute("/api/mobile/stream")({
         }
 
         let url = src?.video_url && !src.video_url.startsWith("munowatch://") ? src.video_url : "";
-        let embedUrl: string | null = null;
-        let bunnyLibraryId: string | null = null;
-        let bunnyVideoId: string | null = null;
         let fallbackUrl: string | null = null;
         let fallbackUrls: string[] = [];
         let cdnDomain: string | null = null;
-        let provider: "yocinema" | "munowatch" | "bunny" | "storage" | "direct" = "direct";
+        let provider: "yocinema" | "munowatch" | "storage" | "direct" = "direct";
 
-        const { classifyStreamingUrl } = await import("@/lib/direct-cdn");
-        const { lookupDirectCdnRecordByExternalId } = await import("@/lib/direct-cdn.server");
+        const [{ classifyStreamingUrl }, { lookupDirectCdnRecordByExternalId }, { isKnownOfflineBackupMediaUrl }] =
+          await Promise.all([
+            import("@/lib/direct-cdn"),
+            import("@/lib/direct-cdn.server"),
+            import("@/lib/softwatch-backup.server"),
+          ]);
         const directCandidates: string[] = [];
         const pushDirectCandidate = (candidate: string | null | undefined) => {
-          if (!candidate) return;
+          if (!candidate || isKnownOfflineBackupMediaUrl(candidate)) return;
           const cls = classifyStreamingUrl(candidate);
           if (cls.isPlayableDirect && cls.normalizedUrl && !directCandidates.includes(cls.normalizedUrl)) {
             directCandidates.push(cls.normalizedUrl);
@@ -497,61 +502,49 @@ export const Route = createFileRoute("/api/mobile/stream")({
         for (const fb of directIndexMatch?.alternativeUrls ?? []) {
           pushDirectCandidate(fb);
         }
-        const directPrimaryUrl = directCandidates[0] ?? null;
-
-        if (bunnyRef) {
-          provider = "bunny";
-          bunnyLibraryId = bunnyRef.libraryId;
-          bunnyVideoId = bunnyRef.videoId;
-          const ttlSeconds = premium
-            ? PAID_SIGNED_URL_TTL_SECONDS
-            : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
-          const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
-          embedUrl = buildBunnyEmbedPlaybackUrl({
-            libraryId: bunnyRef.libraryId,
-            videoId: bunnyRef.videoId,
-            tokenAuthKey: bunnyCfg.tokenAuthKey,
-            expiresUnixSec,
-            resumeSeconds: resumePosition,
-            autoplay: true,
-            preload: false,
-            responsive: true,
-          });
-          const signedHls = bunnyCfg.cdnHostname
-            ? buildBunnySignedCdnUrl({
-                cdnHostname: bunnyCfg.cdnHostname,
-                videoId: bunnyRef.videoId,
-                fileName: "playlist.m3u8",
-                tokenAuthKey: bunnyCfg.tokenAuthKey,
-                expiresUnixSec,
-              })
+        const rawDirectPrimary = directCandidates[0] ?? null;
+        const directPrimaryUrl =
+          rawDirectPrimary &&
+          (!munowatchId || !munoMod.shouldProxyMunowatchMediaUrl(rawDirectPrimary))
+            ? rawDirectPrimary
             : null;
-          url = signedHls ?? embedUrl;
-          fallbackUrl = signedHls ? embedUrl : null;
-        } else if (hasBunnyCdnFallback && src?.bunny_video_id && bunnyCfg.cdnHostname) {
-          provider = "bunny";
-          bunnyVideoId = src.bunny_video_id.trim();
-          const ttlSeconds = premium
-            ? PAID_SIGNED_URL_TTL_SECONDS
-            : Math.max(30, Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20));
-          const expiresUnixSec = Math.floor(Date.now() / 1000) + ttlSeconds;
-          url =
-            buildBunnySignedCdnUrl({
-              cdnHostname: bunnyCfg.cdnHostname,
-              videoId: bunnyVideoId,
-              fileName: "playlist.m3u8",
-              tokenAuthKey: bunnyCfg.tokenAuthKey,
-              expiresUnixSec,
-            }) ?? `https://${bunnyCfg.cdnHostname}/${bunnyVideoId}/playlist.m3u8`;
-        } else if (directPrimaryUrl) {
+
+        if (directPrimaryUrl) {
           provider = "direct";
           url = directPrimaryUrl;
           fallbackUrls = directCandidates.slice(1);
+          if (munoMod.isSafeMunowatchMediaUrl(directPrimaryUrl)) {
+            const directTicketTtl = premium
+              ? PAID_SIGNED_URL_TTL_SECONDS
+              : Math.max(
+                  25,
+                  Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+                );
+            const directProxyTicket = munoMod.signMunowatchTicket({
+              kind: body.episodeId ? "episode" : "movie",
+              munowatchId: munowatchId ?? resolvedMovieId ?? body.episodeId ?? "direct",
+              season: munowatchSeasonNum,
+              episode: munowatchEpisodeNum,
+              userId: authUser.userId,
+              isFreePreview: !premium,
+              sealedUrl: munoMod.sealMunowatchUpstreamUrl(directPrimaryUrl),
+              exp: Math.floor(Date.now() / 1000) + directTicketTtl,
+            });
+            const directProxyUrl = resolveMobileAssetUrl(
+              `/api/munowatch/play?ticket=${encodeURIComponent(directProxyTicket)}`,
+              request,
+            );
+            if (!fallbackUrls.includes(directProxyUrl)) {
+              fallbackUrls.push(directProxyUrl);
+            }
+          }
           fallbackUrl = fallbackUrls[0] ?? null;
           cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
         } else if (munowatchId || munowatchSeriesCode) {
           provider = "munowatch";
-          const { logStreamDiagnostic } = await import("@/lib/stream-link-cache.server");
+          const { isStreamUrlExpiredOrExpiring, logStreamDiagnostic } = await import(
+            "@/lib/stream-link-cache.server"
+          );
           const contentKind: "movie" | "episode" | "series" = munowatchId
             ? body.episodeId
               ? "episode"
@@ -564,9 +557,23 @@ export const Route = createFileRoute("/api/mobile/stream")({
           let diagReason: string | null = null;
           let diagCacheStatus = "failed";
 
-          if (munowatchId) {
+          // 0ms fast-path when live catalog already holds a valid, healthy, unexpired CDN URL
+          if (
+            munowatchId &&
+            !body.forceRefresh &&
+            liveDirectPlayingUrl &&
+            munoMod.isSafeMunowatchMediaUrl(liveDirectPlayingUrl) &&
+            !isKnownOfflineBackupMediaUrl(liveDirectPlayingUrl) &&
+            !isStreamUrlExpiredOrExpiring(liveDirectPlayingUrl)
+          ) {
+            directCdnUrl = liveDirectPlayingUrl;
+            diagCacheStatus = "hit-l1";
+            void munoMod
+              .seedMunowatchPlayUrlCache(munowatchId, liveDirectPlayingUrl, { memoryOnly: true })
+              .catch(() => {});
+          } else if (munowatchId) {
             const playRecord = await munoMod
-              .resolveMunowatchPlayRecord(munowatchId)
+              .resolveMunowatchPlayRecord(munowatchId, { forceRefresh: Boolean(body.forceRefresh) })
               .catch(() => null);
             directCdnUrl = playRecord?.entry?.resolvedUrl ?? null;
             resolvedExpiresAtMs = playRecord?.entry?.expiresAtMs;
@@ -579,6 +586,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 munowatchSeriesCode,
                 munowatchSeasonNum ?? 1,
                 munowatchEpisodeNum ?? 1,
+                { forceRefresh: Boolean(body.forceRefresh) },
               )
               .catch(() => null);
             directCdnUrl = seriesRes?.cdnUrl ?? null;
@@ -616,14 +624,23 @@ export const Route = createFileRoute("/api/mobile/stream")({
             `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`,
             request,
           );
-          if (
+          const isDirectEligible =
             premium &&
-            directCdnUrl &&
+            Boolean(directCdnUrl) &&
             munoMod.isSafeMunowatchMediaUrl(directCdnUrl) &&
-            !munoMod.isMunowatchApiOriginUrl(directCdnUrl)
-          ) {
+            !munoMod.isMunowatchApiOriginUrl(directCdnUrl);
+          const preferProxyFirst = directCdnUrl
+            ? munoMod.shouldProxyMunowatchMediaUrl(directCdnUrl)
+            : true;
+
+          if (isDirectEligible && directCdnUrl && !preferProxyFirst) {
             url = directCdnUrl;
             fallbackUrl = proxyUrl;
+            cdnDomain = classifyStreamingUrl(directCdnUrl).cdnDomain;
+          } else if (isDirectEligible && directCdnUrl && preferProxyFirst) {
+            url = proxyUrl;
+            fallbackUrl = directCdnUrl;
+            cdnDomain = classifyStreamingUrl(directCdnUrl).cdnDomain;
           } else {
             url = proxyUrl;
             fallbackUrl = null;
@@ -721,29 +738,20 @@ export const Route = createFileRoute("/api/mobile/stream")({
               fallbackUrl = null;
             }
           }
-        } else if (src) {
-          const cdn = getServerEnv("BUNNY_STREAM_CDN_HOSTNAME")
-            ?.replace(/^https?:\/\//, "")
-            .replace(/\/$/, "");
-          if (src.bunny_video_id && cdn) {
-            url = `https://${cdn}/${src.bunny_video_id}/playlist.m3u8`;
-            provider = "bunny";
-          }
-          if (src.video_path && !src.bunny_video_id) {
-            const storageStream = await resolveSupabaseStorageStreamUrl({
-              videoPath: src.video_path,
-              isPremium: premium,
-              previewRemainingSeconds: previewRemaining,
-            });
-            if (storageStream?.url) {
-              url = storageStream.url;
-              fallbackUrl = storageStream.fallbackUrl;
-              provider = "storage";
-            }
+        } else if (src?.video_path) {
+          const storageStream = await resolveSupabaseStorageStreamUrl({
+            videoPath: src.video_path,
+            isPremium: premium,
+            previewRemainingSeconds: previewRemaining,
+          });
+          if (storageStream?.url) {
+            url = storageStream.url;
+            fallbackUrl = storageStream.fallbackUrl;
+            provider = "storage";
           }
         }
 
-        if (!url && !embedUrl) {
+        if (!url) {
           return mobileJson(
             { ok: false, reason: "not-found", message: "No playable stream found for this title." },
             404,
@@ -778,9 +786,6 @@ export const Route = createFileRoute("/api/mobile/stream")({
           {
             ok: true,
             url: resolveMobileAssetUrl(url, request),
-            embedUrl,
-            bunnyLibraryId,
-            bunnyVideoId,
             fallbackUrl: fallbackUrl ? resolveMobileAssetUrl(fallbackUrl, request) : null,
             fallbackUrls: fallbackUrls.map((u) => resolveMobileAssetUrl(u, request)),
             cdnDomain,

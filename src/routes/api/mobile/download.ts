@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { verifyActiveSubscription } from "@/lib/access.server";
-import { isVisiblePublicCatalogRecord } from "@/lib/catalog";
+import { HIDE_MUNOWATCH_CATALOG, isVisiblePublicCatalogRecord } from "@/lib/catalog";
 import {
   resolveDownloadSource,
   signDownloadTicket,
@@ -123,10 +123,74 @@ export const Route = createFileRoute("/api/mobile/download")({
             .select("id, published, yocinema_id")
             .eq(isUuid ? "id" : "slug", resolvedMovieId)
             .maybeSingle();
-          if (
-            !movieRow ||
-            (!isAdmin && (movieRow.published === false || !isVisiblePublicCatalogRecord(movieRow)))
-          ) {
+
+          if (movieRow) {
+            if (!isAdmin && (movieRow.published === false || !isVisiblePublicCatalogRecord(movieRow))) {
+              logSecurityEvent({
+                event: "video.entitlement_denied",
+                severity: "warn",
+                request,
+                userId: authUser.userId,
+                statusCode: 404,
+                reason: "unpublished_or_missing_movie_download",
+              });
+              return mobileJson(
+                { ok: false, reason: "not-found", error: "Download is not available for this title." },
+                404,
+                request,
+              );
+            }
+            resolvedMovieId = movieRow.id;
+          } else if (!HIDE_MUNOWATCH_CATALOG) {
+            const { lookupLiveMunowatchStreamRef, munowatchMovieUuid } = await import(
+              "@/lib/munowatch-live.server"
+            );
+            const liveHit = await lookupLiveMunowatchStreamRef(
+              isUuid ? { movieId: resolvedMovieId } : { movieSlug: resolvedMovieId },
+            );
+            if (!liveHit) {
+              logSecurityEvent({
+                event: "video.entitlement_denied",
+                severity: "warn",
+                request,
+                userId: authUser.userId,
+                statusCode: 404,
+                reason: "unpublished_or_missing_movie_download",
+              });
+              return mobileJson(
+                { ok: false, reason: "not-found", error: "Download is not available for this title." },
+                404,
+                request,
+              );
+            }
+            if (!isAdmin) {
+              const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+                "@/lib/unpublished-movies.server"
+              );
+              const unpublishedSnap = await getUnpublishedMoviesSnapshot();
+              if (
+                isLiveMovieUnpublished(
+                  { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+                  unpublishedSnap,
+                )
+              ) {
+                logSecurityEvent({
+                  event: "video.entitlement_denied",
+                  severity: "warn",
+                  request,
+                  userId: authUser.userId,
+                  statusCode: 404,
+                  reason: "unpublished_or_missing_movie_download",
+                });
+                return mobileJson(
+                  { ok: false, reason: "not-found", error: "Download is not available for this title." },
+                  404,
+                  request,
+                );
+              }
+            }
+            resolvedMovieId = munowatchMovieUuid(liveHit.munowatchId);
+          } else {
             logSecurityEvent({
               event: "video.entitlement_denied",
               severity: "warn",
@@ -141,7 +205,6 @@ export const Route = createFileRoute("/api/mobile/download")({
               request,
             );
           }
-          resolvedMovieId = movieRow.id;
         } else if (body.episodeId && !isAdmin) {
           const { data: epRow } = await supabaseAdmin
             .from("episodes")
@@ -152,10 +215,17 @@ export const Route = createFileRoute("/api/mobile/download")({
             | { published?: boolean; yocinema_id?: string | null }
             | null
             | undefined;
+          let liveEpisodeAllowed = false;
+          if (!epRow && !HIDE_MUNOWATCH_CATALOG) {
+            const { lookupLiveMunowatchStreamRef } = await import("@/lib/munowatch-live.server");
+            const liveEp = await lookupLiveMunowatchStreamRef({ episodeId: body.episodeId });
+            liveEpisodeAllowed = Boolean(liveEp);
+          }
           if (
-            !epRow ||
-            seriesPub?.published === false ||
-            !isVisiblePublicCatalogRecord(seriesPub)
+            !liveEpisodeAllowed &&
+            (!epRow ||
+              seriesPub?.published === false ||
+              !isVisiblePublicCatalogRecord(seriesPub))
           ) {
             logSecurityEvent({
               event: "video.entitlement_denied",
