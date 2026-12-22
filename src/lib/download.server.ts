@@ -1081,6 +1081,21 @@ export async function serveDownloadRequest(
   if (ifRange) extraHeaders["If-Range"] = ifRange;
 
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
+  const allowBrandedNodeTranscode =
+    reqMethod === "GET" &&
+    !range &&
+    reqUrl.searchParams.get("raw") !== "1" &&
+    typeof process !== "undefined" &&
+    Boolean(process.versions?.node) &&
+    !(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") &&
+    process.env["VERCEL"] !== "1" &&
+    !process.env["VITEST"] &&
+    process.env["DISABLE_BRANDED_DOWNLOADS"] !== "1";
+
+  const brandedMod = allowBrandedNodeTranscode
+    ? await import("./branded-download.server").catch(() => null)
+    : null;
+  const wantsBrandedTranscode = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
 
   const munoMod = await import("./munowatch.server");
   const isMunoApiOrigin = munoMod.isMunowatchApiOriginUrl(resolved.upstreamUrl);
@@ -1104,10 +1119,11 @@ export async function serveDownloadRequest(
 
     // Default fast path: forward HTTP 302 redirect directly to the Cloudflare/CDN edge for mobile apps
     // and direct Range resumers. When `?attachment=1` is requested by the web browser so the file
-    // goes directly into Device Files/Downloads, only redirect for Supabase Storage (which already
-    // includes `?download=` attachment disposition); stream all other providers with `Content-Disposition: attachment`.
+    // goes directly into Device Files/Downloads, keep on the server stream path when branding is active
+    // or for non-storage providers so `Content-Disposition: attachment` and branding apply cleanly.
     const canRedirectEdge =
       !forceProxy &&
+      !wantsBrandedTranscode &&
       (!forceAttachment || resolved.provider === "storage") &&
       Boolean(directEdgeUrl && isSafePublicDownloadRedirectUrl(directEdgeUrl));
 
@@ -1128,6 +1144,8 @@ export async function serveDownloadRequest(
 
     // Proxy / attachment path: streams straight to device Files with Content-Disposition: attachment,
     // full Range / If-Range / ETag / Last-Modified / 416 support, and transparent expired-link refresh.
+    let activeUpstreamUrl = directEdgeUrl ?? resolved.upstreamUrl;
+    let activeUsesYocinemaKey = !directEdgeUrl && resolved.requiresYocinemaKey;
     let upstream: Response;
     if (directEdgeUrl) {
       upstream = await fetchDirectDownloadWithRetry(directEdgeUrl, extraHeaders, request.signal, reqMethod);
@@ -1143,6 +1161,8 @@ export async function serveDownloadRequest(
           signal: request.signal,
         }).catch(() => null);
         if (refreshedUrl) {
+          activeUpstreamUrl = refreshedUrl;
+          activeUsesYocinemaKey = false;
           upstream = await fetchDirectDownloadWithRetry(refreshedUrl, extraHeaders, request.signal, reqMethod);
         }
       }
@@ -1186,6 +1206,8 @@ export async function serveDownloadRequest(
           refreshedMunoUrl = refreshedSeries?.cdnUrl ?? null;
         }
         if (refreshedMunoUrl && munoMod.isSafeMunowatchMediaUrl(refreshedMunoUrl)) {
+          activeUpstreamUrl = refreshedMunoUrl;
+          activeUsesYocinemaKey = false;
           upstream = await munoMod.fetchMunowatchMediaSafe(
             refreshedMunoUrl,
             extraHeaders,
@@ -1219,6 +1241,8 @@ export async function serveDownloadRequest(
           },
         );
       }
+      activeUpstreamUrl = fallback.upstreamUrl;
+      activeUsesYocinemaKey = fallback.requiresYocinemaKey;
       upstream = fallback.requiresYocinemaKey
         ? await fetchYocinemaAsset(fallback.upstreamUrl, extraHeaders, request.signal, reqMethod)
         : fallback.provider === "munowatch" || munoMod.isMunowatchApiOriginUrl(fallback.upstreamUrl)
@@ -1253,6 +1277,38 @@ export async function serveDownloadRequest(
           },
         },
       );
+    }
+
+    // Burn the MovieStream top-right logo badge into full-file MP4 downloads when FFmpeg is
+    // available on the server, falling back cleanly to the verified raw upstream stream if busy/failed.
+    if (wantsBrandedTranscode && brandedMod && upstream.status === 200) {
+      const finalMediaUrl =
+        upstream.url && /^https?:\/\//i.test(upstream.url) ? upstream.url : activeUpstreamUrl;
+      const ffmpegHeaders: Record<string, string> = {};
+      if (activeUsesYocinemaKey && finalMediaUrl === activeUpstreamUrl) {
+        const key = getYocinemaApiKeyForServer();
+        if (key) ffmpegHeaders["X-API-Key"] = key;
+      }
+      const branded = await brandedMod.createBrandedDownloadStream({
+        sourceUrl: finalMediaUrl,
+        extraHeaders: ffmpegHeaders,
+        signal: request.signal,
+      });
+      if (branded.ok) {
+        await upstream.body?.cancel().catch(() => {});
+        const brandedHeaders = new Headers({
+          "Content-Type": "video/mp4",
+          "Content-Disposition": buildContentDisposition(filename),
+          "Cache-Control": "private, no-store",
+          "X-Accel-Buffering": "no",
+          "X-Content-Type-Options": "nosniff",
+          "X-MovieStream-Branded": "1",
+        });
+        return new Response(branded.stream, {
+          status: 200,
+          headers: brandedHeaders,
+        });
+      }
     }
 
     const headers = new Headers();
