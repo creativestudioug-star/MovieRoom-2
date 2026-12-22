@@ -10,6 +10,7 @@ import {
   type WatchCatalogKind,
 } from "@/lib/watch-history";
 import { toCdnAssetUrl } from "@/lib/cdn";
+import { POSTER_RAIL_ITEM_CLASS } from "./PosterCardFrame";
 
 type ContinueWatchingRowProps = {
   catalog?: WatchCatalogKind | "all";
@@ -26,11 +27,11 @@ function ContinueWatchingCard({
   onStartOver: (entry: ContinueWatchingEntry) => void;
   onRemove: (sourceItemKey: string) => void;
 }) {
-  const imageSrc = toCdnAssetUrl(item.thumbnailUrl || item.posterUrl || undefined);
+  const imageSrc = toCdnAssetUrl(item.posterUrl || item.thumbnailUrl || undefined);
   const epCode = formatEpisodeCode(item.seasonNumber, item.episodeNumber);
   const displayTitle = item.mediaType === "episode" ? item.seriesTitle || item.title : item.title;
   const remainingLabel = item.isNextEpisodeOffer
-    ? "Next episode ready"
+    ? "Up Next"
     : item.remainingSeconds > 0
       ? formatRemainingTime(item.remainingSeconds)
       : null;
@@ -38,93 +39,76 @@ function ContinueWatchingCard({
   return (
     <article
       data-testid="continue-watching-card"
-      className="group relative flex w-[268px] shrink-0 flex-col overflow-hidden rounded-xl border border-border/80 bg-surface/95 shadow-card transition-colors hover:border-primary/60 sm:w-[304px]"
+      className={`${POSTER_RAIL_ITEM_CLASS} group relative aspect-[2/3] overflow-hidden rounded-xl bg-muted ring-1 ring-border/70 transition-all hover:ring-primary/70`}
     >
-      {/* Thumbnail / Poster area */}
-      <div className="relative aspect-video w-full overflow-hidden bg-black">
-        <button
-          type="button"
-          onClick={() => onContinue(item)}
-          className="block size-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-          aria-label={
-            item.isNextEpisodeOffer
-              ? `Play next episode of ${displayTitle}`
-              : `Continue watching ${displayTitle}`
-          }
-        >
-          {imageSrc ? (
-            <img
-              src={imageSrc}
-              alt={displayTitle}
-              loading="eager"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-            />
-          ) : (
-            <div className="flex size-full items-center justify-center bg-muted/40 text-muted-foreground">
-              {item.mediaType === "episode" ? (
-                <Tv className="size-10 opacity-50" />
-              ) : (
-                <Film className="size-10 opacity-50" />
-              )}
-            </div>
-          )}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-85 transition-opacity group-hover:opacity-100"
-          >
-            <span className="flex size-11 items-center justify-center rounded-full bg-primary/95 text-primary-foreground shadow-lg shadow-black/50 transition-transform duration-200 group-hover:scale-105">
-              <Play className="ml-0.5 size-5 fill-current" />
-            </span>
-          </span>
-        </button>
-
-        {/* Remove from Continue Watching */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onRemove(item.sourceItemKey);
-          }}
-          aria-label={`Remove ${displayTitle} from Continue Watching`}
-          title="Remove from Continue Watching"
-          className="absolute right-2 top-2 z-10 flex size-9 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white/85 backdrop-blur-sm transition hover:bg-destructive hover:text-white active:scale-95"
-        >
-          <X className="size-4" />
-        </button>
-
-        {/* Remaining time / Up Next indicator flush at bottom of thumbnail */}
-        {remainingLabel && (
-          <span className="pointer-events-none absolute bottom-2.5 right-2.5 rounded bg-black/80 px-2 py-0.5 text-[11px] font-medium text-white tabular-nums">
-            {remainingLabel}
-          </span>
-        )}
-
-        {/* Playback progress bar */}
-        <div
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-white/20"
-          role="progressbar"
-          aria-valuenow={item.progressPercent}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label="Playback progress"
-        >
-          <div
-            className="h-full bg-primary transition-[width] duration-300"
-            style={{ width: `${item.isNextEpisodeOffer ? 0 : Math.max(3, item.progressPercent)}%` }}
+      {/* Full-bleed portrait poster click target */}
+      <button
+        type="button"
+        onClick={() => onContinue(item)}
+        className="block size-full cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+        aria-label={
+          item.isNextEpisodeOffer
+            ? `Play next episode of ${displayTitle}`
+            : `Continue watching ${displayTitle}`
+        }
+      >
+        {imageSrc ? (
+          <img
+            src={imageSrc}
+            alt={displayTitle}
+            loading="eager"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />
-        </div>
-      </div>
+        ) : (
+          <div className="flex size-full items-center justify-center bg-gradient-to-b from-surface to-background text-muted-foreground/50">
+            {item.mediaType === "episode" ? (
+              <Tv className="size-9" />
+            ) : (
+              <Film className="size-9" />
+            )}
+          </div>
+        )}
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-black/15" />
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 flex items-center justify-center pb-10 opacity-80 transition-opacity group-hover:opacity-100"
+        >
+          <span className="flex size-9 items-center justify-center rounded-full bg-primary/95 text-primary-foreground shadow-lg shadow-black/50 transition-transform duration-200 group-hover:scale-105">
+            <Play className="ml-0.5 size-4 fill-current" />
+          </span>
+        </span>
+      </button>
 
-      {/* Content metadata & action buttons */}
-      <div className="flex flex-1 flex-col gap-2.5 p-3">
+      {/* Remaining time / Up Next badge top-left */}
+      {remainingLabel && (
+        <span className="pointer-events-none absolute left-1.5 top-1.5 rounded-md bg-black/80 px-1.5 py-0.5 text-[10px] font-semibold text-white tabular-nums backdrop-blur-sm sm:left-2 sm:top-2">
+          {remainingLabel}
+        </span>
+      )}
+
+      {/* Remove from Continue Watching top-right */}
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove(item.sourceItemKey);
+        }}
+        aria-label={`Remove ${displayTitle} from Continue Watching`}
+        title="Remove from Continue Watching"
+        className="absolute right-1.5 top-1.5 z-10 flex size-7 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white/85 backdrop-blur-sm transition hover:bg-destructive hover:text-white active:scale-95 sm:right-2 sm:top-2"
+      >
+        <X className="size-3.5" />
+      </button>
+
+      {/* Overlaid metadata & compact action buttons at bottom of poster */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-1.5 z-10 flex flex-col gap-1.5 px-2 pb-1 sm:px-2.5">
         <div className="min-w-0">
-          <h3 className="truncate text-sm font-semibold text-foreground sm:text-[15px]">
+          <h3 className="truncate font-display text-base leading-tight text-white drop-shadow sm:text-lg">
             {displayTitle}
           </h3>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+          <p className="truncate text-[10px] text-white/80 sm:text-[11px]">
             {item.mediaType === "episode" ? (
               <>
                 {item.isNextEpisodeOffer ? "Up Next · " : ""}
@@ -137,29 +121,50 @@ function ContinueWatchingCard({
           </p>
         </div>
 
-        <div className="mt-auto flex items-center gap-2">
+        <div className="pointer-events-auto flex items-center gap-1">
           <button
             type="button"
-            onClick={() => onContinue(item)}
-            className="inline-flex h-10 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90 active:scale-[0.98]"
+            onClick={(e) => {
+              e.stopPropagation();
+              onContinue(item);
+            }}
+            title={item.isNextEpisodeOffer ? "Play Next Episode" : "Continue Watching"}
+            className="inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1 rounded-md bg-primary px-2 text-[11px] font-semibold text-primary-foreground shadow transition hover:bg-primary/90 active:scale-[0.98]"
           >
-            <Play className="size-3.5 fill-current" />
-            {item.isNextEpisodeOffer ? "Play Next" : "Continue Watching"}
+            <Play className="size-3 shrink-0 fill-current" />
+            <span className="truncate">{item.isNextEpisodeOffer ? "Play Next" : "Continue"}</span>
           </button>
 
           {item.mediaType === "movie" && (
             <button
               type="button"
-              onClick={() => onStartOver(item)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStartOver(item);
+              }}
               aria-label={`Start ${displayTitle} from beginning`}
               title="Start from beginning"
-              className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 text-xs font-medium text-muted-foreground transition hover:border-primary/60 hover:text-foreground active:scale-[0.98]"
+              className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-white/20 bg-black/70 text-white/90 backdrop-blur-sm transition hover:border-primary hover:text-white active:scale-[0.98]"
             >
-              <RotateCcw className="size-3.5" />
-              <span className="hidden sm:inline">Restart</span>
+              <RotateCcw className="size-3" />
             </button>
           )}
         </div>
+      </div>
+
+      {/* Playback progress bar flush at bottom edge */}
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 bg-white/25"
+        role="progressbar"
+        aria-valuenow={item.progressPercent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label="Playback progress"
+      >
+        <div
+          className="h-full bg-primary transition-[width] duration-300"
+          style={{ width: `${item.isNextEpisodeOffer ? 0 : Math.max(3, item.progressPercent)}%` }}
+        />
       </div>
     </article>
   );
@@ -176,7 +181,7 @@ export function ContinueWatchingRow({ catalog = "all" }: ContinueWatchingRowProp
   const scrollRail = (dir: -1 | 1) => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollBy({ left: dir * Math.max(300, Math.floor(el.clientWidth * 0.78)), behavior: "smooth" });
+    el.scrollBy({ left: dir * Math.max(280, Math.floor(el.clientWidth * 0.8)), behavior: "smooth" });
   };
 
   const handleContinue = (entry: ContinueWatchingEntry) => {
@@ -197,10 +202,10 @@ export function ContinueWatchingRow({ catalog = "all" }: ContinueWatchingRowProp
     <section
       aria-label="Continue Watching"
       data-testid="continue-watching-section"
-      className="mx-auto max-w-[1600px] px-4 md:px-8"
+      className="group/row relative"
     >
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="font-display text-2xl tracking-wide text-foreground sm:text-3xl">
+      <div className="mb-1 flex items-end justify-between gap-3 px-4 sm:mb-2 md:px-8">
+        <h2 className="min-w-0 truncate text-xl sm:text-2xl md:text-3xl">
           Continue Watching
         </h2>
         <div className="hidden items-center gap-1.5 sm:flex">
@@ -208,7 +213,7 @@ export function ContinueWatchingRow({ catalog = "all" }: ContinueWatchingRowProp
             type="button"
             onClick={() => scrollRail(-1)}
             aria-label="Scroll Continue Watching left"
-            className="flex size-9 items-center justify-center rounded-lg border border-border bg-surface/90 text-muted-foreground transition hover:border-primary/60 hover:text-foreground"
+            className="flex size-8 items-center justify-center rounded-lg border border-border bg-surface/90 text-muted-foreground transition hover:border-primary/60 hover:text-foreground"
           >
             <ChevronLeft className="size-4" />
           </button>
@@ -216,7 +221,7 @@ export function ContinueWatchingRow({ catalog = "all" }: ContinueWatchingRowProp
             type="button"
             onClick={() => scrollRail(1)}
             aria-label="Scroll Continue Watching right"
-            className="flex size-9 items-center justify-center rounded-lg border border-border bg-surface/90 text-muted-foreground transition hover:border-primary/60 hover:text-foreground"
+            className="flex size-8 items-center justify-center rounded-lg border border-border bg-surface/90 text-muted-foreground transition hover:border-primary/60 hover:text-foreground"
           >
             <ChevronRight className="size-4" />
           </button>
@@ -225,7 +230,7 @@ export function ContinueWatchingRow({ catalog = "all" }: ContinueWatchingRowProp
 
       <div
         ref={scrollRef}
-        className="flex gap-3.5 overflow-x-auto pb-2 scrollbar-none"
+        className="scrollbar-none flex snap-x gap-2.5 overflow-x-auto px-4 py-1 sm:gap-3 md:gap-4 md:px-8"
       >
         {continueWatching.map((item) => (
           <ContinueWatchingCard
