@@ -258,7 +258,7 @@ export function useWatchHistory(options?: { catalog?: WatchCatalogKind | "all" }
   const { session } = useAuth();
   const token = session?.access_token ?? null;
   const catalog = options?.catalog ?? "all";
-  const [items, setItems] = useState<WatchHistoryItem[]>(() => readLocalWatchHistory());
+  const [items, setItems] = useState<WatchHistoryItem[]>([]);
 
   useEffect(() => {
     setItems(readLocalWatchHistory());

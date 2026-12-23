@@ -36,9 +36,9 @@ export const AdminPagination = memo(function AdminPagination({
         <span>
           Showing{" "}
           <span className="font-medium text-foreground">
-            {start.toLocaleString()}–{end.toLocaleString()}
+            {start.toLocaleString("en-US")}–{end.toLocaleString("en-US")}
           </span>{" "}
-          of <span className="font-medium text-foreground">{safeTotal.toLocaleString()}</span>{" "}
+          of <span className="font-medium text-foreground">{safeTotal.toLocaleString("en-US")}</span>{" "}
           {itemLabel}
         </span>
         {isFetching && (

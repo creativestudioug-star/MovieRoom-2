@@ -243,6 +243,11 @@ export function VideoPlayer({
   const audioBaselineRef = useRef<AudioDecodeSnapshot | null>(null);
   const peakAudioBytesRef = useRef(0);
   const wantsToPlayRef = useRef(true);
+  const lastPauseWasUserRef = useRef(false);
+  const sourceChangingRef = useRef(false);
+  const autoPlayRetryCountRef = useRef(0);
+  const lastPlayEventAtRef = useRef(0);
+  const rapidPauseTimestampsRef = useRef<number[]>([]);
   const hasFirstFrameRef = useRef(false);
   // Playback performance instrumentation refs
   const loadStartPerfRef = useRef(0);
@@ -378,6 +383,11 @@ export function VideoPlayer({
       hasFirstFrameRef.current = false;
     }
     sourceExpiredTriggeredRef.current = false;
+    lastPauseWasUserRef.current = false;
+    sourceChangingRef.current = false;
+    autoPlayRetryCountRef.current = 0;
+    lastPlayEventAtRef.current = 0;
+    rapidPauseTimestampsRef.current = [];
     audioRecoveryAttemptsRef.current = 0;
     audioBaselineRef.current = null;
     peakAudioBytesRef.current = 0;
@@ -392,6 +402,13 @@ export function VideoPlayer({
   const isFreePreview = previewLeft !== null;
   const locked = previewLeft !== null && previewLeft <= 0;
   const actuallyPlaying = playing && !loading && !ended && !locked;
+  // Keep Play/Pause icon steady during brief rebuffering so it doesn't flicker Play <-> Pause
+  const uiPlaying =
+    !locked &&
+    !ended &&
+    !error &&
+    !autoplayBlocked &&
+    (playing || (loading && wantsToPlayRef.current && !lastPauseWasUserRef.current));
 
   // Track the furthest position naturally reached so free users cannot seek forward past unwatched content.
   // Kept in a ref so preview.remaining updates NEVER trigger unnecessary player reloads.
@@ -765,6 +782,31 @@ export function VideoPlayer({
 
   const attemptPlayWithAudio = useCallback(
     (v: HTMLVideoElement, trigger = "initial") => {
+      const isExplicitUserTrigger = trigger === "user_tap_play";
+      const isInitialLoadTrigger = trigger === "source_attached" || trigger === "hls_manifest" || trigger === "hls_fallback";
+      if (!isExplicitUserTrigger) {
+        if (lastPauseWasUserRef.current || autoplayBlockedRef.current || !wantsToPlayRef.current) {
+          return;
+        }
+        // Cap automatic event-driven retries (canplay/loadeddata/loadedmetadata/seeked/watchdog)
+        // so a broken stream can never spin in a Play <-> Pause blinking loop.
+        if (!isInitialLoadTrigger) {
+          if (autoPlayRetryCountRef.current >= 3) {
+            wantsToPlayRef.current = false;
+            autoplayBlockedRef.current = true;
+            setAutoplayBlocked(true);
+            setLoading(false);
+            setShowUi(true);
+            return;
+          }
+          autoPlayRetryCountRef.current += 1;
+        }
+      } else {
+        lastPauseWasUserRef.current = false;
+        autoPlayRetryCountRef.current = 0;
+        rapidPauseTimestampsRef.current = [];
+      }
+
       const nowMs = Date.now();
       const inFlightAgeMs = nowMs - playAttemptStartedAtRef.current;
       // Never allow an earlier pending readyState===0 play() promise to block playback
@@ -926,13 +968,17 @@ export function VideoPlayer({
     window.clearTimeout(sourceRefreshTimer.current);
     window.clearTimeout(bufferingDelayTimer.current);
     window.clearTimeout(networkStallTimer.current);
+    sourceChangingRef.current = false;
     playAttemptInFlightRef.current = false;
     autoplayBlockedRef.current = false;
+    autoPlayRetryCountRef.current = 0;
+    rapidPauseTimestampsRef.current = [];
+    lastPlayEventAtRef.current = 0;
     setAutoplayBlocked(false);
     setError(null);
     setLoading(true);
     setAudioLostBanner(false);
-    wantsToPlayRef.current = true;
+    wantsToPlayRef.current = !lastPauseWasUserRef.current;
     mp4RetryCountRef.current = 0;
     hlsAudioSwapAttemptedRef.current = false;
     audioBaselineRef.current = null;
@@ -1042,9 +1088,13 @@ export function VideoPlayer({
         playerInitMsRef.current = Math.max(0, Math.round(now - loadStartPerfRef.current));
       }
       syncNativeAudioTracksRef.current(v);
-      if (resumeTarget > 5 && (!isFreePreviewRef.current || resumeTarget <= maxWatchedRef.current + 1)) {
+      const safeResumeTarget =
+        Number.isFinite(v.duration) && v.duration > 10 && resumeTarget >= v.duration - 5
+          ? 0
+          : resumeTarget;
+      if (safeResumeTarget > 5 && (!isFreePreviewRef.current || safeResumeTarget <= maxWatchedRef.current + 1)) {
         try {
-          v.currentTime = resumeTarget;
+          v.currentTime = safeResumeTarget;
         } catch {
           // Ignore seek errors before media is seekable
         }
@@ -1370,6 +1420,7 @@ export function VideoPlayer({
       window.clearTimeout(longBufferingTimer.current);
       v.removeEventListener("progress", markStartupProgress);
       v.removeEventListener("loadedmetadata", seek);
+      sourceChangingRef.current = true;
       v.removeAttribute("src");
       v.load();
     };
@@ -1800,7 +1851,7 @@ export function VideoPlayer({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onOnline = () => {
-      if (locked || !wantsToPlayRef.current) return;
+      if (locked || !wantsToPlayRef.current || lastPauseWasUserRef.current || autoplayBlockedRef.current) return;
       const v = video.current;
       if (!v) return;
       if (hlsRef.current) {
@@ -1877,6 +1928,10 @@ export function VideoPlayer({
     mp4RetryCountRef.current = 0;
     sourceExpiredTriggeredRef.current = false;
     autoplayBlockedRef.current = false;
+    lastPauseWasUserRef.current = false;
+    autoPlayRetryCountRef.current = 0;
+    rapidPauseTimestampsRef.current = [];
+    wantsToPlayRef.current = true;
     setAutoplayBlocked(false);
     setFallbackIndex(-1);
     setError(null);
@@ -1965,14 +2020,20 @@ export function VideoPlayer({
     const v = video.current;
     if (!v || locked) return;
     if (v.paused) {
+      lastPauseWasUserRef.current = false;
+      autoplayBlockedRef.current = false;
+      autoPlayRetryCountRef.current = 0;
+      rapidPauseTimestampsRef.current = [];
       wantsToPlayRef.current = true;
-      v.play().catch(() => {});
+      setAutoplayBlocked(false);
+      attemptPlayWithAudio(v, "user_tap_play");
     } else {
+      lastPauseWasUserRef.current = true;
       wantsToPlayRef.current = false;
       v.pause();
     }
     poke();
-  }, [locked, poke]);
+  }, [attemptPlayWithAudio, locked, poke]);
 
   const skip = useCallback((s: number) => {
     const v = video.current;
@@ -2341,6 +2402,8 @@ export function VideoPlayer({
             e.currentTarget.pause();
             return;
           }
+          lastPlayEventAtRef.current = Date.now();
+          lastPauseWasUserRef.current = false;
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
           wantsToPlayRef.current = true;
@@ -2349,7 +2412,7 @@ export function VideoPlayer({
           scheduleAutoHide();
         }}
         onPause={(e) => {
-          if (backInFlightRef.current) return;
+          if (backInFlightRef.current || sourceChangingRef.current) return;
           window.clearTimeout(bufferingDelayTimer.current);
           window.clearTimeout(networkStallTimer.current);
           window.clearTimeout(persistentStallTimer.current);
@@ -2360,6 +2423,29 @@ export function VideoPlayer({
             src: activeSrc,
             video: e.currentTarget,
           });
+          const now = Date.now();
+          // Circuit breaker: if playback keeps immediately pausing (<1.2s after onPlay)
+          // 3+ times inside 4s, stop auto-retrying so the Play/Pause icon never blinks forever.
+          if (
+            !lastPauseWasUserRef.current &&
+            !e.currentTarget.ended &&
+            lastPlayEventAtRef.current > 0 &&
+            now - lastPlayEventAtRef.current < 1_200
+          ) {
+            const recent = rapidPauseTimestampsRef.current.filter((ts) => now - ts < 4_000);
+            recent.push(now);
+            rapidPauseTimestampsRef.current = recent;
+            if (recent.length >= 3) {
+              wantsToPlayRef.current = false;
+              autoplayBlockedRef.current = true;
+              setAutoplayBlocked(true);
+              setPlaying(false);
+              setLoading(false);
+              setShowUi(true);
+              window.clearTimeout(hideTimer.current);
+              return;
+            }
+          }
           setPlaying(false);
           setLoading(false);
           setShowUi(true);
@@ -2413,13 +2499,20 @@ export function VideoPlayer({
           window.clearTimeout(persistentStallTimer.current);
           networkStallTimer.current = window.setTimeout(() => {
             const v = video.current;
-            if (!v || v.paused || v.readyState >= 3 || locked) return;
+            if (!v || v.paused || v.readyState >= 3 || locked || lastPauseWasUserRef.current) return;
+            const bufferedAhead =
+              v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0;
+            if (bufferedAhead >= 2) return;
             if (hlsRef.current) {
               hlsRef.current.startLoad();
               return;
             }
             // Gentle resume nudge for stalled MP4 Range reads when browser is online
-            if (typeof navigator === "undefined" || navigator.onLine !== false) {
+            if (
+              wantsToPlayRef.current &&
+              !autoplayBlockedRef.current &&
+              (typeof navigator === "undefined" || navigator.onLine !== false)
+            ) {
               void v.play().catch(() => {});
             }
           }, 3_500);
@@ -2427,6 +2520,9 @@ export function VideoPlayer({
           persistentStallTimer.current = window.setTimeout(() => {
             const v = video.current;
             if (!hasFirstFrameRef.current || !v || v.paused || v.readyState >= 3 || locked || hlsRef.current) return;
+            const bufferedAhead =
+              v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0;
+            if (bufferedAhead >= 2) return;
             if (typeof navigator !== "undefined" && navigator.onLine === false) return;
             triggerRangeReconnect();
           }, 9_000);
@@ -2485,7 +2581,14 @@ export function VideoPlayer({
             video: el,
           });
           setLoading(false);
-          if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+          if (
+            el.paused &&
+            wantsToPlayRef.current &&
+            !lastPauseWasUserRef.current &&
+            !autoplayBlockedRef.current &&
+            !locked &&
+            !ended
+          ) {
             attemptPlayWithAudio(el, "canplay");
           }
         }}
@@ -2498,7 +2601,14 @@ export function VideoPlayer({
             video: el,
           });
           setLoading(false);
-          if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+          if (
+            el.paused &&
+            wantsToPlayRef.current &&
+            !lastPauseWasUserRef.current &&
+            !autoplayBlockedRef.current &&
+            !locked &&
+            !ended
+          ) {
             attemptPlayWithAudio(el, "canplaythrough");
           }
         }}
@@ -2534,7 +2644,14 @@ export function VideoPlayer({
             }
             hasFirstFrameRef.current = true;
             setLoading(false);
-            if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+            if (
+              el.paused &&
+              wantsToPlayRef.current &&
+              !lastPauseWasUserRef.current &&
+              !autoplayBlockedRef.current &&
+              !locked &&
+              !ended
+            ) {
               attemptPlayWithAudio(el, "loadeddata");
             }
           }
@@ -2575,7 +2692,7 @@ export function VideoPlayer({
             setShowUi(true);
             return;
           }
-          if (el.paused && wantsToPlayRef.current && !locked && !ended) {
+          if (el.paused && wantsToPlayRef.current && !lastPauseWasUserRef.current && !locked && !ended) {
             attemptPlayWithAudio(el, "onLoadedMetadata");
           }
         }}
@@ -2601,7 +2718,14 @@ export function VideoPlayer({
           if (el.readyState >= 2 && !hasFirstFrameRef.current) {
             hasFirstFrameRef.current = true;
             setLoading(false);
-            if (el.paused && wantsToPlayRef.current && !autoplayBlockedRef.current && !locked && !ended) {
+            if (
+              el.paused &&
+              wantsToPlayRef.current &&
+              !lastPauseWasUserRef.current &&
+              !autoplayBlockedRef.current &&
+              !locked &&
+              !ended
+            ) {
               attemptPlayWithAudio(el, "seeked");
             }
           }
@@ -2726,6 +2850,16 @@ export function VideoPlayer({
               stallTimer.current = undefined;
             }
           }
+          // Reset anti-blink retry counters once playback runs steadily for >= 2.5s
+          if (
+            !v.paused &&
+            lastPlayEventAtRef.current > 0 &&
+            Date.now() - lastPlayEventAtRef.current >= 2_500 &&
+            (autoPlayRetryCountRef.current > 0 || rapidPauseTimestampsRef.current.length > 0)
+          ) {
+            autoPlayRetryCountRef.current = 0;
+            rapidPauseTimestampsRef.current = [];
+          }
           if (isFreePreview) {
             const ceiling = Math.min(FREE_PREVIEW_SECONDS, maxWatchedRef.current + 2.5);
             if (v.currentTime > ceiling) {
@@ -2819,11 +2953,11 @@ export function VideoPlayer({
                 e.stopPropagation();
                 toggle();
               }}
-              aria-label={playing ? "Pause mini-player" : "Play mini-player"}
-              title={playing ? "Pause" : "Play"}
+              aria-label={uiPlaying ? "Pause mini-player" : "Play mini-player"}
+              title={uiPlaying ? "Pause" : "Play"}
               className="flex size-9 shrink-0 items-center justify-center rounded-lg text-foreground transition hover:bg-white/10 active:scale-95"
             >
-              {playing ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}
+              {uiPlaying ? <Pause className="size-4 fill-current" /> : <Play className="size-4 fill-current" />}
             </button>
             <button
               type="button"
@@ -2933,13 +3067,13 @@ export function VideoPlayer({
           <button
             type="button"
             onClick={(e) => { e.stopPropagation(); toggle(); }}
-            aria-label={playing ? "Pause" : "Play"}
+            aria-label={uiPlaying ? "Pause" : "Play"}
             className={cn(
               "flex size-16 items-center justify-center rounded-full bg-primary/90 text-white shadow-lg active:scale-95",
               showUi ? "pointer-events-auto" : "pointer-events-none",
             )}
           >
-            {playing ? <Pause className="size-8 fill-current" /> : <Play className="ml-0.5 size-8 fill-current" />}
+            {uiPlaying ? <Pause className="size-8 fill-current" /> : <Play className="ml-0.5 size-8 fill-current" />}
           </button>
           <button
             type="button"
@@ -3172,10 +3306,10 @@ export function VideoPlayer({
           <button
             type="button"
             onClick={toggle}
-            aria-label={playing ? "Pause" : "Play"}
+            aria-label={uiPlaying ? "Pause" : "Play"}
             className="flex size-10 shrink-0 items-center justify-center rounded-full hover:bg-white/15 active:bg-white/20"
           >
-            {playing ? <Pause className="size-5 fill-current sm:size-6" /> : <Play className="size-5 fill-current sm:size-6" />}
+            {uiPlaying ? <Pause className="size-5 fill-current sm:size-6" /> : <Play className="size-5 fill-current sm:size-6" />}
           </button>
           <button
             type="button"

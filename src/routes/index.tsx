@@ -159,7 +159,7 @@ function TranslatedHomeView() {
                     All Translated Movies
                   </p>
                   <p className="truncate text-xs text-muted-foreground">
-                    Browse {rows.totalCount > 0 ? rows.totalCount.toLocaleString() : "thousands of"}{" "}
+                    Browse {rows.totalCount > 0 ? rows.totalCount.toLocaleString("en-US") : "thousands of"}{" "}
                     instant-play HD movies
                   </p>
                 </div>

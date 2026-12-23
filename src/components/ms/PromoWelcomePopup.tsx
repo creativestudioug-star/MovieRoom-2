@@ -60,7 +60,7 @@ export function PromoWelcomePopup() {
   const [codeInput, setCodeInput] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [closedLocally, setClosedLocally] = useState(false);
-  const [whatsappOpen, setWhatsappOpen] = useState(() => isWhatsAppModalOpen());
+  const [whatsappOpen, setWhatsappOpen] = useState(false);
   const [successData, setSuccessData] = useState<{
     message: string;
     promoCode: string;
