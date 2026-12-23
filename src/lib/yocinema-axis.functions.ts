@@ -613,6 +613,31 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         };
       }
 
+      const { sanitizeDownloadFilename, signDownloadTicket } = await import("./download.server");
+      const ticketExp = Math.floor(Date.now() / 1000) + 60 * 60 * 6;
+      const buildQualityDownloadUrl = (q: (typeof qualities)[number]): string | null => {
+        if (!isPremium) return null;
+        const rawCandidate = (q.downloadUrl ?? q.url ?? "").trim();
+        if (!rawCandidate || /\.m3u8(?:$|\?)/i.test(rawCandidate)) return null;
+        const epTag =
+          data.type === "tv" && (stream.season ?? data.season) && (stream.episode ?? data.episode)
+            ? ` S${stream.season ?? data.season}E${stream.episode ?? data.episode}`
+            : "";
+        const resTag = q.resolution > 0 ? ` ${q.resolution}p` : "";
+        const filename = sanitizeDownloadFilename(`${stream.title || data.detailPath}${epTag}${resTag}`);
+        const ticket = signDownloadTicket({
+          userId: context.userId,
+          axisDetailPath: stream.detailPath || data.detailPath,
+          axisType: data.type,
+          ...(stream.season ?? data.season ? { axisSeason: stream.season ?? data.season } : {}),
+          ...(stream.episode ?? data.episode ? { axisEpisode: stream.episode ?? data.episode } : {}),
+          ...(q.resolution > 0 ? { axisResolution: q.resolution } : {}),
+          filename,
+          exp: ticketExp,
+        });
+        return `/api/download?ticket=${encodeURIComponent(ticket)}&attachment=1`;
+      };
+
       return {
         ok: true,
         title: stream.title,
@@ -635,8 +660,8 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
           durationSec: q.duration_sec,
           codec: q.codec,
           url: q.url,
-          // Downloads are offered only to subscribers
-          downloadUrl: isPremium ? q.downloadUrl ?? q.url : null,
+          // Always serve downloads via same-origin /api/download attachment route so browsers save the real .mp4 file
+          downloadUrl: buildQualityDownloadUrl(q),
         })),
         url: best.url,
         previewRemaining,

@@ -6,6 +6,7 @@ import {
   hasInternalPreviousLocation,
   markPendingScrollRestore,
   peekPreviousBrowseLocation,
+  performSingleClickBack,
   popPreviousBrowseLocation,
 } from "@/lib/nav-history";
 import { cn } from "@/lib/utils";
@@ -50,7 +51,11 @@ export function BackButton({
       ) {
         const expectedPrev = peekPreviousBrowseLocation(currentHref, fallbackTo);
         markPendingScrollRestore(expectedPrev);
-        window.history.back();
+        performSingleClickBack(expectedPrev, (target) => {
+          void Promise.resolve(router.navigate({ href: target, replace: true })).catch(() => {
+            window.location.assign(target);
+          });
+        });
         return;
       }
 

@@ -95,14 +95,53 @@ export const Route = createFileRoute("/api/mobile/download")({
             );
           }
 
+          const brandedMod = await import("@/lib/branded-download.server").catch(() => null);
+          const useBrandedProxy = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+          let finalUrl = resolvedAxis.url;
+          if (useBrandedProxy) {
+            const filename = resolvedAxis.filename ?? "MovieStream.mp4";
+            const rawEp = body.episodeId ?? "";
+            const isTvEp = rawEp.startsWith("axis_e_");
+            let axisDetailPath = "";
+            let axisSeason: number | undefined;
+            let axisEpisode: number | undefined;
+            if (isTvEp) {
+              const epMod = await import("@/lib/mobile-axis-catalog.server");
+              const parsedEp = epMod.parseAxisMobileEpisodeId(rawEp);
+              if (parsedEp) {
+                axisDetailPath = parsedEp.detailPath;
+                axisSeason = parsedEp.season;
+                axisEpisode = parsedEp.episode;
+              }
+            } else if (body.movieId) {
+              const mMod = await import("@/lib/mobile-axis-catalog.server");
+              axisDetailPath = mMod.parseAxisMobileMovieSlug(body.movieId) ?? "";
+            }
+            if (axisDetailPath) {
+              const ticket = signDownloadTicket({
+                userId: authUser.userId,
+                axisDetailPath,
+                axisType: isTvEp ? "tv" : "movie",
+                ...(axisSeason != null ? { axisSeason } : {}),
+                ...(axisEpisode != null ? { axisEpisode } : {}),
+                filename,
+                exp: Math.floor(Date.now() / 1000) + DOWNLOAD_TICKET_TTL_SECONDS,
+              });
+              finalUrl = resolveMobileAssetUrl(
+                `/api/download?ticket=${encodeURIComponent(ticket)}&attachment=1`,
+                request,
+              );
+            }
+          }
+
           return mobileJson(
             {
               ok: true,
-              url: resolvedAxis.url,
-              resumable: true,
-              supportsRange: true,
+              url: finalUrl,
+              resumable: !useBrandedProxy,
+              supportsRange: !useBrandedProxy,
               filename: resolvedAxis.filename ?? "MovieStream.mp4",
-              sizeBytes: resolvedAxis.sizeBytes ?? null,
+              sizeBytes: useBrandedProxy ? null : resolvedAxis.sizeBytes ?? null,
               retryPolicy: {
                 treatNetworkIoAsPaused: true,
                 maxAutoRetries: 5,

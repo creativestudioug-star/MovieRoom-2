@@ -17,6 +17,7 @@ import {
   hasInternalPreviousLocation,
   markPendingScrollRestore,
   normalizeHref,
+  performSingleClickBack,
 } from "@/lib/nav-history";
 import type {
   ExternalQualitySource,
@@ -151,7 +152,11 @@ export function MiniPlayerProvider({ children }: { children: ReactNode }) {
         window.history.length > 1 &&
         hasInternalPreviousLocation(currentHref)
       ) {
-        window.history.back();
+        performSingleClickBack(safeTarget, (target) => {
+          void Promise.resolve(router.navigate({ href: target, replace: true })).catch(() => {
+            window.location.assign(target);
+          });
+        });
         return;
       }
 
@@ -277,19 +282,18 @@ export function MiniPlayerProvider({ children }: { children: ReactNode }) {
     const current = sessionRef.current;
     const ctrl = controllerRef.current;
 
-    // 1. If player is in fullscreen, FIRST Back exits fullscreen without leaving the watch page
+    // Exit fullscreen immediately without blocking or forcing a second Back click
     if (ctrl?.isFullscreen()) {
       void ctrl.exitFullscreen();
-      return;
     }
 
-    // 2. While video is actively playing on the watch page, pressing Back minimizes instead of closing
+    // While video is actively playing on the watch page, pressing Back minimizes instead of closing
     if (current && ctrl?.isPlaying()) {
       minimizePlayer();
       return;
     }
 
-    // 3. Otherwise (paused / ended / error / locked), save progress, close player, and return to prior page
+    // Otherwise (paused / ended / error / locked), save progress, close player, and return to prior page
     closePlayer({ navigateBack: true });
   }, [closePlayer, minimizePlayer]);
 

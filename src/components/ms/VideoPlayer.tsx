@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SubscriptionRequiredModal } from "@/components/ms/WatchGate";
 import { DownloadButton } from "@/components/ms/Premium";
+import { triggerBrowserSave } from "@/lib/download-manager";
 import { VideoBrandOverlay } from "@/components/ms/VideoBrandOverlay";
 import {
   isNativePictureInPictureSupported,
@@ -1880,7 +1881,11 @@ export function VideoPlayer({
 
   // Browser/Phone Back button while in fullscreen: first Back exits fullscreen without leaving the watch page
   useEffect(() => {
-    if (typeof window === "undefined" || isMini) return;
+    if (typeof window === "undefined") return;
+    if (isMini) {
+      fsHistoryPushedRef.current = false;
+      return;
+    }
     if (full && !fsHistoryPushedRef.current) {
       try {
         window.history.pushState(
@@ -2016,10 +2021,11 @@ export function VideoPlayer({
       backInFlightRef.current = false;
     }, 350);
 
-    // 1. If player is in fullscreen, FIRST Back action exits fullscreen without stopping playback or leaving the watch page
-    if (full) {
+    // 1. Exit fullscreen immediately without blocking or forcing a second Back click.
+    // Clear fsHistoryPushedRef before navigating so the fullscreen effect never fires a second history.back().
+    if (full || fsHistoryPushedRef.current) {
+      fsHistoryPushedRef.current = false;
       void exitAllFullscreen();
-      return;
     }
 
     save(true);
@@ -2253,7 +2259,8 @@ export function VideoPlayer({
     if (v && isVideoInNativePictureInPicture(v)) {
       await toggleNativePictureInPicture(v).catch(() => {});
     }
-    if (full) {
+    if (full || fsHistoryPushedRef.current) {
+      fsHistoryPushedRef.current = false;
       await exitAllFullscreen().catch(() => {});
     }
     save(true);
@@ -3327,15 +3334,28 @@ export function VideoPlayer({
           <DownloadButton {...downloadTarget} compact />
         )}
         {directDownload && !preview && (
-          <a
-            href={directDownload.url}
-            download={directDownload.filename}
-            rel="noopener noreferrer"
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-white/20"
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const safeFilename = /\.mp4$/i.test(directDownload.filename)
+                ? directDownload.filename
+                : `${directDownload.filename.replace(/\.[a-z0-9]{1,5}$/i, "") || "moviestream-video"}.mp4`;
+              const dlUrl =
+                directDownload.url.startsWith("/api/download") &&
+                !directDownload.url.includes("attachment=1")
+                  ? `${directDownload.url}${directDownload.url.includes("?") ? "&" : "?"}attachment=1`
+                  : directDownload.url;
+              triggerBrowserSave(dlUrl, safeFilename);
+              toast.success(`Saving to device files — ${safeFilename}`);
+            }}
+            aria-label={`Download ${directDownload.filename}`}
+            title={`Download ${directDownload.filename}`}
+            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-white/20 active:scale-95"
           >
             <Download className="size-4" />
             <span className="hidden sm:inline">Download</span>
-          </a>
+          </button>
         )}
         {onMinimize && !locked && (
           <button

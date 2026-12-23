@@ -1,6 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { HIDE_ALL_PUBLIC_CATALOG, MUNOWATCH_API_DISCONNECTED } from "@/lib/catalog";
 import {
+  AXIS_NON_TRANSLATED_ENABLED,
+  HIDE_ALL_PUBLIC_CATALOG,
+  MUNOWATCH_API_DISCONNECTED,
+} from "@/lib/catalog";
+import {
+  serveAxisDownloadRequest,
   serveDownloadRequest,
   verifyDownloadTicket,
   type DownloadTarget,
@@ -15,7 +20,7 @@ import {
 import { StrictUuidSchema } from "@/lib/validation.server";
 
 async function handleDownload(request: Request): Promise<Response> {
-  if (MUNOWATCH_API_DISCONNECTED || HIDE_ALL_PUBLIC_CATALOG) {
+  if (HIDE_ALL_PUBLIC_CATALOG) {
     return new Response(
       JSON.stringify({
         ok: false,
@@ -44,6 +49,39 @@ async function handleDownload(request: Request): Promise<Response> {
         { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
       );
     }
+    if (payload.axisDetailPath) {
+      if (!AXIS_NON_TRANSLATED_ENABLED) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: "Non-translated downloads are disconnected.",
+            code: "API_DISCONNECTED",
+          }),
+          { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+        );
+      }
+      try {
+        await assertProviderAccessForUserId(payload.userId, "non_translated", {
+          requireChosen: true,
+          request,
+          contextLabel: "api.download.axis_ticket",
+        });
+      } catch (err) {
+        if (isProviderAccessDeniedError(err)) return buildProviderDeniedJsonResponse(err);
+        throw err;
+      }
+      return serveAxisDownloadRequest(request, supabaseAdmin, payload);
+    }
+    if (MUNOWATCH_API_DISCONNECTED) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: "Movie downloads are disconnected.",
+          code: "API_DISCONNECTED",
+        }),
+        { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      );
+    }
     try {
       await assertProviderAccessForUserId(payload.userId, "translated", {
         requireChosen: true,
@@ -68,6 +106,17 @@ async function handleDownload(request: Request): Promise<Response> {
       ...(payload.seasonNumber != null ? { hintSeasonNumber: payload.seasonNumber } : {}),
       ...(payload.episodeNumber != null ? { hintEpisodeNumber: payload.episodeNumber } : {}),
     });
+  }
+
+  if (MUNOWATCH_API_DISCONNECTED) {
+    return new Response(
+      JSON.stringify({
+        ok: false,
+        error: "Movie downloads are disconnected.",
+        code: "API_DISCONNECTED",
+      }),
+      { status: 410, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
   }
 
   // Fallback: Bearer JWT + movieId/episodeId query params

@@ -261,6 +261,71 @@ export function peekPreviousBrowseLocation(currentHref: string, fallbackTo = "/"
   return normalizeHref(fallbackTo);
 }
 
+/**
+ * Navigates back exactly one real page on the first click:
+ * - If a player fullscreen entry (`__msPlayerFs`) is sitting on top of `window.history`,
+ *   skips it (`history.go(-2)`) so the user never has to click Back twice.
+ * - Cancels automatically on `popstate` when the URL changes.
+ * - If browser history is stuck on a duplicate same-URL entry and never moves within 150ms,
+ *   calls `navigateFallback(safeTarget)` so one click always navigates back.
+ */
+export function performSingleClickBack(
+  fallbackTarget: string,
+  navigateFallback: (target: string) => void,
+): void {
+  const safeTarget =
+    fallbackTarget && fallbackTarget.startsWith("/") && !fallbackTarget.startsWith("//")
+      ? fallbackTarget
+      : "/";
+
+  if (typeof window === "undefined") {
+    navigateFallback(safeTarget);
+    return;
+  }
+
+  const startHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const state = window.history.state as { __msPlayerFs?: boolean } | null;
+  const hasStaleFs = Boolean(state?.__msPlayerFs);
+  const steps = hasStaleFs && window.history.length > 2 ? -2 : -1;
+
+  if (hasStaleFs && window.history.length <= 2) {
+    navigateFallback(safeTarget);
+    return;
+  }
+
+  let settled = false;
+  let timer = 0;
+
+  function cleanup() {
+    window.removeEventListener("popstate", onPopState);
+    if (timer) window.clearTimeout(timer);
+  }
+
+  function onPopState() {
+    const nowHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nowHref !== startHref) {
+      settled = true;
+      cleanup();
+    }
+  }
+
+  window.addEventListener("popstate", onPopState);
+  timer = window.setTimeout(() => {
+    cleanup();
+    if (settled) return;
+    const nowHref = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nowHref === startHref) {
+      navigateFallback(safeTarget);
+    }
+  }, 150);
+
+  if (steps === -2) {
+    window.history.go(-2);
+  } else {
+    window.history.back();
+  }
+}
+
 /** Reset helper for unit tests. */
 export function _resetBrowseHistoryForTests(): void {
   browseStack = [];

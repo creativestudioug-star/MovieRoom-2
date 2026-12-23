@@ -26,6 +26,11 @@ export type DownloadTicketPayload = {
   userId: string;
   movieId?: string;
   episodeId?: string;
+  axisDetailPath?: string;
+  axisType?: "movie" | "tv";
+  axisSeason?: number;
+  axisEpisode?: number;
+  axisResolution?: number;
   filename: string;
   audioType?: YocinemaAudioType;
   endpoint?: YocinemaDownloadEndpoint;
@@ -115,7 +120,7 @@ export function verifyDownloadTicket(ticket: string): DownloadTicketPayload | nu
     const parsed = JSON.parse(Buffer.from(data, "base64url").toString("utf8")) as DownloadTicketPayload;
     if (
       !parsed?.userId ||
-      (!parsed.movieId && !parsed.episodeId) ||
+      (!parsed.movieId && !parsed.episodeId && !parsed.axisDetailPath) ||
       !parsed.exp ||
       parsed.exp < Math.floor(Date.now() / 1000)
     ) {
@@ -178,6 +183,20 @@ function isVideoLikeContentType(contentType: string | null): boolean {
     return false;
   }
   return true;
+}
+
+function resolveDownloadContentType(upstreamCt: string | null): string {
+  const normalized = (upstreamCt ?? "").toLowerCase().split(";")[0]?.trim() ?? "";
+  if (
+    !normalized ||
+    normalized === "application/octet-stream" ||
+    normalized === "binary/octet-stream" ||
+    normalized === "video/mp4" ||
+    normalized.startsWith("application/")
+  ) {
+    return "video/mp4";
+  }
+  return normalized;
 }
 
 function buildYocinemaCandidateUrl(
@@ -1010,6 +1029,24 @@ async function fetchDirectDownloadWithRetry(
  * 2. Streams bytes with full Range / If-Range / ETag / Last-Modified / 416 support when `?proxy=1`
  *    is requested or the upstream serves bytes directly without a redirect.
  */
+function shouldAttemptBrandedTranscode(
+  reqUrl: URL,
+  reqMethod: "GET" | "HEAD",
+  range: string | null,
+): boolean {
+  return (
+    reqMethod === "GET" &&
+    !range &&
+    reqUrl.searchParams.get("raw") !== "1" &&
+    typeof process !== "undefined" &&
+    Boolean(process.versions?.node) &&
+    !(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") &&
+    process.env["VERCEL"] !== "1" &&
+    !process.env["VITEST"] &&
+    process.env["DISABLE_BRANDED_DOWNLOADS"] !== "1"
+  );
+}
+
 export async function serveDownloadRequest(
   request: Request,
   admin: Admin,
@@ -1081,16 +1118,7 @@ export async function serveDownloadRequest(
   if (ifRange) extraHeaders["If-Range"] = ifRange;
 
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
-  const allowBrandedNodeTranscode =
-    reqMethod === "GET" &&
-    !range &&
-    reqUrl.searchParams.get("raw") !== "1" &&
-    typeof process !== "undefined" &&
-    Boolean(process.versions?.node) &&
-    !(typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") &&
-    process.env["VERCEL"] !== "1" &&
-    !process.env["VITEST"] &&
-    process.env["DISABLE_BRANDED_DOWNLOADS"] !== "1";
+  const allowBrandedNodeTranscode = shouldAttemptBrandedTranscode(reqUrl, reqMethod, range);
 
   const brandedMod = allowBrandedNodeTranscode
     ? await import("./branded-download.server").catch(() => null)
@@ -1118,13 +1146,13 @@ export async function serveDownloadRequest(
     }
 
     // Default fast path: forward HTTP 302 redirect directly to the Cloudflare/CDN edge for mobile apps
-    // and direct Range resumers. When `?attachment=1` is requested by the web browser so the file
-    // goes directly into Device Files/Downloads, keep on the server stream path when branding is active
-    // or for non-storage providers so `Content-Disposition: attachment` and branding apply cleanly.
+    // and direct Range resumers. When `?attachment=1` is requested by web browsers (mobile or desktop),
+    // ALWAYS keep on the server stream path so `Content-Disposition: attachment; filename="...mp4"`
+    // and `Content-Type: video/mp4` are enforced and the browser saves the actual .mp4 file.
     const canRedirectEdge =
       !forceProxy &&
       !wantsBrandedTranscode &&
-      (!forceAttachment || resolved.provider === "storage") &&
+      !forceAttachment &&
       Boolean(directEdgeUrl && isSafePublicDownloadRedirectUrl(directEdgeUrl));
 
     if (canRedirectEdge && directEdgeUrl) {
@@ -1140,6 +1168,15 @@ export async function serveDownloadRequest(
           Vary: "Range",
         },
       });
+    }
+
+    if (isHlsPlaylistUrl(directEdgeUrl ?? resolved.upstreamUrl)) {
+      return new Response(
+        JSON.stringify({
+          error: "This stream is an HLS playlist and cannot be downloaded directly as an MP4 file.",
+        }),
+        { status: 422, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      );
     }
 
     // Proxy / attachment path: streams straight to device Files with Content-Disposition: attachment,
@@ -1312,10 +1349,7 @@ export async function serveDownloadRequest(
     }
 
     const headers = new Headers();
-    const resolvedCt =
-      !upstreamCt || upstreamCt.toLowerCase().includes("application/octet-stream")
-        ? "video/mp4"
-        : upstreamCt;
+    const resolvedCt = resolveDownloadContentType(upstreamCt);
     headers.set("Content-Type", resolvedCt);
     headers.set("Content-Disposition", buildContentDisposition(filename));
     headers.set("Accept-Ranges", "bytes");
@@ -1350,6 +1384,184 @@ export async function serveDownloadRequest(
       return new Response(null, { status: 499 });
     }
     console.error("[Download] stream error:", err);
+    return new Response(
+      JSON.stringify({
+        error: "temporary_network_error",
+        retryable: true,
+        message: "Download connection interrupted — resume with Range header.",
+      }),
+      {
+        status: 503,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "retry-after": "3",
+        },
+      },
+    );
+  }
+}
+
+/**
+ * Streams a verified Axis (non-translated / Nigerian) MP4 file as a same-origin attachment
+ * so both mobile and desktop browsers reliably save the actual `.mp4` file instead of
+ * opening a cross-origin CDN link inline.
+ */
+export async function serveAxisDownloadRequest(
+  request: Request,
+  admin: Admin,
+  payload: DownloadTicketPayload,
+): Promise<Response> {
+  const detailPath = payload.axisDetailPath?.trim();
+  if (!detailPath) {
+    return new Response(JSON.stringify({ error: "Invalid download ticket" }), {
+      status: 400,
+      headers: { "content-type": "application/json", "cache-control": "no-store" },
+    });
+  }
+
+  const access = await verifyActiveSubscription(admin, payload.userId);
+  if (!access.hasUnlimitedAccess) {
+    return new Response(
+      JSON.stringify({ error: "Active premium subscription required for downloads" }),
+      { status: 403, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+    );
+  }
+
+  try {
+    const { getAxisStream, pickPlayableQualities } = await import("./yocinema-axis.server");
+    const streamRes = await getAxisStream({
+      detailPath,
+      type: payload.axisType === "tv" ? "tv" : "movie",
+      season: payload.axisSeason,
+      episode: payload.axisEpisode,
+    });
+    const { qualities, best } = pickPlayableQualities(streamRes);
+    const allPlayable = qualities.length > 0 ? qualities : best ? [best] : [];
+    const mp4Candidates = allPlayable.filter((q) => {
+      const candidate = (q.downloadUrl || q.url || "").trim();
+      return Boolean(candidate) && !isHlsPlaylistUrl(candidate);
+    });
+    const chosen =
+      (payload.axisResolution
+        ? mp4Candidates.find((q) => q.resolution === payload.axisResolution)
+        : undefined) ??
+      mp4Candidates[0];
+
+    const targetUrl = (chosen?.downloadUrl || chosen?.url || "").trim();
+    if (!targetUrl || !isSafePublicDownloadRedirectUrl(targetUrl)) {
+      return new Response(
+        JSON.stringify({ error: "No direct MP4 file is available for this title." }),
+        { status: 404, headers: { "content-type": "application/json", "cache-control": "no-store" } },
+      );
+    }
+
+    const filename = sanitizeDownloadFilename(payload.filename, streamRes.title || "moviestream-video");
+    const extraHeaders: Record<string, string> = { "Accept-Encoding": "identity" };
+    const range = request.headers.get("range");
+    const ifRange = request.headers.get("if-range");
+    if (range) extraHeaders["Range"] = range;
+    if (ifRange) extraHeaders["If-Range"] = ifRange;
+    const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
+    const reqUrl = new URL(request.url);
+    const allowBrandedNodeTranscode = shouldAttemptBrandedTranscode(reqUrl, reqMethod, range);
+    const brandedMod = allowBrandedNodeTranscode
+      ? await import("./branded-download.server").catch(() => null)
+      : null;
+    const wantsBrandedTranscode = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+
+    const upstream = await fetchDirectDownloadWithRetry(targetUrl, extraHeaders, request.signal, reqMethod);
+
+    if (upstream.status === 416) {
+      const h416 = new Headers({ "cache-control": "no-store", "accept-ranges": "bytes" });
+      const cr = upstream.headers.get("content-range");
+      if (cr) h416.set("Content-Range", cr);
+      await upstream.body?.cancel().catch(() => {});
+      return new Response(null, { status: 416, headers: h416 });
+    }
+
+    const upstreamCt = upstream.headers.get("content-type");
+    if ((!upstream.ok && upstream.status !== 206) || !isVideoLikeContentType(upstreamCt)) {
+      await upstream.body?.cancel().catch(() => {});
+      const isTransient = upstream.status === 429 || upstream.status >= 500 || upstream.status === 408;
+      return new Response(
+        JSON.stringify({
+          error: isTransient ? "temporary_network_error" : `Upstream download unavailable (${upstream.status})`,
+          retryable: isTransient,
+        }),
+        {
+          status: isTransient ? 503 : upstream.status >= 400 ? upstream.status : 502,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            ...(isTransient ? { "retry-after": "3" } : {}),
+          },
+        },
+      );
+    }
+
+    // Embed the MovieStream logo badge onto full-file MP4 downloads when FFmpeg is available,
+    // falling back cleanly to the verified raw upstream MP4 if FFmpeg is busy or unavailable.
+    if (wantsBrandedTranscode && brandedMod && upstream.status === 200) {
+      const finalMediaUrl =
+        upstream.url && /^https?:\/\//i.test(upstream.url) ? upstream.url : targetUrl;
+      const branded = await brandedMod.createBrandedDownloadStream({
+        sourceUrl: finalMediaUrl,
+        signal: request.signal,
+      });
+      if (branded.ok) {
+        await upstream.body?.cancel().catch(() => {});
+        const brandedHeaders = new Headers({
+          "Content-Type": "video/mp4",
+          "Content-Disposition": buildContentDisposition(filename),
+          "Cache-Control": "private, no-store",
+          "X-Accel-Buffering": "no",
+          "X-Content-Type-Options": "nosniff",
+          "X-MovieStream-Branded": "1",
+        });
+        return new Response(branded.stream, {
+          status: 200,
+          headers: brandedHeaders,
+        });
+      }
+    }
+
+    const headers = new Headers();
+    headers.set("Content-Type", resolveDownloadContentType(upstreamCt));
+    headers.set("Content-Disposition", buildContentDisposition(filename));
+    headers.set("Accept-Ranges", "bytes");
+    headers.set("Cache-Control", "private, no-store");
+    headers.set("X-Accel-Buffering", "no");
+    headers.set("X-Content-Type-Options", "nosniff");
+    for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
+      const val = upstream.headers.get(key);
+      if (val) headers.set(key, val);
+    }
+    if (
+      !range &&
+      upstream.status === 200 &&
+      !headers.has("content-length") &&
+      chosen?.size_mb != null &&
+      Number.isFinite(chosen.size_mb) &&
+      chosen.size_mb > 0
+    ) {
+      headers.set("Content-Length", String(Math.round(chosen.size_mb * 1024 * 1024)));
+    }
+
+    if (request.method === "HEAD") {
+      await upstream.body?.cancel().catch(() => {});
+      return new Response(null, { status: upstream.status, headers });
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers,
+    });
+  } catch (err) {
+    if (isAbortError(err, request)) {
+      return new Response(null, { status: 499 });
+    }
+    console.error("[Download] axis stream error:", err);
     return new Response(
       JSON.stringify({
         error: "temporary_network_error",

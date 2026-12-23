@@ -385,9 +385,9 @@ function WatchAxisTitlePage() {
   );
 
   const directDownload = useMemo(() => {
-    if (!s?.ok) return undefined;
-    const bestQuality = s.qualities[0];
-    if (!s.isPremium || !bestQuality?.downloadUrl) return undefined;
+    if (!s?.ok || !s.isPremium) return undefined;
+    const bestQuality = s.qualities.find((q) => Boolean(q.downloadUrl));
+    if (!bestQuality?.downloadUrl) return undefined;
     return {
       url: bestQuality.downloadUrl,
       filename: buildDownloadFilename(displayTitle, s.type, season, episode, bestQuality.resolution),

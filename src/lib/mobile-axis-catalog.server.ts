@@ -879,10 +879,15 @@ export async function resolveAxisMobileDownload(params: {
       forceRefresh: params.forceRefresh,
     });
     const playable = pickPlayableQualities(streamRes);
-    const chosen = playable.best ?? playable.qualities[0] ?? streamRes.best_free;
+    const allPlayable = playable.qualities.length > 0 ? playable.qualities : playable.best ? [playable.best] : streamRes.best_free ? [streamRes.best_free] : [];
+    const mp4Candidates = allPlayable.filter((q) => {
+      const candidate = (q.downloadUrl || q.url || "").trim();
+      return Boolean(candidate) && !/\.m3u8(?:$|\?)/i.test(candidate);
+    });
+    const chosen = mp4Candidates[0];
     const downloadUrl = chosen?.downloadUrl || chosen?.url;
     if (!downloadUrl) {
-      return { ok: false, message: "Download is not available for this title." };
+      return { ok: false, message: "No direct MP4 download is available for this title." };
     }
     const sizeBytes =
       chosen?.size_mb != null && Number.isFinite(chosen.size_mb) && chosen.size_mb > 0
