@@ -38,6 +38,7 @@ import {
   readNetworkHint,
   reportPlaybackMetric,
   selectAdaptiveMp4Quality,
+  selectNextHigherMp4Quality,
   type PlaybackTelemetryContext,
 } from "@/lib/playback-metrics";
 import { logPlaybackStage } from "@/lib/playback-diagnostics";
@@ -279,6 +280,8 @@ export function VideoPlayer({
   const [autoHlsHeight, setAutoHlsHeight] = useState<number | null>(null);
   const [selectedExternalQualityUrl, setSelectedExternalQualityUrl] = useState<string | null>(null);
   const [autoStepDownUrl, setAutoStepDownUrl] = useState<string | null>(null);
+  const autoMaxResCeilingRef = useRef<number>(maxAutoResolution ?? 720);
+  const autoSteadyPlaySinceRef = useRef<number | null>(null);
   const [subs, setSubs] = useState<{ id: string; label: string }[]>([]);
   const [sub, setSub] = useState("off");
   const [subDelaySec, setSubDelaySec] = useState(0);
@@ -358,16 +361,65 @@ export function VideoPlayer({
     if (v && Number.isFinite(v.currentTime) && v.currentTime > 1) {
       lastKnownTimeRef.current = v.currentTime;
     }
+    // Remember this ceiling so Auto mode never loops back up into a tier that just stalled
+    autoMaxResCeilingRef.current = Math.min(autoMaxResCeilingRef.current, lighter.resolution);
+    autoSteadyPlaySinceRef.current = null;
     rebufferCountRef.current = 0;
     setAutoStepDownUrl(lighter.url);
     toast.info(`Switched to ${lighter.label} for smoother playback`);
     return true;
   }, [selectedExternalQualityUrl, qualitySources, activeQualityObj?.resolution, activeSrc]);
 
+  // Smoothly step up one quality tier in Auto mode once playback starts fast and runs smoothly with healthy buffer.
+  const maybeStepUpExternalQuality = useCallback(
+    (v: HTMLVideoElement) => {
+      if (
+        selectedExternalQualityUrl !== null ||
+        previewLeft !== null ||
+        !qualitySources ||
+        qualitySources.length < 2 ||
+        !hasFirstFrameRef.current ||
+        v.paused ||
+        v.readyState < 3 ||
+        locked ||
+        rebufferCountRef.current > 0
+      ) {
+        return;
+      }
+      const currentRes = activeQualityObj?.resolution ?? 0;
+      if (currentRes <= 0) return;
+      const ceiling = Math.min(maxAutoResolution ?? 720, autoMaxResCeilingRef.current);
+      if (currentRes >= ceiling) return;
+
+      const now = Date.now();
+      if (autoSteadyPlaySinceRef.current === null) {
+        autoSteadyPlaySinceRef.current = now;
+        return;
+      }
+      // Wait for at least 18s of uninterrupted steady playback (and 15s buffered ahead) before upgrading one tier
+      const steadyMs = now - autoSteadyPlaySinceRef.current;
+      const bufferedAhead =
+        v.buffered.length > 0 ? v.buffered.end(v.buffered.length - 1) - v.currentTime : 0;
+      if (steadyMs < 18_000 || bufferedAhead < 15) return;
+
+      const higher = selectNextHigherMp4Quality(qualitySources, currentRes, readNetworkHint(), ceiling);
+      if (!higher || higher.url === activeSrc) return;
+
+      if (Number.isFinite(v.currentTime) && v.currentTime > 1) {
+        lastKnownTimeRef.current = v.currentTime;
+      }
+      autoSteadyPlaySinceRef.current = now;
+      setAutoStepDownUrl(higher.url);
+    },
+    [selectedExternalQualityUrl, previewLeft, qualitySources, activeQualityObj?.resolution, maxAutoResolution, activeSrc, locked],
+  );
+
   useEffect(() => {
     setFallbackIndex(-1);
     setSelectedExternalQualityUrl(null);
     setAutoStepDownUrl(null);
+    autoMaxResCeilingRef.current = maxAutoResolution ?? 720;
+    autoSteadyPlaySinceRef.current = null;
     setActiveAltAudioId(null);
     setSelectedAudioTrack("primary");
     setAudioTracks([]);
@@ -396,7 +448,7 @@ export function VideoPlayer({
     rebufferDurationMsRef.current = 0;
     rebufferStartedAtRef.current = null;
     playerInitMsRef.current = undefined;
-  }, [src, isLive]);
+  }, [src, isLive, maxAutoResolution]);
 
   const full = nativeFull || iosVideoFull || pseudoFull;
   const isFreePreview = previewLeft !== null;
@@ -1218,8 +1270,9 @@ export function VideoPlayer({
             startFragPrefetch: true,
             progressive: true,
             testBandwidth: false,
-            // Start fast on a lighter rendition so first frame renders quickly, then ABR scales up to HD
-            abrEwmaDefaultEstimate: constrained ? 250_000 : 500_000,
+            // Always begin on the lowest rendition (e.g. 360p) for instant first frame,
+            // then let ABR automatically scale up once real throughput is measured.
+            abrEwmaDefaultEstimate: 120_000,
             abrEwmaFastLive: 3,
             abrEwmaSlowLive: 9,
             abrBandWidthFactor: 0.9,
@@ -1243,6 +1296,21 @@ export function VideoPlayer({
 
           hls.on(HlsLib.Events.MANIFEST_PARSED, (_e, d) => {
             window.clearTimeout(stallTimer.current);
+            // Force the very first segment to use the lowest available rendition while keeping ABR enabled
+            if (Array.isArray(d.levels) && d.levels.length > 0) {
+              let lowestIdx = 0;
+              let lowestScore = Number.MAX_SAFE_INTEGER;
+              for (let i = 0; i < d.levels.length; i++) {
+                const lvl = d.levels[i]!;
+                const score = lvl.height > 0 ? lvl.height * 10_000_000 + (lvl.bitrate || 0) : lvl.bitrate || Number.MAX_SAFE_INTEGER;
+                if (score < lowestScore) {
+                  lowestScore = score;
+                  lowestIdx = i;
+                }
+              }
+              hls.startLevel = lowestIdx;
+              hls.nextAutoLevel = lowestIdx;
+            }
             const lv = d.levels
               .map((l, i) => ({ index: i, height: l.height }))
               .filter((l) => l.height > 0)
@@ -2888,6 +2956,9 @@ export function VideoPlayer({
           if (next?.episodeId && Number.isFinite(v.duration) && v.duration > 0 && v.duration - v.currentTime <= 90) {
             warmEpisodeStream(next.episodeId);
           }
+          if (!hlsRef.current && qualitySources && qualitySources.length > 1) {
+            maybeStepUpExternalQuality(v);
+          }
           save();
         }}
       >
@@ -3464,7 +3535,7 @@ export function VideoPlayer({
                     <DropdownMenuRadioItem value="auto">
                       <span className="flex w-full items-center justify-between gap-2">
                         <span>
-                          Auto{autoExternalQuality?.resolution ? ` (${autoExternalQuality.resolution}p)` : ""}
+                          Auto{activeQualityObj?.resolution ? ` (${activeQualityObj.resolution}p)` : ""}
                         </span>
                       </span>
                     </DropdownMenuRadioItem>

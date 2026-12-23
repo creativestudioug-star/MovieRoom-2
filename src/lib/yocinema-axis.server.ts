@@ -721,24 +721,31 @@ function normalizeQuality(raw: unknown): AxisQuality | null {
 }
 
 /**
- * Selects a fast-starting default quality (preferring highest playable resolution <= maxResolution,
- * e.g. 1080p over multi-GB 2160p 4K) while keeping higher resolutions available for manual selection.
+ * Selects the fastest-starting default quality (lowest playable resolution <= maxResolution,
+ * preferring 360p) while keeping higher HD/4K resolutions available for manual selection and downloads.
  */
 export function pickRecommendedAxisQuality(
   qualities: AxisQuality[],
   maxResolution = 1080,
 ): AxisQuality | null {
   if (qualities.length === 0) return null;
-  const sorted = [...qualities].sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
-  const capped = sorted.find((q) => q.resolution > 0 && q.resolution <= maxResolution);
-  if (capped) return capped;
+  const sortedAsc = [...qualities].sort((a, b) => {
+    const ar = a.resolution > 0 ? a.resolution : Number.MAX_SAFE_INTEGER;
+    const br = b.resolution > 0 ? b.resolution : Number.MAX_SAFE_INTEGER;
+    return ar - br;
+  });
+  const capped = sortedAsc.filter((q) => q.resolution > 0 && q.resolution <= maxResolution);
+  if (capped.length > 0) {
+    const p360 = capped.find((q) => q.resolution === 360);
+    return p360 ?? capped[0]!;
+  }
   // If every available quality exceeds maxResolution (e.g. only 2160p exists), pick the smallest one.
-  return sorted[sorted.length - 1] ?? sorted[0] ?? null;
+  return sortedAsc[0] ?? null;
 }
 
 /**
- * Filters out VIP-locked and empty qualities, sorts by resolution descending for the manual menu,
- * selects a fast-starting default (`best` <= 1080p when available so 3.5GB 4K never stalls startup),
+ * Filters out VIP-locked and empty qualities, sorts by resolution descending for the manual menu
+ * and downloads, selects the fastest-starting lowest rendition (preferring 360p) as `best`,
  * and falls back to `best_free` if the free list is empty.
  */
 export function pickPlayableQualities(stream: AxisStreamResponse): {
@@ -750,7 +757,7 @@ export function pickPlayableQualities(stream: AxisStreamResponse): {
     .sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
 
   if (free.length > 0) {
-    const recommended = pickRecommendedAxisQuality(free, 1080) ?? free[0]!;
+    const recommended = pickRecommendedAxisQuality(free, 1080) ?? free[free.length - 1]!;
     return { qualities: free, best: recommended };
   }
 

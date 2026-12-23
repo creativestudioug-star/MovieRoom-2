@@ -72,57 +72,79 @@ export function readNetworkHint(): NetworkHint {
 }
 
 /**
- * Selects an optimal starting MP4 quality based on available network bandwidth and device class.
- * Starts slower/mobile connections (and oversized multi-hundred-MB MP4s) on lighter 360p/480p
- * renditions for rapid playback startup; users can always manually switch higher in Settings.
+ * Selects the lightest available MP4 rendition (preferring 360p or the smallest positive resolution)
+ * so playback starts as fast as possible with minimal initial buffering.
+ */
+export function selectLowestMp4Quality<T extends QualityCandidate>(qualities: T[]): T | null {
+  if (!qualities.length) return null;
+  const withRes = qualities.filter((q) => typeof q.resolution === "number" && q.resolution > 0);
+  if (withRes.length === 0) return qualities[0] ?? null;
+  const sortedAsc = [...withRes].sort((a, b) => a.resolution - b.resolution);
+  const p360 = sortedAsc.find((q) => q.resolution === 360);
+  return p360 ?? sortedAsc[0] ?? null;
+}
+
+/**
+ * Selects the starting MP4 quality for Auto mode.
+ * Always starts from the lowest available rendition (preferring 360p) so videos begin playing
+ * immediately instead of stalling while loading 720p/1080p MP4 headers; the player can then
+ * adjust upward automatically once playback is running smoothly.
  */
 export function selectAdaptiveMp4Quality<T extends QualityCandidate>(
   qualities: T[],
-  hint: NetworkHint = readNetworkHint(),
+  _hint: NetworkHint = readNetworkHint(),
   maxAutoResolution = 1080,
 ): T | null {
   if (!qualities.length) return null;
-  const sortedDesc = [...qualities].sort((a, b) => (b.resolution || 0) - (a.resolution || 0));
-
-  let maxRes = Math.min(1080, Math.max(360, maxAutoResolution));
-  const eff = (hint.effectiveType ?? "").toLowerCase();
-  const dl = hint.downlink;
-  const isCappedDirectMp4 = maxAutoResolution <= 720;
-
-  if (
-    hint.saveData ||
-    eff === "slow-2g" ||
-    eff === "2g" ||
-    (isCappedDirectMp4 && typeof dl === "number" && dl > 0 && dl < 1.5)
-  ) {
-    maxRes = Math.min(maxRes, 360);
-  } else if (
-    eff === "3g" ||
-    (typeof dl === "number" && dl > 0 && dl < (isCappedDirectMp4 ? 5 : 1.8)) ||
-    (isCappedDirectMp4 && hint.isMobile && !(typeof dl === "number" && dl >= 6))
-  ) {
-    maxRes = Math.min(maxRes, 480);
-  } else if (typeof dl === "number" && dl > 0 && dl < 5) {
-    maxRes = Math.min(maxRes, 720);
+  const maxRes = Math.min(1080, Math.max(360, maxAutoResolution));
+  const capped = qualities.filter((q) => q.resolution > 0 && q.resolution <= maxRes);
+  if (capped.length > 0) {
+    return selectLowestMp4Quality(capped);
   }
+  return selectLowestMp4Quality(qualities);
+}
 
-  let preferred = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= maxRes);
-  // If an auto-picked 720p direct MP4 is heavy (> 500 MB) and connection speed isn't confirmed fast (>= 8 Mbps),
-  // start on 480p instead so first-frame startup stays snappy across mobile and home Wi-Fi.
+/**
+ * Picks the next single quality tier above `currentResolution` when Auto mode has confirmed
+ * steady playback and strong bandwidth headroom. Never exceeds `maxResolution` or jumps straight
+ * from 360p to 1080p.
+ */
+export function selectNextHigherMp4Quality<T extends QualityCandidate>(
+  qualities: T[],
+  currentResolution: number,
+  hint: NetworkHint = readNetworkHint(),
+  maxResolution = 720,
+): T | null {
+  if (!qualities.length || !Number.isFinite(currentResolution) || currentResolution <= 0) {
+    return null;
+  }
+  const eff = (hint.effectiveType ?? "").toLowerCase();
+  if (hint.saveData || eff === "slow-2g" || eff === "2g" || eff === "3g") {
+    return null;
+  }
+  const dl = hint.downlink;
+  const ceiling = Math.min(1080, Math.max(360, maxResolution));
+  const candidates = [...qualities]
+    .filter((q) => q.resolution > currentResolution && q.resolution <= ceiling)
+    .sort((a, b) => a.resolution - b.resolution);
+  const next = candidates[0];
+  if (!next) return null;
+
+  // Guard against upgrading into a tier heavier than the reported connection speed
+  if (typeof dl === "number" && dl > 0) {
+    if (next.resolution >= 1080 && dl < 6) return null;
+    if (next.resolution >= 720 && dl < 3.5) return null;
+    if (next.resolution >= 480 && dl < 1.8) return null;
+  }
+  // Avoid auto-upgrading into very heavy (> 700 MB) direct MP4s unless connection is confirmed fast
   if (
-    isCappedDirectMp4 &&
-    preferred &&
-    preferred.resolution >= 720 &&
-    typeof preferred.sizeMb === "number" &&
-    preferred.sizeMb > 500 &&
+    typeof next.sizeMb === "number" &&
+    next.sizeMb > 700 &&
     !(typeof dl === "number" && dl >= 8)
   ) {
-    const lighter = sortedDesc.find((q) => q.resolution > 0 && q.resolution <= 480);
-    if (lighter) preferred = lighter;
+    return null;
   }
-  if (preferred) return preferred;
-  // If every rendition exceeds maxRes, pick the lightest rendition available.
-  return sortedDesc[sortedDesc.length - 1] ?? sortedDesc[0] ?? null;
+  return next;
 }
 
 function detectDeviceType(): "mobile" | "tablet" | "desktop" {

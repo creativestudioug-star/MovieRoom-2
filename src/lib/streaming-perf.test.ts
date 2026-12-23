@@ -155,7 +155,7 @@ describe("Axis default quality selection & adaptive MP4 ABR", () => {
     },
   ];
 
-  it("defaults Axis playback to <=1080p while preserving 2160p 4K in the manual quality list", () => {
+  it("defaults Axis playback to lowest quality (360p) while preserving full HD/4K list in the manual menu", () => {
     const stream: AxisStreamResponse = {
       title: "Test Show",
       detailPath: "test-show-123",
@@ -167,11 +167,12 @@ describe("Axis default quality selection & adaptive MP4 ABR", () => {
 
     const picked = pickPlayableQualities(stream);
     expect(picked.qualities.map((q) => q.resolution)).toEqual([2160, 1080, 480, 360]);
-    expect(picked.best?.resolution).toBe(1080);
-    expect(pickRecommendedAxisQuality(picked.qualities)?.resolution).toBe(1080);
+    expect(picked.best?.resolution).toBe(360);
+    expect(pickRecommendedAxisQuality(picked.qualities)?.resolution).toBe(360);
   });
 
-  it("selects bandwidth-appropriate MP4 quality in Auto mode and never auto-picks 2160p 4K", () => {
+  it("always starts adaptive MP4 playback from the lowest quality (360p) and steps up one tier when bandwidth allows", async () => {
+    const { selectNextHigherMp4Quality } = await import("./playback-metrics");
     const candidates = [
       { resolution: 2160, url: "https://cdn.example/2160.mp4" },
       { resolution: 1080, url: "https://cdn.example/1080.mp4" },
@@ -182,13 +183,26 @@ describe("Axis default quality selection & adaptive MP4 ABR", () => {
 
     expect(selectAdaptiveMp4Quality(candidates, { saveData: true })?.resolution).toBe(360);
     expect(selectAdaptiveMp4Quality(candidates, { effectiveType: "2g" })?.resolution).toBe(360);
-    expect(selectAdaptiveMp4Quality(candidates, { effectiveType: "3g" })?.resolution).toBe(480);
-    expect(
-      selectAdaptiveMp4Quality(candidates, { effectiveType: "4g", downlink: 2.5 })?.resolution,
-    ).toBe(720);
+    expect(selectAdaptiveMp4Quality(candidates, { effectiveType: "3g" })?.resolution).toBe(360);
     expect(
       selectAdaptiveMp4Quality(candidates, { effectiveType: "4g", downlink: 12 })?.resolution,
-    ).toBe(1080);
+    ).toBe(360);
+
+    // Step up only one tier at a time on healthy connections, never exceeding maxResolution
+    expect(
+      selectNextHigherMp4Quality(candidates, 360, { effectiveType: "3g", downlink: 1 }),
+    ).toBeNull();
+    expect(
+      selectNextHigherMp4Quality(candidates, 360, { effectiveType: "4g", downlink: 12 }, 720)
+        ?.resolution,
+    ).toBe(480);
+    expect(
+      selectNextHigherMp4Quality(candidates, 480, { effectiveType: "4g", downlink: 12 }, 720)
+        ?.resolution,
+    ).toBe(720);
+    expect(
+      selectNextHigherMp4Quality(candidates, 720, { effectiveType: "4g", downlink: 12 }, 720),
+    ).toBeNull();
   });
 });
 
