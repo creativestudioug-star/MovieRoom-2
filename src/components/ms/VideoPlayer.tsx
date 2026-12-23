@@ -834,23 +834,9 @@ export function VideoPlayer({
   const attemptPlayWithAudio = useCallback(
     (v: HTMLVideoElement, trigger = "initial") => {
       const isExplicitUserTrigger = trigger === "user_tap_play";
-      const isInitialLoadTrigger = trigger === "source_attached" || trigger === "hls_manifest" || trigger === "hls_fallback";
       if (!isExplicitUserTrigger) {
         if (lastPauseWasUserRef.current || autoplayBlockedRef.current || !wantsToPlayRef.current) {
           return;
-        }
-        // Cap automatic event-driven retries (canplay/loadeddata/loadedmetadata/seeked/watchdog)
-        // so a broken stream can never spin in a Play <-> Pause blinking loop.
-        if (!isInitialLoadTrigger) {
-          if (autoPlayRetryCountRef.current >= 3) {
-            wantsToPlayRef.current = false;
-            autoplayBlockedRef.current = true;
-            setAutoplayBlocked(true);
-            setLoading(false);
-            setShowUi(true);
-            return;
-          }
-          autoPlayRetryCountRef.current += 1;
         }
       } else {
         lastPauseWasUserRef.current = false;
@@ -863,6 +849,16 @@ export function VideoPlayer({
       // Never allow an earlier pending readyState===0 play() promise to block playback
       // once media frames are ready (readyState >= 2) or after 1.5s.
       if (playAttemptInFlightRef.current && v.readyState < 2 && inFlightAgeMs < 1_500) {
+        return;
+      }
+      // Cap only repeated failed automatic play() rejections (never normal readiness events
+      // like loadedmetadata/loadeddata/canplay/seeked) so a broken stream can't loop forever.
+      if (!isExplicitUserTrigger && autoPlayRetryCountRef.current >= 3) {
+        wantsToPlayRef.current = false;
+        autoplayBlockedRef.current = true;
+        setAutoplayBlocked(true);
+        setLoading(false);
+        setShowUi(true);
         return;
       }
       const seq = ++playAttemptSeqRef.current;
@@ -885,6 +881,7 @@ export function VideoPlayer({
           if (seq === playAttemptSeqRef.current) {
             playAttemptInFlightRef.current = false;
           }
+          autoPlayRetryCountRef.current = 0;
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
           logPlaybackStage({
@@ -919,6 +916,7 @@ export function VideoPlayer({
                     if (seq === playAttemptSeqRef.current) {
                       playAttemptInFlightRef.current = false;
                     }
+                    autoPlayRetryCountRef.current = 0;
                     autoplayBlockedRef.current = false;
                     setAutoplayBlocked(false);
                     logPlaybackStage({
@@ -988,6 +986,9 @@ export function VideoPlayer({
             return;
           }
           playAttemptInFlightRef.current = false;
+          if (!isExplicitUserTrigger && name !== "AbortError") {
+            autoPlayRetryCountRef.current += 1;
+          }
         });
     },
     [activeSrc],
@@ -2496,6 +2497,8 @@ export function VideoPlayer({
           if (
             !lastPauseWasUserRef.current &&
             !e.currentTarget.ended &&
+            !e.currentTarget.seeking &&
+            e.currentTarget.readyState >= 2 &&
             lastPlayEventAtRef.current > 0 &&
             now - lastPlayEventAtRef.current < 1_200
           ) {
