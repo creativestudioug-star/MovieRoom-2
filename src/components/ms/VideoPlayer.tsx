@@ -381,7 +381,6 @@ export function VideoPlayer({
         !hasFirstFrameRef.current ||
         v.paused ||
         v.readyState < 3 ||
-        locked ||
         rebufferCountRef.current > 0
       ) {
         return;
@@ -411,7 +410,7 @@ export function VideoPlayer({
       autoSteadyPlaySinceRef.current = now;
       setAutoStepDownUrl(higher.url);
     },
-    [selectedExternalQualityUrl, previewLeft, qualitySources, activeQualityObj?.resolution, maxAutoResolution, activeSrc, locked],
+    [selectedExternalQualityUrl, previewLeft, qualitySources, activeQualityObj?.resolution, maxAutoResolution, activeSrc],
   );
 
   useEffect(() => {
