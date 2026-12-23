@@ -5,7 +5,6 @@ import { Film, ListVideo, Loader2, Mic2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
-import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
 import { RecentlyWatchedRow } from "@/components/ms/RecentlyWatchedRow";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
@@ -254,7 +253,6 @@ function TranslatedHomeView() {
             </section>
           )}
 
-          <ContinueWatchingRow catalog="translated" />
           <RecentlyWatchedRow catalog="translated" />
 
           <MovieRow
