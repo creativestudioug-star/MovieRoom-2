@@ -36,6 +36,8 @@ export type MunowatchDashboardItem = {
   episode_count?: number;
   season_count?: number;
   language?: string;
+  genres?: string[];
+  country?: string;
 };
 
 export type MunowatchDashboardSection = {
@@ -90,6 +92,8 @@ export type MunowatchMovieDetail = {
   releaseDate?: string | null;
   released?: string | null;
   aired?: string | null;
+  genres?: string[];
+  country?: string | null;
 };
 
 export type MunowatchSeriesEpisode = {
@@ -146,6 +150,8 @@ export type MunowatchSeriesDetail = {
   release_date?: string | null;
   releaseDate?: string | null;
   first_air_date?: string | null;
+  genres?: string[];
+  country?: string | null;
 };
 
 export type MunowatchSearchResponse = {

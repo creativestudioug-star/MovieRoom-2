@@ -116,7 +116,7 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
   return catalogCache.getOrLoad(
-    `catalog:movies:slim:v8:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+    `catalog:movies:slim:v9:${CATALOG_PROVIDER_CACHE_SCOPE}`,
     async () => {
       const [{ supabaseAdmin }, { loadLiveMunowatchCatalog }] = await Promise.all([
         import("@/integrations/supabase/client.server"),
@@ -208,7 +208,7 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
 async function getCachedSlimSeries(): Promise<SeriesCardItem[]> {
   if (HIDE_ALL_PUBLIC_CATALOG) return [];
   const { catalogCache } = await import("./cache.server");
-  const cacheKey = `catalog:series:slim:v4:${CATALOG_PROVIDER_CACHE_SCOPE}`;
+  const cacheKey = `catalog:series:slim:v5:${CATALOG_PROVIDER_CACHE_SCOPE}`;
   const result = await catalogCache.getOrLoad(
     cacheKey,
     async () => {

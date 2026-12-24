@@ -109,6 +109,9 @@ type RegisteredItem = {
   description: string;
   durationMinutes: number;
   categoryName: string;
+  genres?: string[];
+  country?: string;
+  releaseYear?: number;
   playingurl: string | null;
   seriesAnchorId?: string | null;
   seriesCode?: string | null;
@@ -186,6 +189,7 @@ const KNOWN_GENRE_NAMES = new Set([
   "action",
   "adventure",
   "animation",
+  "biography",
   "comedy",
   "crime",
   "documentary",
@@ -202,44 +206,94 @@ const KNOWN_GENRE_NAMES = new Set([
   "romance",
   "sci fi",
   "sci-fi",
+  "science fiction",
+  "sport",
   "thriller",
   "ugandan",
   "war",
   "western",
 ]);
 
-function mapCategoryToGenresAndCategories(rawCategory?: string | null): {
+const EDITORIAL_NON_GENRE_LABELS = new Set([
+  "featured",
+  "you may also like",
+  "favourites",
+  "favorites",
+  "movies",
+  "movie",
+  "tv series",
+  "series",
+  "vj translated",
+  "translated",
+  "popular",
+  "trending",
+]);
+
+function mapCategoryToGenresAndCategories(
+  rawCategory?: string | null,
+  explicitGenres?: string[] | null,
+): {
   genres: Array<{ id: string; name: string; slug: string }>;
   categories: Array<{ id: string; name: string; slug: string }>;
   genreLabel: string;
 } {
-  const clean = (rawCategory ?? "").trim();
-  if (!clean) {
-    return { genres: [], categories: [], genreLabel: "Translated" };
-  }
-  const lower = clean.toLowerCase();
-  const slug = slugifyCatalogLabel(clean) || "general";
   const genres: Array<{ id: string; name: string; slug: string }> = [];
+  const seenGenreSlugs = new Set<string>();
   const categories: Array<{ id: string; name: string; slug: string }> = [];
+  const seenCatSlugs = new Set<string>();
 
-  if (KNOWN_GENRE_NAMES.has(lower)) {
-    const display = lower === "sci fi" ? "Sci-Fi" : clean;
-    const gSlug = slugifyCatalogLabel(display) || slug;
+  const pushGenre = (raw: string) => {
+    const cleanG = raw.trim();
+    if (!cleanG) return;
+    const lowerG = cleanG.toLowerCase();
+    if (EDITORIAL_NON_GENRE_LABELS.has(lowerG)) return;
+    if (lowerG.includes("latest") || lowerG.includes("most liked")) return;
+    const display = lowerG === "sci fi" || lowerG === "science fiction" ? "Sci-Fi" : cleanG;
+    const gSlug = slugifyCatalogLabel(display);
+    if (!gSlug || seenGenreSlugs.has(gSlug)) return;
+    seenGenreSlugs.add(gSlug);
     genres.push({ id: deterministicUuid("mw:genre", gSlug), name: display, slug: gSlug });
+  };
+
+  for (const g of explicitGenres ?? []) {
+    pushGenre(g);
   }
 
-  if (lower.includes("latest")) {
-    categories.push({ id: deterministicUuid("mw:cat", "new-releases"), name: "New Releases", slug: "new-releases" });
-  } else if (lower.includes("most liked") || lower.includes("favourite") || lower.includes("favorite")) {
-    categories.push({ id: deterministicUuid("mw:cat", "trending"), name: "Trending", slug: "trending" });
-  } else if (lower !== "movies" && lower !== "tv series" && !KNOWN_GENRE_NAMES.has(lower)) {
-    categories.push({ id: deterministicUuid("mw:cat", slug), name: clean, slug });
+  const clean = (rawCategory ?? "").trim();
+  if (clean) {
+    const lower = clean.toLowerCase();
+    const slug = slugifyCatalogLabel(clean) || "general";
+
+    if (KNOWN_GENRE_NAMES.has(lower)) {
+      pushGenre(clean);
+    }
+
+    if (lower.includes("latest")) {
+      if (!seenCatSlugs.has("new-releases")) {
+        seenCatSlugs.add("new-releases");
+        categories.push({ id: deterministicUuid("mw:cat", "new-releases"), name: "New Releases", slug: "new-releases" });
+      }
+    } else if (lower.includes("most liked") || lower.includes("favourite") || lower.includes("favorite")) {
+      if (!seenCatSlugs.has("trending")) {
+        seenCatSlugs.add("trending");
+        categories.push({ id: deterministicUuid("mw:cat", "trending"), name: "Trending", slug: "trending" });
+      }
+    } else if (
+      !EDITORIAL_NON_GENRE_LABELS.has(lower) &&
+      !KNOWN_GENRE_NAMES.has(lower) &&
+      !seenCatSlugs.has(slug)
+    ) {
+      seenCatSlugs.add(slug);
+      categories.push({ id: deterministicUuid("mw:cat", slug), name: clean, slug });
+    }
   }
 
   return {
     genres,
     categories,
-    genreLabel: genres[0]?.name || (clean === "Movies" || clean === "TV Series" ? "Translated" : clean),
+    genreLabel:
+      genres[0]?.name ||
+      (!clean || EDITORIAL_NON_GENRE_LABELS.has(clean.toLowerCase()) ? "Translated" : clean),
   };
 }
 
@@ -260,19 +314,37 @@ function parseReleaseYear(item: {
 }): number {
   const currentYear = new Date().getUTCFullYear();
   const rawExplicit = Number(item.release_year ?? item.year ?? 0);
-  if (Number.isInteger(rawExplicit) && rawExplicit >= 1950 && rawExplicit <= currentYear + 1) {
+  const explicitValid =
+    Number.isInteger(rawExplicit) && rawExplicit >= 1920 && rawExplicit <= currentYear + 1;
+  // Trust explicit historical years (< currentYear) directly
+  if (explicitValid && rawExplicit < currentYear) {
     return rawExplicit;
   }
+  // When upstream stamps currentYear (2026) or omits the year, always check title & playing URL first
   const fromTitle = extractReleaseYearFromTitle(item.title ?? "", currentYear + 1);
   if (fromTitle) return fromTitle;
   const fromUrl = extractReleaseYearFromPlayUrl(item.playingurl ?? "", currentYear + 1);
   if (fromUrl) return fromUrl;
+  if (explicitValid) return rawExplicit;
   return currentYear;
 }
 
 function registerItem(entry: RegisteredItem): void {
   const reg = getRegistry();
   const prev = reg.byUuid.get(entry.uuid);
+  const currentYear = new Date().getUTCFullYear();
+  const bestYear =
+    entry.releaseYear && entry.releaseYear < currentYear
+      ? entry.releaseYear
+      : prev?.releaseYear && prev.releaseYear < currentYear
+        ? prev.releaseYear
+        : entry.releaseYear ?? prev?.releaseYear;
+  const bestGenres =
+    entry.genres && entry.genres.length > 0
+      ? entry.genres
+      : prev?.genres && prev.genres.length > 0
+        ? prev.genres
+        : undefined;
   const merged: RegisteredItem = {
     ...prev,
     ...entry,
@@ -280,6 +352,9 @@ function registerItem(entry: RegisteredItem): void {
     posterUrl: entry.posterUrl || prev?.posterUrl || "",
     description: entry.description || prev?.description || "",
     categoryName: entry.categoryName || prev?.categoryName || "",
+    ...(bestGenres ? { genres: bestGenres } : {}),
+    ...(entry.country || prev?.country ? { country: entry.country || prev?.country || "" } : {}),
+    ...(bestYear ? { releaseYear: bestYear } : {}),
     playingurl: entry.playingurl || prev?.playingurl || null,
   };
   reg.byUuid.set(merged.uuid, merged);
@@ -313,7 +388,8 @@ function dashboardItemToMovie(item: MunowatchDashboardItem, indexOrder = 0): Mov
   const durationMinutes = parseMunowatchDurationMinutes(item.duration) || 95;
   const releaseYear = parseReleaseYear(item);
   const categoryName = (item.category_name || item.section || "").trim();
-  const { genres, categories } = mapCategoryToGenresAndCategories(categoryName);
+  const country = (item.country ?? "").trim();
+  const { genres, categories } = mapCategoryToGenresAndCategories(categoryName, item.genres);
   const isFeatured =
     categoryName.toLowerCase().includes("latest on munowatch") ||
     categoryName.toLowerCase().includes("most liked") ||
@@ -331,6 +407,9 @@ function dashboardItemToMovie(item: MunowatchDashboardItem, indexOrder = 0): Mov
     description: (item.description ?? "").trim(),
     durationMinutes,
     categoryName,
+    ...(genres.length > 0 ? { genres: genres.map((g) => g.name) } : {}),
+    ...(country ? { country } : {}),
+    releaseYear,
     playingurl,
   });
 
@@ -344,7 +423,7 @@ function dashboardItemToMovie(item: MunowatchDashboardItem, indexOrder = 0): Mov
     age_rating: "PG-13",
     rating: typeof item.rating === "number" && item.rating > 0 ? item.rating : 7.5,
     imdb_rating_count: 0,
-    country: "",
+    country,
     vj_name: vjName,
     cast_members: [],
     cast_details: [],
@@ -380,7 +459,13 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
   const playingurl = cleanPlayingUrl(item.playingurl);
   const releaseYear = parseReleaseYear(item);
   const categoryName = (item.category_name || item.section || "").trim();
-  const { genreLabel } = mapCategoryToGenresAndCategories(categoryName);
+  const country = (item.country ?? "").trim();
+  const { genres: seriesGenres, genreLabel } = mapCategoryToGenresAndCategories(
+    categoryName,
+    item.genres,
+  );
+  const seriesGenreText =
+    seriesGenres.length > 0 ? seriesGenres.map((g) => g.name).join(", ") : genreLabel;
   const seriesCode = item.series_code ? String(item.series_code).trim() : null;
   const createdAt = new Date(Date.now() - indexOrder * 60_000).toISOString();
 
@@ -395,6 +480,9 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
     description: (item.description ?? "").trim(),
     durationMinutes: parseMunowatchDurationMinutes(item.duration) || 45,
     categoryName,
+    ...(seriesGenres.length > 0 ? { genres: seriesGenres.map((g) => g.name) } : {}),
+    ...(country ? { country } : {}),
+    releaseYear,
     playingurl,
     seriesAnchorId: id,
     seriesCode,
@@ -429,9 +517,9 @@ function dashboardItemToSeriesCard(item: MunowatchDashboardItem, indexOrder = 0)
     release_year: releaseYear,
     age_rating: "TV-14",
     rating: typeof item.rating === "number" && item.rating > 0 ? item.rating : 7.8,
-    genre: genreLabel,
-    genres: parseSeriesGenres(genreLabel),
-    country: "",
+    genre: seriesGenreText,
+    genres: seriesGenres.length > 0 ? seriesGenres.map((g) => ({ name: g.name, slug: g.slug })) : parseSeriesGenres(genreLabel),
+    country,
     vj_name: vjName,
     cast_members: [],
     poster_url: posterUrl,
@@ -457,7 +545,7 @@ function isSeriesItem(item: MunowatchDashboardItem): boolean {
   return false;
 }
 
-const LIVE_DASHBOARD_CACHE_KEY = "munowatch:live:dashboard:v2";
+const LIVE_DASHBOARD_CACHE_KEY = "munowatch:live:dashboard:v3";
 let lastGoodLiveCatalog: {
   movies: Movie[];
   series: SeriesCardItem[];
@@ -559,13 +647,18 @@ export async function loadLiveMunowatchCatalog(options?: {
           if (!existing) {
             movieById.set(itemId, mapped);
           } else {
-            // Merge genres/categories if the same movie appears in multiple dashboard sections
+            // Merge genres/categories and prefer verified historical release years if the same movie appears in multiple dashboard sections
             const genreMap = new Map(existing.genres.map((g) => [g.slug, g]));
             for (const g of mapped.genres) genreMap.set(g.slug, g);
             const catMap = new Map(existing.categories.map((c) => [c.slug, c]));
             for (const c of mapped.categories) catMap.set(c.slug, c);
             existing.genres = [...genreMap.values()];
             existing.categories = [...catMap.values()];
+            const curYear = new Date().getUTCFullYear();
+            if (existing.release_year >= curYear && mapped.release_year < curYear) {
+              existing.release_year = mapped.release_year;
+            }
+            if (!existing.country && mapped.country) existing.country = mapped.country;
             if (!existing.vj_name && mapped.vj_name) existing.vj_name = mapped.vj_name;
             if (!existing.poster_url && mapped.poster_url) {
               existing.poster_url = mapped.poster_url;
@@ -776,7 +869,7 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
   }
 
   return catalogCache.getOrLoad(
-    `munowatch:live:movie-detail:v1:${munowatchId}`,
+    `munowatch:live:movie-detail:v2:${munowatchId}`,
     async () => {
       const existingReg = reg.byMovieId.get(munowatchId) ?? regHit;
       let detail: MunowatchMovieDetail | null = null;
@@ -807,13 +900,24 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
         existingReg?.description ||
         `${title}${vjName ? ` translated by VJ ${vjName}` : ""}.`;
       const categoryName = (detail?.category_name || existingReg?.categoryName || "").trim();
-      const { genres, categories } = mapCategoryToGenresAndCategories(categoryName);
-      const releaseYear = parseReleaseYear({
+      const country = (detail?.country ?? "").trim() || existingReg?.country || "";
+      const mergedExplicitGenres =
+        detail?.genres && detail.genres.length > 0 ? detail.genres : existingReg?.genres;
+      const { genres, categories } = mapCategoryToGenresAndCategories(
+        categoryName,
+        mergedExplicitGenres,
+      );
+      const currentYear = new Date().getUTCFullYear();
+      const parsedYear = parseReleaseYear({
         title,
         playingurl,
         release_year: detail?.release_year,
         year: detail?.year,
       });
+      const releaseYear =
+        parsedYear >= currentYear && existingReg?.releaseYear && existingReg.releaseYear < currentYear
+          ? existingReg.releaseYear
+          : parsedYear;
 
       registerItem({
         kind: "movie",
@@ -826,6 +930,9 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
         description,
         durationMinutes,
         categoryName,
+        ...(genres.length > 0 ? { genres: genres.map((g) => g.name) } : {}),
+        ...(country ? { country } : {}),
+        releaseYear,
         playingurl,
       });
 
@@ -839,7 +946,7 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
         age_rating: "PG-13",
         rating: 7.5,
         imdb_rating_count: 0,
-        country: "",
+        country,
         vj_name: vjName,
         cast_members: [],
         cast_details: [],
@@ -920,7 +1027,7 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
   if (!anchorId) return null;
 
   return catalogCache.getOrLoad(
-    `munowatch:live:series-detail:v1:${anchorId}`,
+    `munowatch:live:series-detail:v2:${anchorId}`,
     async () => {
       const existingReg = reg.bySeriesAnchorId.get(anchorId) ?? regHit;
       const isKnownSeriesContainer = Boolean(existingReg?.seriesCode && existingReg.seriesCode === anchorId);
@@ -967,7 +1074,23 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
         existingReg?.seriesCode ||
         null;
       const categoryName = (anchorDetail?.category_name || existingReg?.categoryName || "").trim();
-      const { genreLabel } = mapCategoryToGenresAndCategories(categoryName);
+      const seriesCountry =
+        (seriesRes?.country ?? "").trim() ||
+        (anchorDetail?.country ?? "").trim() ||
+        existingReg?.country ||
+        "";
+      const mergedSeriesGenres =
+        seriesRes?.genres && seriesRes.genres.length > 0
+          ? seriesRes.genres
+          : anchorDetail?.genres && anchorDetail.genres.length > 0
+            ? anchorDetail.genres
+            : existingReg?.genres;
+      const { genres: seriesGenres, genreLabel } = mapCategoryToGenresAndCategories(
+        categoryName,
+        mergedSeriesGenres,
+      );
+      const seriesGenreText =
+        seriesGenres.length > 0 ? seriesGenres.map((g) => g.name).join(", ") : genreLabel;
       const nowIso = new Date().toISOString();
 
       // Collect Episode 1 (the anchor item itself) + all episodes from /series/:anchorId
@@ -1120,20 +1243,30 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
         ).catch(() => {});
       }
 
+      const currentYear = new Date().getUTCFullYear();
+      const parsedSeriesYear = parseReleaseYear({
+        title,
+        playingurl: anchorPlay,
+        release_year: seriesRes?.release_year ?? anchorDetail?.release_year,
+        year: seriesRes?.year ?? anchorDetail?.year,
+      });
+      const resolvedSeriesYear =
+        parsedSeriesYear >= currentYear &&
+        existingReg?.releaseYear &&
+        existingReg.releaseYear < currentYear
+          ? existingReg.releaseYear
+          : parsedSeriesYear;
+
       return {
         id: seriesUuid,
         slug,
         title,
         description,
-        release_year: parseReleaseYear({
-          title,
-          playingurl: anchorPlay,
-          release_year: anchorDetail?.release_year,
-        }),
+        release_year: resolvedSeriesYear,
         age_rating: "TV-14",
         rating: 7.8,
-        genre: genreLabel,
-        country: "",
+        genre: seriesGenreText,
+        country: seriesCountry,
         vj_name: vjName,
         cast_members: [],
         cast_details: [],

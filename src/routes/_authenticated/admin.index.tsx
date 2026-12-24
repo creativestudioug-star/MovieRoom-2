@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { lazy, memo, Suspense } from "react";
 import {
   CheckCircle2,
+  Code2,
   DollarSign,
   Globe,
   Globe2,
@@ -107,6 +108,11 @@ function Overview() {
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <h1 className="text-3xl sm:text-5xl">Overview</h1>
         <div className="flex flex-wrap items-center gap-2.5">
+          <Button asChild size="sm" variant="secondary" className="shrink-0">
+            <Link to="/admin/api">
+              <Code2 className="size-3.5 text-primary" /> Developer API
+            </Link>
+          </Button>
           <Button asChild size="sm" variant="secondary" className="shrink-0">
             <Link to="/admin/security">
               <ShieldAlert className="size-3.5 text-primary" /> Security Events

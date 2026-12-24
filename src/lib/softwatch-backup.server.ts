@@ -297,18 +297,81 @@ function pickPreferredBackupRawUrl(
   return a;
 }
 
+const SOFTWATCH_NON_GENRE_LABELS = new Set<string>([
+  "featured",
+  "latest on munowatch",
+  "latest uploads",
+  "most liked",
+  "you may also like",
+  "favourites",
+  "favorites",
+  "series",
+  "tv series",
+  "movies",
+  "movie",
+  "vj translated",
+  "translated",
+  "popular",
+  "trending",
+]);
+
+function extractRealSoftwatchGenres(genres: string[] | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of genres ?? []) {
+    const clean = String(raw ?? "").trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (SOFTWATCH_NON_GENRE_LABELS.has(lower)) continue;
+    const display = lower === "sci fi" || lower === "science fiction" ? "Sci-Fi" : clean;
+    const key = display.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(display);
+  }
+  return out;
+}
+
+function pickBestSoftwatchReleaseYear(
+  preferred: number | string | null | undefined,
+  fallback: number | string | null | undefined,
+): number | string | null {
+  const currentYear = new Date().getUTCFullYear();
+  const a = Number(preferred ?? 0);
+  const b = Number(fallback ?? 0);
+  const aValid = Number.isInteger(a) && a >= 1920 && a <= currentYear + 1;
+  const bValid = Number.isInteger(b) && b >= 1920 && b <= currentYear + 1;
+  // SoftWatch stamps every title with currentYear (2026) as a placeholder; never let it clobber a verified historical year
+  if (aValid && a < currentYear) return a;
+  if (bValid && b < currentYear) return b;
+  if (aValid) return a;
+  if (bValid) return b;
+  return preferred ?? fallback ?? null;
+}
+
 function mergeSoftwatchMovie(prev: SoftwatchMovieItem | undefined, next: SoftwatchMovieItem): SoftwatchMovieItem {
   if (!prev) return next;
-  const genres = Array.from(new Set([...(prev.genres ?? []), ...(next.genres ?? [])]));
+  const prevRealGenres = extractRealSoftwatchGenres(prev.genres);
+  const nextRealGenres = extractRealSoftwatchGenres(next.genres);
+  const realGenres = prevRealGenres.length > 0 && nextRealGenres.length === 0
+    ? prevRealGenres
+    : nextRealGenres.length > 0 && prevRealGenres.length === 0
+      ? nextRealGenres
+      : Array.from(new Set([...nextRealGenres, ...prevRealGenres]));
+  const genres = realGenres.length > 0 ? realGenres : Array.from(new Set([...(prev.genres ?? []), ...(next.genres ?? [])]));
   const bestUrl = pickPreferredBackupRawUrl(
     next.playingurl ?? next.videoUrl,
     prev.playingurl ?? prev.videoUrl,
   );
+  const bestYear = pickBestSoftwatchReleaseYear(prev.releaseYear, next.releaseYear);
+  const bestCountry = next.country?.trim() || prev.country?.trim() || "";
   return {
     ...prev,
     ...next,
     playingurl: bestUrl,
     videoUrl: bestUrl,
+    releaseYear: bestYear,
+    ...(bestCountry ? { country: bestCountry } : {}),
     ...(next.poster || prev.poster ? { poster: next.poster || prev.poster } : {}),
     ...(next.backdrop || prev.backdrop ? { backdrop: next.backdrop || prev.backdrop } : {}),
     ...(next.translator || prev.translator ? { translator: next.translator || prev.translator } : {}),
@@ -324,9 +387,22 @@ function mergeSoftwatchSeries(prev: SoftwatchSeriesItem | undefined, next: Softw
   const prevTotal = getSeriesEpisodeCount(prev);
   const nextTotal = getSeriesEpisodeCount(next);
   const useNextSeasons = nextInline > prevInline || (nextInline === prevInline && nextTotal > prevTotal);
+  const prevRealGenres = extractRealSoftwatchGenres(prev.genres);
+  const nextRealGenres = extractRealSoftwatchGenres(next.genres);
+  const realGenres = prevRealGenres.length > 0 && nextRealGenres.length === 0
+    ? prevRealGenres
+    : nextRealGenres.length > 0 && prevRealGenres.length === 0
+      ? nextRealGenres
+      : Array.from(new Set([...nextRealGenres, ...prevRealGenres]));
+  const genres = realGenres.length > 0 ? realGenres : Array.from(new Set([...(prev.genres ?? []), ...(next.genres ?? [])]));
+  const bestYear = pickBestSoftwatchReleaseYear(prev.releaseYear, next.releaseYear);
+  const bestCountry = next.country?.trim() || prev.country?.trim() || "";
   return {
     ...prev,
     ...next,
+    releaseYear: bestYear,
+    ...(bestCountry ? { country: bestCountry } : {}),
+    ...(genres.length > 0 ? { genres } : {}),
     ...(useNextSeasons
       ? {
           ...(next.seasons ? { seasons: next.seasons } : {}),
@@ -702,10 +778,8 @@ function mapSoftwatchMovieToDashboardItem(
 ): MunowatchDashboardItem {
   const rawUrl = item.playingurl ?? item.videoUrl ?? null;
   const normalizedUrl = normalizeBackupMediaUrl(rawUrl, validateUrl);
-  const genreLabel =
-    Array.isArray(item.genres) && item.genres[0] && item.genres[0] !== "Featured"
-      ? item.genres[0]
-      : sectionName;
+  const realGenres = extractRealSoftwatchGenres(item.genres);
+  const genreLabel = realGenres[0] ?? sectionName;
   const durationStr =
     typeof item.durationMinutes === "number" && item.durationMinutes > 0
       ? `${item.durationMinutes} min`
@@ -726,6 +800,8 @@ function mapSoftwatchMovieToDashboardItem(
     is_series: false,
     section: sectionName,
     category_name: genreLabel,
+    ...(realGenres.length > 0 ? { genres: realGenres } : {}),
+    ...(item.country?.trim() ? { country: item.country.trim() } : {}),
     ...(item.description ? { description: item.description } : {}),
     ...(item.size ? { size: item.size } : {}),
     playingurl: normalizedUrl,
@@ -749,11 +825,8 @@ function mapSoftwatchSeriesToDashboardItem(
     typeof durationMin === "number" && durationMin > 0 ? `${durationMin} min` : undefined;
   const episodeCount = Math.max(1, getSeriesEpisodeCount(series));
   const seasonCount = Math.max(1, Number(series.seasonsCount ?? series.seasons?.length ?? 1) || 1);
-  const genreLabel =
-    Array.isArray(series.genres) &&
-    series.genres.find((g) => g && g.toLowerCase() !== "series" && g.toLowerCase() !== "featured")
-      ? series.genres.find((g) => g && g.toLowerCase() !== "series" && g.toLowerCase() !== "featured")!
-      : "TV Series";
+  const realGenres = extractRealSoftwatchGenres(series.genres);
+  const genreLabel = realGenres[0] ?? "TV Series";
 
   return {
     id: String(series.id),
@@ -768,6 +841,8 @@ function mapSoftwatchSeriesToDashboardItem(
     series_code: String(series.id),
     section: "TV Series",
     category_name: genreLabel,
+    ...(realGenres.length > 0 ? { genres: realGenres } : {}),
+    ...(series.country?.trim() ? { country: series.country.trim() } : {}),
     ...(series.description ? { description: series.description } : {}),
     playingurl: normalizedUrl,
     release_year: series.releaseYear ?? null,
@@ -821,6 +896,7 @@ function mapSoftwatchSeriesToDetail(
     });
   }
 
+  const realGenres = extractRealSoftwatchGenres(series.genres);
   return {
     title: (series.title ?? "").trim(),
     series_code: String(series.id),
@@ -835,6 +911,8 @@ function mapSoftwatchSeriesToDetail(
     seed_id: String(series.id),
     base_name: (series.title ?? "").trim(),
     release_year: series.releaseYear ?? null,
+    ...(realGenres.length > 0 ? { genres: realGenres } : {}),
+    ...(series.country?.trim() ? { country: series.country.trim() } : {}),
   };
 }
 
@@ -856,9 +934,13 @@ export async function fetchSoftwatchBackupDashboard(
     if (!id || index.episodeById.has(id)) return true;
     return (it.genres ?? []).some((g) => /^series$/i.test(g.trim()));
   };
+  const resolveMergedMovie = (it: SoftwatchMovieItem): SoftwatchMovieItem => {
+    const id = String(it.id ?? "").trim();
+    return (id && index.moviesById.get(id)) || it;
+  };
   const pushSection = (title: string, items: SoftwatchMovieItem[] | undefined) => {
     if (!Array.isArray(items) || items.length === 0) return;
-    const filtered = items.filter((it) => !isEpisodeDuplicate(it));
+    const filtered = items.filter((it) => !isEpisodeDuplicate(it)).map(resolveMergedMovie);
     if (filtered.length === 0) return;
     for (const it of filtered) {
       emittedMovieIds.add(String(it.id).trim());
@@ -872,17 +954,13 @@ export async function fetchSoftwatchBackupDashboard(
     });
   };
 
-  // 1. Primary curated dashboard rows first so Home & Latest stay fresh
+  // 1. Curated editorial rows first so Home & Latest stay fresh while using enriched real genres/years
   pushSection("Latest on Munowatch", raw.featured);
   pushSection("Latest Uploads", raw.latestUploads);
   pushSection("Most Liked", raw.popularMovies);
-  pushSection("Action", raw.actionMovies);
-  pushSection("Sci Fi", raw.sciFiMovies);
-  pushSection("Drama", raw.romanceDrama);
-  pushSection("Horror", raw.horrorThriller);
   pushSection("VJ Translated", raw.vjTranslated);
 
-  // 2. Bucket all additional movies from the full SoftWatch catalog index into their real genres/categories
+  // 2. Bucket all indexed movies by their real verified primary genre (never raw misclassified rows)
   const extraBuckets = new Map<string, SoftwatchMovieItem[]>();
   const addToBucket = (bucketName: string, movie: SoftwatchMovieItem) => {
     let list = extraBuckets.get(bucketName);
@@ -895,10 +973,8 @@ export async function fetchSoftwatchBackupDashboard(
 
   for (const [id, movie] of index.moviesById.entries()) {
     if (emittedMovieIds.has(id) || isEpisodeDuplicate(movie)) continue;
-    const rawGenres = (movie.genres ?? []).map((g) => g.trim()).filter(Boolean);
-    const primaryGenre =
-      rawGenres.find((g) => !/^featured$/i.test(g) && !/^series$/i.test(g)) ??
-      (movie.translator ? "VJ Translated" : "Movies");
+    const realGenres = extractRealSoftwatchGenres(movie.genres);
+    const primaryGenre = realGenres[0] ?? (movie.translator ? "VJ Translated" : "Movies");
     addToBucket(primaryGenre, movie);
   }
 
@@ -1069,6 +1145,7 @@ export async function fetchSoftwatchBackupMovie(
   let item: SoftwatchMovieItem | null = lookupInIndex(cachedIndex);
   if (item && normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl)) {
     const playUrl = normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl);
+    const realGenres = extractRealSoftwatchGenres(item.genres);
     return {
       id: String(item.id),
       title: (item.title ?? "").trim(),
@@ -1079,7 +1156,9 @@ export async function fetchSoftwatchBackupMovie(
       duration: item.durationMinutes ?? item.rawDuration ?? null,
       ...(item.size ? { size: item.size } : {}),
       playingurl: playUrl,
-      category_name: item.genres?.[0] ?? null,
+      category_name: realGenres[0] ?? null,
+      ...(realGenres.length > 0 ? { genres: realGenres } : {}),
+      ...(item.country?.trim() ? { country: item.country.trim() } : {}),
       release_year: item.releaseYear ?? null,
       type: "MOVIE",
       media_type: "MOVIE",
@@ -1109,7 +1188,7 @@ export async function fetchSoftwatchBackupMovie(
       if (res.ok && (res.headers.get("content-type") ?? "").toLowerCase().includes("json")) {
         const parsed = (await res.json()) as SoftwatchMovieItem;
         if (parsed && typeof parsed === "object" && parsed.id) {
-          item = parsed;
+          item = item ? mergeSoftwatchMovie(item, parsed) : parsed;
         }
       }
     } catch {
@@ -1120,6 +1199,7 @@ export async function fetchSoftwatchBackupMovie(
   if (!item) return null;
 
   const playUrl = normalizeBackupMediaUrl(item.playingurl ?? item.videoUrl, validateUrl);
+  const realGenres = extractRealSoftwatchGenres(item.genres);
   return {
     id: String(item.id),
     title: (item.title ?? "").trim(),
@@ -1130,7 +1210,9 @@ export async function fetchSoftwatchBackupMovie(
     duration: item.durationMinutes ?? item.rawDuration ?? null,
     ...(item.size ? { size: item.size } : {}),
     playingurl: playUrl,
-    category_name: item.genres?.[0] ?? null,
+    category_name: realGenres[0] ?? null,
+    ...(realGenres.length > 0 ? { genres: realGenres } : {}),
+    ...(item.country?.trim() ? { country: item.country.trim() } : {}),
     release_year: item.releaseYear ?? null,
     type: "MOVIE",
     media_type: "MOVIE",

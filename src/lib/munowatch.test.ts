@@ -797,7 +797,7 @@ describe("munowatch parsers & validators", () => {
     const prevKey = process.env["MUNOWATCH_API_KEY"];
     try {
       process.env["MUNOWATCH_API_KEY"] = "live-catalog-key";
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
 
       // First call fails with 503 — must NOT poison the cache for subsequent calls
       const fetchMock = vi
@@ -835,7 +835,7 @@ describe("munowatch parsers & validators", () => {
       expect(recovered.series[0]?.title).toBe("Squid Game");
       expect(fetchMock).toHaveBeenCalledTimes(4);
     } finally {
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
       if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
     }
@@ -995,8 +995,8 @@ describe("munowatch parsers & validators", () => {
       setSoftwatchBackupEnabledForTests(true);
       resetSoftwatchBackupForTests();
       resetStreamLinkCacheForTests();
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
-      catalogCache.invalidate("munowatch:live:series-detail:v1:12639");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
+      catalogCache.invalidate("munowatch:live:series-detail:v2:12639");
 
       const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
         const url = String(input);
@@ -1114,8 +1114,8 @@ describe("munowatch parsers & validators", () => {
         "https://munotek-vault.b-cdn.net/ugmvs/ug2/CRAW%20FINALMOVIE%202k.mp4",
       );
     } finally {
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
-      catalogCache.invalidate("munowatch:live:series-detail:v1:12639");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
+      catalogCache.invalidate("munowatch:live:series-detail:v2:12639");
       resetStreamLinkCacheForTests();
       resetSoftwatchBackupForTests();
       setSoftwatchBackupEnabledForTests(null);
@@ -1371,7 +1371,7 @@ describe("munowatch parsers & validators", () => {
       setSoftwatchBackupPrimaryModeForTests(true);
       resetSoftwatchBackupForTests();
       resetStreamLinkCacheForTests();
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
 
       // Simulate offline live SoftWatch so the bundled full catalog index + snapshot serves everything
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
@@ -1405,7 +1405,7 @@ describe("munowatch parsers & validators", () => {
       expect(epDetail!.series.title).toBe("Everybody Hates Chris");
       expect(epDetail!.series.episodes).toHaveLength(13);
     } finally {
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
       catalogCache.invalidatePrefix("munowatch:live:series-detail:");
       resetStreamLinkCacheForTests();
       resetSoftwatchBackupForTests();
@@ -1423,7 +1423,7 @@ describe("munowatch parsers & validators", () => {
       setSoftwatchBackupPrimaryModeForTests(true);
       resetSoftwatchBackupForTests();
       resetStreamLinkCacheForTests();
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
 
       vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("503", { status: 503 }));
 
@@ -1433,7 +1433,7 @@ describe("munowatch parsers & validators", () => {
       expect(catalog.series.filter((s) => s.episode_count > 1).length).toBeGreaterThanOrEqual(300);
     } finally {
       existsSpy.mockRestore();
-      catalogCache.invalidate("munowatch:live:dashboard:v2");
+      catalogCache.invalidate("munowatch:live:dashboard:v3");
       resetStreamLinkCacheForTests();
       resetSoftwatchBackupForTests();
       setSoftwatchBackupPrimaryModeForTests(null);
