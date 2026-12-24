@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLocalSupabaseClient } from "@/integrations/supabase/local-client";
 import {
   buildContentDisposition,
+  isOpenEndedStartRange,
   parseTotalBytesFromHeaders,
   resolveDownloadSource,
   sanitizeDownloadFilename,
+  shouldAttemptBrandedTranscode,
   signDownloadTicket,
   verifyDownloadTicket,
 } from "./download.server";
@@ -464,6 +466,7 @@ describe("Premium movie download authorization & helpers", () => {
       expect(res.headers.get("content-length")).toBe("4");
       expect(res.headers.get("x-accel-buffering")).toBe("no");
       expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("x-moviestream-branded")).toBe("0");
       expect(res.headers.get("accept-ranges")).toBe("bytes");
       const bytes = new Uint8Array(await res.arrayBuffer());
       expect(Array.from(bytes)).toEqual([0, 1, 2, 3]);
@@ -551,6 +554,38 @@ describe("Premium movie download authorization & helpers", () => {
       expect(deadRes).toMatchObject({ ok: false, reason: "source-unavailable" });
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("allows branded transcoding for open-ended Range: bytes=0- while excluding mid-file/chunked ranges, HEAD, and raw=1", () => {
+    expect(isOpenEndedStartRange(null)).toBe(true);
+    expect(isOpenEndedStartRange("bytes=0-")).toBe(true);
+    expect(isOpenEndedStartRange("  BYTES=0-  ")).toBe(true);
+    expect(isOpenEndedStartRange("bytes=0-4194303")).toBe(false);
+    expect(isOpenEndedStartRange("bytes=1024-")).toBe(false);
+
+    const origVitest = process.env["VITEST"];
+    const origVercel = process.env["VERCEL"];
+    const origDisable = process.env["DISABLE_BRANDED_DOWNLOADS"];
+    delete process.env["VITEST"];
+    delete process.env["VERCEL"];
+    delete process.env["DISABLE_BRANDED_DOWNLOADS"];
+    try {
+      const normalUrl = new URL("https://moviestream.local/api/download?ticket=ok&attachment=1");
+      const rawUrl = new URL("https://moviestream.local/api/download?ticket=ok&raw=1");
+      expect(shouldAttemptBrandedTranscode(normalUrl, "GET", null)).toBe(true);
+      expect(shouldAttemptBrandedTranscode(normalUrl, "GET", "bytes=0-")).toBe(true);
+      expect(shouldAttemptBrandedTranscode(normalUrl, "GET", "bytes=0-4194303")).toBe(false);
+      expect(shouldAttemptBrandedTranscode(normalUrl, "GET", "bytes=5000-")).toBe(false);
+      expect(shouldAttemptBrandedTranscode(normalUrl, "HEAD", null)).toBe(false);
+      expect(shouldAttemptBrandedTranscode(rawUrl, "GET", null)).toBe(false);
+    } finally {
+      if (origVitest === undefined) delete process.env["VITEST"];
+      else process.env["VITEST"] = origVitest;
+      if (origVercel === undefined) delete process.env["VERCEL"];
+      else process.env["VERCEL"] = origVercel;
+      if (origDisable === undefined) delete process.env["DISABLE_BRANDED_DOWNLOADS"];
+      else process.env["DISABLE_BRANDED_DOWNLOADS"] = origDisable;
     }
   });
 });

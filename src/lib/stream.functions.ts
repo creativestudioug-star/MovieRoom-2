@@ -1490,11 +1490,14 @@ export const getDownload = createServerFn({ method: "POST" })
       exp: Math.floor(Date.now() / 1000) + 60 * 60 * 6,
     });
 
+    const brandedMod = await import("./branded-download.server").catch(() => null);
+    const useBrandedProxy = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+
     return {
       ok: true,
       url: `/api/download?ticket=${encodeURIComponent(ticket)}&attachment=1`,
       filename: resolved.filename,
-      sizeBytes: resolved.sizeBytes,
-      resumable: true,
+      sizeBytes: useBrandedProxy ? null : resolved.sizeBytes,
+      resumable: !useBrandedProxy,
     };
   });

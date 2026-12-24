@@ -344,14 +344,20 @@ export const Route = createFileRoute("/api/mobile/download")({
           exp: Math.floor(Date.now() / 1000) + DOWNLOAD_TICKET_TTL_SECONDS,
         });
 
+        const brandedMod = await import("@/lib/branded-download.server").catch(() => null);
+        const useBrandedProxy = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+
         return mobileJson(
           {
             ok: true,
-            url: resolveMobileAssetUrl(`/api/download?ticket=${encodeURIComponent(ticket)}`, request),
-            resumable: true,
-            supportsRange: true,
+            url: resolveMobileAssetUrl(
+              `/api/download?ticket=${encodeURIComponent(ticket)}&attachment=1`,
+              request,
+            ),
+            resumable: !useBrandedProxy,
+            supportsRange: !useBrandedProxy,
             filename: resolved.filename,
-            sizeBytes: resolved.sizeBytes,
+            sizeBytes: useBrandedProxy ? null : resolved.sizeBytes,
             retryPolicy: {
               treatNetworkIoAsPaused: true,
               maxAutoRetries: 5,

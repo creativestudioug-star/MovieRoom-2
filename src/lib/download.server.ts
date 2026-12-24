@@ -1029,14 +1029,19 @@ async function fetchDirectDownloadWithRetry(
  * 2. Streams bytes with full Range / If-Range / ETag / Last-Modified / 416 support when `?proxy=1`
  *    is requested or the upstream serves bytes directly without a redirect.
  */
-function shouldAttemptBrandedTranscode(
+export function isOpenEndedStartRange(range: string | null): boolean {
+  if (!range) return true;
+  return /^bytes=0-\s*$/i.test(range.trim());
+}
+
+export function shouldAttemptBrandedTranscode(
   reqUrl: URL,
   reqMethod: "GET" | "HEAD",
   range: string | null,
 ): boolean {
   return (
     reqMethod === "GET" &&
-    !range &&
+    isOpenEndedStartRange(range) &&
     reqUrl.searchParams.get("raw") !== "1" &&
     typeof process !== "undefined" &&
     Boolean(process.versions?.node) &&
@@ -1107,23 +1112,27 @@ export async function serveDownloadRequest(
     ? sanitizeDownloadFilename(options.overrideFilename)
     : resolved.filename;
 
-  // Request raw uncompressed bytes from upstream so Content-Length matches the exact full MP4
-  // file size and never gets chunk-compressed or altered mid-stream.
-  const extraHeaders: Record<string, string> = {
-    "Accept-Encoding": "identity",
-  };
+  const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
   const range = request.headers.get("range");
   const ifRange = request.headers.get("if-range");
-  if (range) extraHeaders["Range"] = range;
-  if (ifRange) extraHeaders["If-Range"] = ifRange;
-
-  const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
   const allowBrandedNodeTranscode = shouldAttemptBrandedTranscode(reqUrl, reqMethod, range);
 
   const brandedMod = allowBrandedNodeTranscode
     ? await import("./branded-download.server").catch(() => null)
     : null;
   const wantsBrandedTranscode = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+
+  // Request raw uncompressed bytes from upstream so Content-Length matches the exact full MP4
+  // file size and never gets chunk-compressed or altered mid-stream.
+  // When FFmpeg logo branding is active, strip open-ended `Range: bytes=0-` headers so upstream
+  // replies with 200 OK instead of 206 Partial Content and branding is never bypassed.
+  const extraHeaders: Record<string, string> = {
+    "Accept-Encoding": "identity",
+  };
+  if (!wantsBrandedTranscode) {
+    if (range) extraHeaders["Range"] = range;
+    if (ifRange) extraHeaders["If-Range"] = ifRange;
+  }
 
   const munoMod = await import("./munowatch.server");
   const isMunoApiOrigin = munoMod.isMunowatchApiOriginUrl(resolved.upstreamUrl);
@@ -1318,6 +1327,7 @@ export async function serveDownloadRequest(
 
     // Burn the MovieStream top-right logo badge into full-file MP4 downloads when FFmpeg is
     // available on the server, falling back cleanly to the verified raw upstream stream if busy/failed.
+    let brandedFallbackReason: string | null = null;
     if (wantsBrandedTranscode && brandedMod && upstream.status === 200) {
       const finalMediaUrl =
         upstream.url && /^https?:\/\//i.test(upstream.url) ? upstream.url : activeUpstreamUrl;
@@ -1346,6 +1356,8 @@ export async function serveDownloadRequest(
           headers: brandedHeaders,
         });
       }
+      brandedFallbackReason = branded.reason;
+      console.warn("[Download] branded transcode fallback:", branded.reason);
     }
 
     const headers = new Headers();
@@ -1356,12 +1368,17 @@ export async function serveDownloadRequest(
     headers.set("Cache-Control", "private, no-store");
     headers.set("X-Accel-Buffering", "no");
     headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-MovieStream-Branded", "0");
+    if (brandedFallbackReason) {
+      const safeReason = brandedFallbackReason.replace(/[^a-z0-9_:-]/gi, "_").slice(0, 64);
+      if (safeReason) headers.set("X-MovieStream-Branded-Fallback", safeReason);
+    }
     for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
     if (
-      !range &&
+      isOpenEndedStartRange(range) &&
       upstream.status === 200 &&
       !headers.has("content-length") &&
       resolved.sizeBytes &&
@@ -1457,18 +1474,20 @@ export async function serveAxisDownloadRequest(
     }
 
     const filename = sanitizeDownloadFilename(payload.filename, streamRes.title || "moviestream-video");
-    const extraHeaders: Record<string, string> = { "Accept-Encoding": "identity" };
-    const range = request.headers.get("range");
-    const ifRange = request.headers.get("if-range");
-    if (range) extraHeaders["Range"] = range;
-    if (ifRange) extraHeaders["If-Range"] = ifRange;
     const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
     const reqUrl = new URL(request.url);
+    const range = request.headers.get("range");
+    const ifRange = request.headers.get("if-range");
     const allowBrandedNodeTranscode = shouldAttemptBrandedTranscode(reqUrl, reqMethod, range);
     const brandedMod = allowBrandedNodeTranscode
       ? await import("./branded-download.server").catch(() => null)
       : null;
     const wantsBrandedTranscode = Boolean(brandedMod?.canRunBrandedDownloadTranscode());
+    const extraHeaders: Record<string, string> = { "Accept-Encoding": "identity" };
+    if (!wantsBrandedTranscode) {
+      if (range) extraHeaders["Range"] = range;
+      if (ifRange) extraHeaders["If-Range"] = ifRange;
+    }
 
     const upstream = await fetchDirectDownloadWithRetry(targetUrl, extraHeaders, request.signal, reqMethod);
 
@@ -1502,6 +1521,7 @@ export async function serveAxisDownloadRequest(
 
     // Embed the MovieStream logo badge onto full-file MP4 downloads when FFmpeg is available,
     // falling back cleanly to the verified raw upstream MP4 if FFmpeg is busy or unavailable.
+    let brandedFallbackReason: string | null = null;
     if (wantsBrandedTranscode && brandedMod && upstream.status === 200) {
       const finalMediaUrl =
         upstream.url && /^https?:\/\//i.test(upstream.url) ? upstream.url : targetUrl;
@@ -1524,6 +1544,8 @@ export async function serveAxisDownloadRequest(
           headers: brandedHeaders,
         });
       }
+      brandedFallbackReason = branded.reason;
+      console.warn("[Download] axis branded transcode fallback:", branded.reason);
     }
 
     const headers = new Headers();
@@ -1533,12 +1555,17 @@ export async function serveAxisDownloadRequest(
     headers.set("Cache-Control", "private, no-store");
     headers.set("X-Accel-Buffering", "no");
     headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("X-MovieStream-Branded", "0");
+    if (brandedFallbackReason) {
+      const safeReason = brandedFallbackReason.replace(/[^a-z0-9_:-]/gi, "_").slice(0, 64);
+      if (safeReason) headers.set("X-MovieStream-Branded-Fallback", safeReason);
+    }
     for (const key of ["content-length", "content-range", "etag", "last-modified"]) {
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
     if (
-      !range &&
+      isOpenEndedStartRange(range) &&
       upstream.status === 200 &&
       !headers.has("content-length") &&
       chosen?.size_mb != null &&
