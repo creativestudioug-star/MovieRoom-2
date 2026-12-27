@@ -101,7 +101,7 @@ export function ActiveDownloadsTray() {
   return (
     <aside
       aria-label="Active downloads"
-      className="fixed right-4 bottom-4 z-50 w-[min(23rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-border/80 bg-surface/95 text-foreground shadow-2xl backdrop-blur-xl"
+      className="fixed right-4 bottom-20 z-50 w-[min(23rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-border/80 bg-surface/95 text-foreground shadow-2xl backdrop-blur-xl md:bottom-4"
     >
       <button
         type="button"

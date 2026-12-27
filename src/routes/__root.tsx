@@ -18,6 +18,7 @@ import { MiniPlayerProvider, useMiniPlayer } from "@/hooks/use-mini-player";
 import { WatchHistorySyncBridge } from "@/hooks/use-watch-history";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
+import { MobileBottomNav } from "@/components/ms/MobileBottomNav";
 import { supabase } from "@/integrations/supabase/client";
 
 const LazyFloatingMiniPlayer = lazy(() =>
@@ -425,6 +426,18 @@ function RootComponent() {
   }, []);
 
   const bare = isBareChromePath(pathname) || isBareChromePath(activePathname);
+  const isAdminRoute =
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    activePathname === "/admin" ||
+    activePathname.startsWith("/admin/");
+  const isMaintenanceRoute =
+    pathname === "/maintenance" ||
+    pathname.startsWith("/maintenance/") ||
+    activePathname === "/maintenance" ||
+    activePathname.startsWith("/maintenance/");
+  const hideSiteChrome = bare || isAdminRoute;
+  const showMobileBottomNav = !hideSiteChrome && !isMaintenanceRoute;
 
   useEffect(() => {
     if (typeof document !== "undefined" && !document.querySelector('link[data-ms-fonts="1"]')) {
@@ -497,13 +510,18 @@ function RootComponent() {
         <MiniPlayerProvider>
           <NavigationProgressBar />
           <MaintenanceWatcher pathname={pathname} />
-          {!bare && <SiteHeader />}
+          {!hideSiteChrome && <SiteHeader />}
           <main className="min-h-screen w-full overflow-x-clip">
             {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
             <Outlet />
           </main>
-          {!bare && <SiteFooter />}
-          {!bare && <AuthenticatedPopups />}
+          {!hideSiteChrome && (
+            <div className={showMobileBottomNav ? "pb-[calc(68px+env(safe-area-inset-bottom))] md:pb-0" : ""}>
+              <SiteFooter />
+            </div>
+          )}
+          {showMobileBottomNav && <MobileBottomNav />}
+          {!hideSiteChrome && <AuthenticatedPopups />}
           <MiniPlayerHost />
           <Toaster richColors position="top-center" />
         </MiniPlayerProvider>

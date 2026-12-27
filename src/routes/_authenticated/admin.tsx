@@ -140,12 +140,12 @@ const NavLinks = memo(function NavLinks({
           title={n.label}
           activeOptions={{ exact: "exact" in n }}
           className={cn(
-            "flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+            "flex min-h-[42px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground/75 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground",
             collapsed && "justify-center px-0",
           )}
           activeProps={{ className: "bg-sidebar-accent text-sidebar-foreground font-semibold" }}
         >
-          <n.icon className="size-4 shrink-0" /> {!collapsed && n.label}
+          <n.icon className="size-4 shrink-0" /> {!collapsed && <span className="truncate">{n.label}</span>}
         </Link>
       ))}
     </nav>
@@ -183,7 +183,7 @@ function AdminLayout() {
   }, [handleMfaRefresh]);
 
   return (
-    <div className="flex min-h-[100dvh] w-full overflow-x-clip">
+    <div className="flex min-h-[100dvh] w-full overflow-x-clip bg-background">
       <aside
         className={cn(
           "sticky top-0 hidden h-[100dvh] shrink-0 flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain border-r border-sidebar-border bg-sidebar p-4 transition-[width] md:flex",
@@ -244,23 +244,44 @@ function AdminLayout() {
         </div>
       </aside>
       <div className="min-w-0 flex-1 overflow-x-clip">
-        <div className="sticky top-0 z-30 flex items-center gap-3 border-b border-border bg-background/95 px-3 py-2.5 backdrop-blur md:hidden">
-          <button
-            onClick={() => setOpen(true)}
-            aria-label="Open admin menu"
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-md hover:bg-accent"
-          >
-            <Menu className="size-5" />
-          </button>
-          <Logo />
-        </div>
+        <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-2 border-b border-border bg-background/95 px-3 backdrop-blur-md md:hidden">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              aria-label="Open admin menu"
+              className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-surface text-foreground transition-colors hover:bg-accent active:scale-95"
+            >
+              <Menu className="size-5" />
+            </button>
+            <Logo className="min-w-0 shrink" />
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded-md bg-primary/15 px-2 py-1 text-[10px] font-semibold tracking-wider text-primary uppercase">
+              Admin
+            </span>
+            <Link
+              to="/"
+              aria-label="Back to site"
+              title="Back to site"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-surface text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <Home className="size-4" />
+            </Link>
+          </div>
+        </header>
         <Sheet open={open} onOpenChange={setOpen}>
           <SheetContent
             side="left"
-            className="w-72 max-w-[85vw] overflow-y-auto overflow-x-hidden overscroll-y-contain bg-sidebar p-4"
+            className="w-72 max-w-[85vw] overflow-y-auto overflow-x-hidden overscroll-y-contain bg-sidebar p-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
           >
             <SheetTitle className="sr-only">Admin menu</SheetTitle>
-            <Logo className="mb-6 px-2" />
+            <div className="mb-5 flex items-center gap-2 px-1 pt-1">
+              <Logo className="min-w-0" />
+              <span className="rounded-md bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-primary uppercase">
+                Admin
+              </span>
+            </div>
             <NavLinks onPick={handleCloseSheet} />
             {adminSession.mfaSupported && !adminSession.mfaRequired && (
               <button
@@ -270,7 +291,7 @@ function AdminLayout() {
                   setMfaSetupOpen(true);
                 }}
                 className={cn(
-                  "mt-3 flex min-h-[40px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-sidebar-accent",
+                  "mt-3 flex min-h-[42px] w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-sidebar-accent",
                   adminSession.hasVerifiedMfa ? "text-success" : "text-warning",
                 )}
               >
@@ -281,13 +302,13 @@ function AdminLayout() {
             <Link
               to="/"
               onClick={handleCloseSheet}
-              className="mt-2 flex min-h-[40px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
+              className="mt-2 flex min-h-[42px] items-center gap-3 rounded-lg px-3 py-2 text-sm text-muted-foreground hover:text-foreground"
             >
               <Home className="size-4 shrink-0" /> Back to site
             </Link>
           </SheetContent>
         </Sheet>
-        <div className="p-3 sm:p-4 md:p-8">
+        <div className="w-full min-w-0 p-3 pb-8 sm:p-4 md:p-8">
           {adminSession.mfaRequired ? (
             <Suspense fallback={<Spinner />}>
               <AdminMfaGate

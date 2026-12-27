@@ -105,17 +105,17 @@ function Overview() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <h1 className="text-3xl sm:text-5xl">Overview</h1>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button asChild size="sm" variant="secondary" className="shrink-0">
+      <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
+        <h1 className="text-3xl leading-tight sm:text-5xl">Overview</h1>
+        <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-2.5">
+          <Button asChild size="sm" variant="secondary" className="min-w-0 flex-1 shrink-0 sm:flex-none">
             <Link to="/admin/api">
-              <Code2 className="size-3.5 text-primary" /> Developer API
+              <Code2 className="size-3.5 shrink-0 text-primary" /> Developer API
             </Link>
           </Button>
-          <Button asChild size="sm" variant="secondary" className="shrink-0">
+          <Button asChild size="sm" variant="secondary" className="min-w-0 flex-1 shrink-0 sm:flex-none">
             <Link to="/admin/security">
-              <ShieldAlert className="size-3.5 text-primary" /> Security Events
+              <ShieldAlert className="size-3.5 shrink-0 text-primary" /> Security Events
             </Link>
           </Button>
           {munoAnalytics && (
