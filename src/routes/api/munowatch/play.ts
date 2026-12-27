@@ -36,7 +36,7 @@ async function verifyCachedPaidEntitlement(userId: string): Promise<boolean> {
   }
   paidEntitlementCache.set(userId, {
     allowed: verification.hasUnlimitedAccess,
-    expiresAtMs: now + 30_000,
+    expiresAtMs: now + 60_000,
   });
   return verification.hasUnlimitedAccess;
 }
@@ -209,7 +209,7 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
     typeof payload.iat === "number" &&
     Number.isFinite(payload.iat) &&
     nowSec - payload.iat >= -5 &&
-    nowSec - payload.iat <= 60;
+    nowSec - payload.iat <= 120;
 
   const authStartedAt = Date.now();
   const entitlementPromise = isFreshSignedPaidTicket
@@ -286,10 +286,21 @@ async function handleMunowatchPlay(request: Request): Promise<Response> {
 
   let isHlsPlaylist = /\.m3u8($|\?)/i.test(upstreamUrl);
   const reqMethod: "GET" | "HEAD" = request.method === "HEAD" ? "HEAD" : "GET";
+  const isVercelRuntime =
+    typeof process !== "undefined" && Boolean(process.env) && process.env["VERCEL"] === "1";
   const buildExtraHeaders = (hls: boolean): Record<string, string> => {
     const h: Record<string, string> = {};
     if (!hls && payload.kind !== "channel") {
-      h["Range"] = boundMunowatchProxyRange(request.headers.get("range"));
+      const rawRange = request.headers.get("range")?.trim() ?? "";
+      // For paid users on streaming runtimes (Node / Cloudflare Workers), keep the byte-0 fast
+      // probe bounded so EOF-moov MP4s jump immediately, but pass open-ended non-zero streaming
+      // reads (`bytes=START-`) straight through to eliminate 100–300 stop-and-wait HTTP 206 stalls.
+      const openNonZero = /^bytes=(\d+)-$/i.exec(rawRange);
+      const isPaidUnboundedStream =
+        !payload.isFreePreview &&
+        !isVercelRuntime &&
+        Boolean(openNonZero?.[1] && Number(openNonZero[1]) > 0);
+      h["Range"] = isPaidUnboundedStream ? rawRange : boundMunowatchProxyRange(rawRange);
       const ifRange = request.headers.get("if-range");
       if (ifRange) h["If-Range"] = ifRange;
     }

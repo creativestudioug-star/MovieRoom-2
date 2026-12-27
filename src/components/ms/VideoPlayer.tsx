@@ -1236,7 +1236,7 @@ export function VideoPlayer({
             "startup_timeout",
             "Stream took too long to deliver video metadata.",
           );
-        }, 10_000);
+        }, activelyDownloading && !isHls ? 16_000 : 10_000);
         return;
       }
       handleStartupTimeout(

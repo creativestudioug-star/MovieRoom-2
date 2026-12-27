@@ -164,7 +164,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       meta: [
         { charSet: "utf-8" },
         { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
-        { name: "referrer", content: "strict-origin-when-cross-origin" },
+        { name: "referrer", content: "no-referrer" },
         {
           httpEquiv: "Content-Security-Policy",
           content: "base-uri 'self'; object-src 'none';",
