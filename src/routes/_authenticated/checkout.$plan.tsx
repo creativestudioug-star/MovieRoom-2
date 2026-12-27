@@ -121,37 +121,49 @@ function Checkout() {
   }
 
   return (
-    <div className="mx-auto grid max-w-4xl gap-5 px-4 pb-10 pt-22 sm:gap-6 sm:pt-24 md:grid-cols-[1fr_1.2fr] md:pt-28">
-      <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 sm:p-6">
-        <p className="text-xs uppercase tracking-widest text-muted-foreground">Your plan</p>
-        <h1 className="mt-2 text-3xl sm:text-4xl">{plan.name} plan</h1>
-        <div className="mt-3 flex flex-wrap items-baseline gap-2.5 sm:mt-4">
-          <p className="font-display text-4xl sm:text-5xl">{formatUGX(effectiveAmountUgx)}</p>
-          {activeDiscount && (
-            <span className="text-sm text-muted-foreground line-through">{formatUGX(plan.price_ugx)}</span>
-          )}
-        </div>
-        {activeDiscount && (
-          <p className="mt-1.5 inline-flex items-center gap-1.5 rounded-md bg-primary/15 px-2.5 py-1 text-xs font-semibold text-primary">
-            <Ticket className="size-3.5" />
-            {activeDiscount.promoCode} · {activeDiscount.discountPercentage}% discount applied
-          </p>
-        )}
-        <p className="mt-1 text-sm text-muted-foreground">{plan.duration_days} days of access</p>
-        <ul className="mt-5 space-y-2 text-sm text-muted-foreground sm:mt-6">{plan.features.map((f) => <li key={f}>• {f}</li>)}</ul>
-        <Link to="/plans" className="mt-5 inline-block text-sm text-primary hover:underline sm:mt-6">Change plan</Link>
-      </div>
-
-      <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 sm:p-6">
+    <div className="mx-auto max-w-md px-4 pb-10 pt-22 sm:pt-24 md:pt-28">
+      <div className="min-w-0 rounded-2xl border border-border bg-surface p-5 shadow-card sm:p-6">
         {phase.kind === "form" && (
           <form onSubmit={pay} className="space-y-5">
-            <div className="flex items-center gap-3"><Smartphone className="size-6 shrink-0 text-primary" /><h2 className="text-2xl sm:text-3xl">Pay with Mobile Money</h2></div>
-            <p className="text-sm text-muted-foreground">MTN and Airtel Uganda supported. You'll get a prompt on your phone to approve the payment.</p>
+            <div className="flex items-center gap-3">
+              <Smartphone className="size-6 shrink-0 text-primary" />
+              <h1 className="text-2xl sm:text-3xl">Mobile Money Checkout</h1>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Enter your MTN or Airtel number to receive a payment prompt on your phone.
+            </p>
             <div className="space-y-1.5">
               <Label htmlFor="phone">Mobile money number</Label>
-              <Input id="phone" type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="0772 123456" className="h-11 bg-background text-base sm:text-sm" />
+              <Input
+                id="phone"
+                type="tel"
+                required
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="0772 123456"
+                className="h-12 bg-background text-base"
+              />
             </div>
-            <div className="flex items-center justify-between gap-2 rounded-lg bg-muted p-4 text-sm"><span>Total</span><span className="font-bold">{formatUGX(effectiveAmountUgx)}</span></div>
+            <div className="rounded-lg bg-muted p-4 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="font-medium text-foreground">{plan.name}</span>
+                  <span className="ml-1.5 text-xs text-muted-foreground">({plan.duration_days} days)</span>
+                </div>
+                <div className="flex items-baseline gap-2 shrink-0">
+                  {activeDiscount && (
+                    <span className="text-xs text-muted-foreground line-through">{formatUGX(plan.price_ugx)}</span>
+                  )}
+                  <span className="font-bold text-foreground">{formatUGX(effectiveAmountUgx)}</span>
+                </div>
+              </div>
+              {activeDiscount && (
+                <p className="mt-2 inline-flex items-center gap-1.5 rounded bg-primary/15 px-2 py-0.5 text-xs font-semibold text-primary">
+                  <Ticket className="size-3" />
+                  {activeDiscount.promoCode} · {activeDiscount.discountPercentage}% off
+                </p>
+              )}
+            </div>
             <Button type="submit" variant="hero" size="xl" className="w-full" disabled={busy}>
               {busy ? <><Loader2 className="animate-spin" /> Starting…</> : `Pay ${formatUGX(effectiveAmountUgx)}`}
             </Button>
