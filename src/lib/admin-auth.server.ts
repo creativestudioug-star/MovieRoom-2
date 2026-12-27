@@ -1,6 +1,7 @@
 // Centralized server-side Admin RBAC, MFA (AAL2) enforcement, and privileged action audit logging.
 // SECURITY: Never import in client/browser code. Always runs server-side after requireSupabaseAuth.
 
+import crypto from "node:crypto";
 import { getRequest } from "@tanstack/react-start/server";
 import { getServerEnv, redactSecretsFromText } from "./env.server";
 import { logSecurityEvent } from "./security-log.server";
@@ -225,6 +226,26 @@ export async function requireAdminAccess(
       "MFA_REQUIRED: Multi-factor authentication verification is required for admin actions.",
     );
   }
+  if (
+    !options?.allowMfaSetup &&
+    req &&
+    status.isAdmin &&
+    status.mfaSupported &&
+    (status.hasVerifiedMfa || status.mfaPolicyEnforced) &&
+    !verifyAdminPanelUnlockCookie(req, ctx.userId)
+  ) {
+    logSecurityEvent({
+      event: "admin.mfa_required",
+      severity: "warn",
+      request: req,
+      userId: ctx.userId,
+      statusCode: 403,
+      reason: "admin_panel_unlock_required",
+    });
+    throw new Error(
+      "MFA_REQUIRED: Please enter your authenticator code to access the admin panel.",
+    );
+  }
   return status;
 }
 
@@ -337,6 +358,130 @@ export function hasRecentEmailOtpAmr(
     }
   }
   return false;
+}
+
+/**
+ * Verifies that a cryptographically verified Supabase JWT `amr` claim contains a fresh
+ * TOTP authenticator verification proof (within `maxAgeSec`, default 5 minutes).
+ */
+export function hasRecentTotpAmr(
+  amr: unknown,
+  nowSec = Math.floor(Date.now() / 1000),
+  maxAgeSec = 300,
+): boolean {
+  if (!Array.isArray(amr)) return false;
+  for (const entry of amr) {
+    if (!entry || typeof entry !== "object") continue;
+    const method = (entry as { method?: unknown }).method;
+    const timestamp = (entry as { timestamp?: unknown }).timestamp;
+    if (
+      method === "totp" &&
+      typeof timestamp === "number" &&
+      Number.isFinite(timestamp) &&
+      timestamp <= nowSec + 60 &&
+      nowSec - timestamp <= maxAgeSec
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const ADMIN_PANEL_UNLOCK_COOKIE_NAME = "ms_admin_panel_unlock";
+const ADMIN_PANEL_UNLOCK_TTL_SECONDS = 3600;
+let ephemeralPanelCookieSecret: string | null = null;
+
+function getAdminPanelCookieSigningSecret(): string {
+  const configured =
+    getServerEnv("PLAYBACK_TICKET_SECRET") ||
+    getServerEnv("CRON_SECRET") ||
+    getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (configured) {
+    return crypto.createHash("sha256").update(`ms-admin-panel-unlock:${configured}`).digest("hex");
+  }
+  if (!ephemeralPanelCookieSecret) {
+    ephemeralPanelCookieSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return ephemeralPanelCookieSecret;
+}
+
+function isSecurePanelRequest(request: Request): boolean {
+  if (request.url.startsWith("https://")) return true;
+  const proto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  return proto === "https";
+}
+
+function signAdminPanelUnlockToken(userId: string, expSec: number): string {
+  const payload = `v1.${userId}.${expSec}`;
+  const sig = crypto
+    .createHmac("sha256", getAdminPanelCookieSigningSecret())
+    .update(payload)
+    .digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+function readPanelCookieValue(request: Request, cookieName: string): string | null {
+  const cookieHeader = request.headers.get("cookie");
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === cookieName) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return null;
+}
+
+export function createAdminPanelUnlockCookieHeader(userId: string, request: Request): string {
+  const expSec = Math.floor(Date.now() / 1000) + ADMIN_PANEL_UNLOCK_TTL_SECONDS;
+  const token = signAdminPanelUnlockToken(userId, expSec);
+  const secure = isSecurePanelRequest(request);
+  return [
+    `${ADMIN_PANEL_UNLOCK_COOKIE_NAME}=${token}`,
+    "Path=/",
+    "HttpOnly",
+    `Max-Age=${ADMIN_PANEL_UNLOCK_TTL_SECONDS}`,
+    secure ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
+  ].join("; ");
+}
+
+export function clearAdminPanelUnlockCookieHeader(request: Request): string {
+  const secure = isSecurePanelRequest(request);
+  return [
+    `${ADMIN_PANEL_UNLOCK_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    secure ? "SameSite=None; Secure; Partitioned" : "SameSite=Lax",
+  ].join("; ");
+}
+
+export function verifyAdminPanelUnlockCookie(
+  request: Request,
+  expectedUserId: string,
+  nowMs = Date.now(),
+): boolean {
+  const raw = readPanelCookieValue(request, ADMIN_PANEL_UNLOCK_COOKIE_NAME);
+  if (!raw) return false;
+  const parts = raw.split(".");
+  if (parts.length !== 4) return false;
+  const [ver, userId, expStr, providedSig] = parts;
+  if (ver !== "v1" || !userId || userId !== expectedUserId || !expStr || !providedSig) {
+    return false;
+  }
+  const expSec = Number.parseInt(expStr, 10);
+  if (!Number.isFinite(expSec) || expSec * 1000 <= nowMs) return false;
+  const expectedSig = signAdminPanelUnlockToken(userId, expSec).split(".")[3] ?? "";
+  try {
+    const a = Buffer.from(providedSig, "utf8");
+    const b = Buffer.from(expectedSig, "utf8");
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
 }
 
 /**

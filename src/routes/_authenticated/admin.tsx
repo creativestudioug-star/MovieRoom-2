@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
-import { lazy, memo, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   Clapperboard,
@@ -30,7 +30,6 @@ import { cn } from "@/lib/utils";
 import { verifyAdminSessionFn } from "@/lib/admin.functions";
 import {
   clearCachedAdminSession,
-  getCachedAdminSession,
   setCachedAdminSession,
   type AdminSessionResult,
 } from "@/lib/admin-session-cache";
@@ -51,18 +50,13 @@ export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async ({ context }) => {
     try {
       const currentUserId = context.userId;
-      let adminSession: AdminSessionResult;
-      const cached = getCachedAdminSession(currentUserId);
-
-      if (cached) {
-        adminSession = cached;
+      const adminSession: AdminSessionResult = await verifyAdminSessionFn({
+        data: { fresh: true },
+      });
+      if (adminSession.isAdmin) {
+        setCachedAdminSession(currentUserId, adminSession);
       } else {
-        adminSession = await verifyAdminSessionFn();
-        if (adminSession.isAdmin) {
-          setCachedAdminSession(currentUserId, adminSession);
-        } else {
-          clearCachedAdminSession();
-        }
+        clearCachedAdminSession();
       }
 
       if (!adminSession.isAdmin) {
@@ -146,6 +140,14 @@ function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false);
   const [open, setOpen] = useState(false);
   const [mfaSetupOpen, setMfaSetupOpen] = useState(false);
+  const [panelUnlocked, setPanelUnlocked] = useState(false);
+  const unlockedRef = useRef(false);
+  const lockAbortRef = useRef<AbortController | null>(null);
+
+  const requiresCodeChallenge =
+    adminSession.mfaSupported &&
+    (adminSession.mfaRequired ||
+      ((adminSession.hasVerifiedMfa || adminSession.mfaPolicyEnforced) && !panelUnlocked));
 
   const handleCloseSheet = useCallback(() => setOpen(false), []);
 
@@ -165,8 +167,53 @@ function AdminLayout() {
     return () => window.removeEventListener("ms-admin-mfa-changed", onMfaChanged);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    unlockedRef.current = false;
+    const ac = new AbortController();
+    lockAbortRef.current = ac;
+    clearCachedAdminSession();
+    void fetch("/api/admin/panel-lock", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "lock" }),
+      signal: ac.signal,
+    }).catch(() => {});
+
+    const sendLockBeacon = () => {
+      clearCachedAdminSession();
+      const body = JSON.stringify({ action: "lock" });
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        const sent = navigator.sendBeacon(
+          "/api/admin/panel-lock",
+          new Blob([body], { type: "application/json" }),
+        );
+        if (sent) return;
+      }
+      void fetch("/api/admin/panel-lock", {
+        method: "POST",
+        credentials: "include",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body,
+      }).catch(() => {});
+    };
+
+    window.addEventListener("pagehide", sendLockBeacon);
+    return () => {
+      ac.abort();
+      if (lockAbortRef.current === ac) lockAbortRef.current = null;
+      window.removeEventListener("pagehide", sendLockBeacon);
+      sendLockBeacon();
+    };
+  }, []);
+
   const handleMfaComplete = useCallback(async () => {
+    unlockedRef.current = true;
+    lockAbortRef.current?.abort();
     setMfaSetupOpen(false);
+    setPanelUnlocked(true);
     await handleMfaRefresh();
   }, [handleMfaRefresh]);
 
@@ -199,7 +246,7 @@ function AdminLayout() {
         </div>
         <NavLinks collapsed={collapsed} />
         <div className="mt-auto shrink-0 space-y-1 pt-3">
-          {adminSession.mfaSupported && !adminSession.mfaRequired && (
+          {adminSession.mfaSupported && !requiresCodeChallenge && (
             <button
               type="button"
               onClick={() => setMfaSetupOpen(true)}
@@ -271,7 +318,7 @@ function AdminLayout() {
               </span>
             </div>
             <NavLinks onPick={handleCloseSheet} />
-            {adminSession.mfaSupported && !adminSession.mfaRequired && (
+            {adminSession.mfaSupported && !requiresCodeChallenge && (
               <button
                 type="button"
                 onClick={() => {
@@ -297,7 +344,7 @@ function AdminLayout() {
           </SheetContent>
         </Sheet>
         <div className="w-full min-w-0 p-3 pb-8 sm:p-4 md:p-8">
-          {adminSession.mfaRequired ? (
+          {requiresCodeChallenge ? (
             <Suspense fallback={<Spinner />}>
               <AdminMfaGate
                 hasVerifiedMfa={adminSession.hasVerifiedMfa}

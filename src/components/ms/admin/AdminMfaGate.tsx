@@ -236,7 +236,25 @@ export function AdminMfaGate({
       }
 
       // Refresh session so the newly elevated AAL2 JWT is sent on subsequent server function calls
-      await supabase.auth.refreshSession();
+      const refreshed = await supabase.auth.refreshSession();
+      const freshToken =
+        refreshed.data?.session?.access_token ??
+        verifyRes.data?.access_token ??
+        accessToken;
+
+      const unlockRes = await fetch("/api/admin/panel-lock", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          ...(freshToken ? { Authorization: `Bearer ${freshToken}` } : {}),
+        },
+        body: JSON.stringify({ action: "unlock" }),
+      });
+      if (!unlockRes.ok) {
+        const body = (await unlockRes.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error || "Could not unlock admin panel. Please try again.");
+      }
 
       if (mode === "enroll") {
         setQrCode(null);
