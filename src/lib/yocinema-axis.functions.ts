@@ -609,7 +609,8 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         return {
           ok: false,
           reason: "not-available",
-          message: "No playable source is available for this title right now.",
+          message:
+            "This Originals title has no video link from our upstream provider right now. Please try again shortly or switch to Translated Movies.",
         };
       }
 

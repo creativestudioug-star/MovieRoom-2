@@ -430,7 +430,11 @@ export function sanitizeServerError(
       ? error.message
       : typeof error === "string"
         ? error
-        : fallback;
+        : error &&
+            typeof error === "object" &&
+            typeof (error as { message?: unknown }).message === "string"
+          ? (error as { message: string }).message
+          : fallback;
   const cleaned = redactSecretsFromText(raw, env).trim();
   return cleaned || fallback;
 }

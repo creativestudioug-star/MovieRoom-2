@@ -45,8 +45,9 @@ CREATE POLICY "Admins manage whatsapp welcome settings"
   ON public.whatsapp_welcome_settings
   FOR ALL
   TO authenticated
-  USING (public.has_role(auth.uid(), 'admin'))
-  WITH CHECK (public.has_role(auth.uid(), 'admin'));
+  USING (public.has_role(auth.uid(), 'admin'::public.app_role))
+  WITH CHECK (public.has_role(auth.uid(), 'admin'::public.app_role));
+NOTIFY pgrst, 'reload schema';
 `;
 
 export type WhatsAppWelcomeSettings = {
@@ -88,7 +89,9 @@ export type ReawapSendResult =
     };
 
 let cachedSettings: { value: WhatsAppWelcomeSettings; expiresAt: number } | null = null;
-let bootstrapAttempted = false;
+let bootstrapAttemptedAt = 0;
+let bootstrapSucceeded = false;
+const BOOTSTRAP_RETRY_COOLDOWN_MS = 30_000;
 const recentlySentUserIds = new Set<string>();
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
@@ -251,14 +254,104 @@ function normalizeSettingsRecord(
 }
 
 async function tryAutoBootstrapTable(): Promise<boolean> {
-  if (bootstrapAttempted) return false;
-  bootstrapAttempted = true;
+  if (bootstrapSucceeded) return true;
+  if (Date.now() - bootstrapAttemptedAt < BOOTSTRAP_RETRY_COOLDOWN_MS) return false;
+  bootstrapAttemptedAt = Date.now();
   if (!getResolvedDatabaseUrl()) return false;
   try {
-    await executeDatabaseSql(WHATSAPP_WELCOME_SETUP_SQL);
-    return true;
+    const res = await executeDatabaseSql(WHATSAPP_WELCOME_SETUP_SQL);
+    if (res.ok) {
+      bootstrapSucceeded = true;
+      return true;
+    }
+    return false;
   } catch {
     return false;
+  }
+}
+
+async function readSettingsDirectSql(): Promise<Record<string, unknown> | null> {
+  const dbUrl = getResolvedDatabaseUrl();
+  if (!dbUrl) return null;
+  const { default: postgres } = await import("postgres");
+  const isLocal = /^postgres(?:ql)?:\/\/[^/]*@(?:localhost|127\.0\.0\.1|::1)(?:[:/]|$)/i.test(
+    dbUrl,
+  );
+  const sql = postgres(dbUrl, {
+    prepare: false,
+    max: 1,
+    connect_timeout: 8,
+    idle_timeout: 5,
+    ssl: isLocal ? false : "require",
+  });
+  try {
+    const rows = await sql<Array<Record<string, unknown>>>`
+      SELECT id, enabled, welcome_message, api_base_url, updated_at, updated_by
+      FROM public.whatsapp_welcome_settings
+      WHERE id = 'global'
+      LIMIT 1
+    `;
+    const row = rows[0] ?? null;
+    if (!row) return null;
+    return {
+      ...row,
+      updated_at:
+        row["updated_at"] instanceof Date ? row["updated_at"].toISOString() : row["updated_at"],
+    };
+  } finally {
+    await sql.end({ timeout: 2 }).catch(() => {});
+  }
+}
+
+async function upsertSettingsDirectSql(payload: {
+  enabled: boolean;
+  welcome_message: string;
+  api_base_url: string;
+  updated_at: string;
+  updated_by: string | null;
+}): Promise<boolean> {
+  const dbUrl = getResolvedDatabaseUrl();
+  if (!dbUrl) return false;
+  const { default: postgres } = await import("postgres");
+  const isLocal = /^postgres(?:ql)?:\/\/[^/]*@(?:localhost|127\.0\.0\.1|::1)(?:[:/]|$)/i.test(
+    dbUrl,
+  );
+  const sql = postgres(dbUrl, {
+    prepare: false,
+    max: 1,
+    connect_timeout: 8,
+    idle_timeout: 5,
+    ssl: isLocal ? false : "require",
+  });
+  try {
+    await sql`
+      INSERT INTO public.whatsapp_welcome_settings (
+        id,
+        enabled,
+        welcome_message,
+        api_base_url,
+        updated_at,
+        updated_by
+      )
+      VALUES (
+        'global',
+        ${payload.enabled},
+        ${payload.welcome_message},
+        ${payload.api_base_url},
+        ${payload.updated_at}::timestamptz,
+        ${payload.updated_by}::uuid
+      )
+      ON CONFLICT (id) DO UPDATE SET
+        enabled = EXCLUDED.enabled,
+        welcome_message = EXCLUDED.welcome_message,
+        api_base_url = EXCLUDED.api_base_url,
+        updated_at = EXCLUDED.updated_at,
+        updated_by = EXCLUDED.updated_by
+    `;
+    await sql.unsafe("NOTIFY pgrst, 'reload schema';").catch(() => {});
+    return true;
+  } finally {
+    await sql.end({ timeout: 2 }).catch(() => {});
   }
 }
 
@@ -268,7 +361,8 @@ export function clearWhatsAppWelcomeCache(): void {
 
 export function resetWhatsAppWelcomeStateForTests(): void {
   cachedSettings = null;
-  bootstrapAttempted = false;
+  bootstrapAttemptedAt = 0;
+  bootstrapSucceeded = false;
   recentlySentUserIds.clear();
 }
 
@@ -309,6 +403,17 @@ export async function getWhatsAppWelcomeSettings(options?: {
     }
 
     if (isMissingTableError(primaryRes.error)) {
+      if (!options?.admin) {
+        const directRow = await readSettingsDirectSql().catch(() => null);
+        if (directRow) {
+          const normalized = normalizeSettingsRecord(directRow, "whatsapp_welcome_settings");
+          if (!bypass) {
+            cachedSettings = { value: normalized, expiresAt: Date.now() + SETTINGS_CACHE_TTL_MS };
+          }
+          return normalized;
+        }
+      }
+
       const fallbackRes = await db
         .from("munowatch_sync_logs")
         .select("stats_snapshot, started_at")
@@ -403,19 +508,45 @@ export async function updateWhatsAppWelcomeSettings(input: {
 
   if (upsertRes.error) {
     if (!isMissingTableError(upsertRes.error)) {
-      throw new Error(sanitizeServerError(upsertRes.error));
+      throw new Error(sanitizeServerError(upsertRes.error, "Could not save welcome message settings."));
     }
-    const fallbackInsert = await db.from("munowatch_sync_logs").insert({
-      trigger_type: FALLBACK_LOG_TRIGGER,
-      status: "completed",
-      started_at: nowIso,
-      finished_at: nowIso,
-      stats_snapshot: payload,
-    });
-    if (fallbackInsert.error) {
-      throw new Error(sanitizeServerError(fallbackInsert.error));
+
+    // PostgREST schema cache may still be reloading after auto-bootstrap — write directly via Postgres.
+    let savedDirect = false;
+    let directError: unknown = null;
+    if (!input.admin && getResolvedDatabaseUrl()) {
+      try {
+        await tryAutoBootstrapTable();
+        savedDirect = await upsertSettingsDirectSql({
+          enabled: nextEnabled,
+          welcome_message: nextMessage,
+          api_base_url: nextBaseUrl,
+          updated_at: nowIso,
+          updated_by: input.updatedBy ?? null,
+        });
+      } catch (err) {
+        directError = err;
+      }
     }
-    storageBackend = "fallback_log";
+
+    if (!savedDirect) {
+      const fallbackInsert = await db.from("munowatch_sync_logs").insert({
+        trigger_type: FALLBACK_LOG_TRIGGER,
+        status: "completed",
+        started_at: nowIso,
+        finished_at: nowIso,
+        stats_snapshot: payload,
+      });
+      if (fallbackInsert.error) {
+        throw new Error(
+          sanitizeServerError(
+            directError ?? upsertRes.error ?? fallbackInsert.error,
+            "Could not save welcome message settings. Please run the whatsapp_welcome_settings SQL migration.",
+          ),
+        );
+      }
+      storageBackend = "fallback_log";
+    }
   }
 
   const updated = normalizeSettingsRecord(payload, storageBackend);

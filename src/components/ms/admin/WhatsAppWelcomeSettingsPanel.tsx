@@ -79,6 +79,10 @@ export function WhatsAppWelcomeSettingsPanel({ compact = false }: { compact?: bo
         },
       }),
     onSuccess: (updated) => {
+      queryClient.setQueryData(["admin-whatsapp-welcome"], updated);
+      setEnabled(updated.enabled);
+      setWelcomeMessage(updated.welcomeMessage);
+      setApiBaseUrl(updated.apiBaseUrl);
       toast.success(
         updated.enabled
           ? "WhatsApp welcome message saved and enabled."

@@ -786,7 +786,11 @@ export async function resolveAxisMobileStream(params: {
     );
     const fallback = lighterFallback?.url ?? playable.qualities.find((q) => q.url !== primary)?.url;
     if (!primary) {
-      return { ok: false, message: "No playable source is currently available for this title." };
+      return {
+        ok: false,
+        message:
+          "This Originals title has no video link from our upstream provider right now. Please try again shortly or switch to Translated Movies.",
+      };
     }
 
     // Guide step 2: fetch captions AFTER stream returns — strictly non-blocking.

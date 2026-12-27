@@ -707,8 +707,8 @@ function extractRawList(raw: unknown): unknown[] {
 function normalizeQuality(raw: unknown): AxisQuality | null {
   if (!raw || typeof raw !== "object") return null;
   const q = raw as Record<string, unknown>;
-  const url = sanitizeAxisHttpUrl(q["url"]);
   const downloadUrl = sanitizeAxisHttpUrl(q["downloadUrl"]) || null;
+  const url = sanitizeAxisHttpUrl(q["url"]) || downloadUrl || "";
   return {
     resolution: asNumber(q["resolution"], 0),
     size_mb: q["size_mb"] != null ? asNumber(q["size_mb"], 0) : null,
@@ -1606,7 +1606,7 @@ export async function getAxisStream(params: {
     axisStreamCache.invalidate(cacheKey);
   }
 
-  return axisStreamCache.getOrLoad(
+  const stream = await axisStreamCache.getOrLoad(
     cacheKey,
     async () => {
       const endpoint =
@@ -1637,6 +1637,12 @@ export async function getAxisStream(params: {
     },
     { ttlMs: AXIS_CACHE_TTLS.streamMs, staleTtlMs: AXIS_CACHE_TTLS.streamStaleMs },
   );
+
+  // Never keep empty stream responses cached — recover immediately once upstream restores links.
+  if (!pickPlayableQualities(stream).best) {
+    axisStreamCache.invalidate(cacheKey);
+  }
+  return stream;
 }
 
 export async function getAxisCaptions(params: {

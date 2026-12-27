@@ -47,6 +47,7 @@ import { Route as SportsMatchIdRouteImport } from './routes/sports.$matchId'
 import { Route as TitleDetailPathRouteImport } from './routes/title.$detailPath'
 import { Route as AuthenticatedAdminIndexRouteImport } from './routes/_authenticated/admin.index'
 import { Route as AuthenticatedAdminAndroidAppRouteImport } from './routes/_authenticated/admin.android-app'
+import { Route as AuthenticatedAdminApiRouteImport } from './routes/_authenticated/admin.api'
 import { Route as AuthenticatedAdminCategoriesRouteImport } from './routes/_authenticated/admin.categories'
 import { Route as AuthenticatedAdminDevicesRouteImport } from './routes/_authenticated/admin.devices'
 import { Route as AuthenticatedAdminMaintenanceRouteImport } from './routes/_authenticated/admin.maintenance'
@@ -292,6 +293,11 @@ const AuthenticatedAdminAndroidAppRoute =
     path: '/android-app',
     getParentRoute: () => AuthenticatedAdminRoute,
   } as any)
+const AuthenticatedAdminApiRoute = AuthenticatedAdminApiRouteImport.update({
+  id: '/api',
+  path: '/api',
+  getParentRoute: () => AuthenticatedAdminRoute,
+} as any)
 const AuthenticatedAdminCategoriesRoute =
   AuthenticatedAdminCategoriesRouteImport.update({
     id: '/categories',
@@ -617,6 +623,7 @@ export interface FileRoutesByFullPath {
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
   '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/admin/api': typeof AuthenticatedAdminApiRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -708,6 +715,7 @@ export interface FileRoutesByTo {
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
   '/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/admin/api': typeof AuthenticatedAdminApiRoute
   '/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -802,6 +810,7 @@ export interface FileRoutesById {
   '/sports/$matchId': typeof SportsMatchIdRoute
   '/title/$detailPath': typeof TitleDetailPathRoute
   '/_authenticated/admin/android-app': typeof AuthenticatedAdminAndroidAppRoute
+  '/_authenticated/admin/api': typeof AuthenticatedAdminApiRoute
   '/_authenticated/admin/categories': typeof AuthenticatedAdminCategoriesRoute
   '/_authenticated/admin/devices': typeof AuthenticatedAdminDevicesRoute
   '/_authenticated/admin/maintenance': typeof AuthenticatedAdminMaintenanceRoute
@@ -896,6 +905,7 @@ export interface FileRouteTypes {
     | '/sports/$matchId'
     | '/title/$detailPath'
     | '/admin/android-app'
+    | '/admin/api'
     | '/admin/categories'
     | '/admin/devices'
     | '/admin/maintenance'
@@ -987,6 +997,7 @@ export interface FileRouteTypes {
     | '/sports/$matchId'
     | '/title/$detailPath'
     | '/admin/android-app'
+    | '/admin/api'
     | '/admin/categories'
     | '/admin/devices'
     | '/admin/maintenance'
@@ -1080,6 +1091,7 @@ export interface FileRouteTypes {
     | '/sports/$matchId'
     | '/title/$detailPath'
     | '/_authenticated/admin/android-app'
+    | '/_authenticated/admin/api'
     | '/_authenticated/admin/categories'
     | '/_authenticated/admin/devices'
     | '/_authenticated/admin/maintenance'
@@ -1469,6 +1481,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminAndroidAppRouteImport
       parentRoute: typeof AuthenticatedAdminRoute
     }
+    '/_authenticated/admin/api': {
+      id: '/_authenticated/admin/api'
+      path: '/api'
+      fullPath: '/admin/api'
+      preLoaderRoute: typeof AuthenticatedAdminApiRouteImport
+      parentRoute: typeof AuthenticatedAdminRoute
+    }
     '/_authenticated/admin/categories': {
       id: '/_authenticated/admin/categories'
       path: '/categories'
@@ -1845,6 +1864,7 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedAdminRouteChildren {
   AuthenticatedAdminAndroidAppRoute: typeof AuthenticatedAdminAndroidAppRoute
+  AuthenticatedAdminApiRoute: typeof AuthenticatedAdminApiRoute
   AuthenticatedAdminCategoriesRoute: typeof AuthenticatedAdminCategoriesRoute
   AuthenticatedAdminDevicesRoute: typeof AuthenticatedAdminDevicesRoute
   AuthenticatedAdminMaintenanceRoute: typeof AuthenticatedAdminMaintenanceRoute
@@ -1867,6 +1887,7 @@ interface AuthenticatedAdminRouteChildren {
 
 const AuthenticatedAdminRouteChildren: AuthenticatedAdminRouteChildren = {
   AuthenticatedAdminAndroidAppRoute: AuthenticatedAdminAndroidAppRoute,
+  AuthenticatedAdminApiRoute: AuthenticatedAdminApiRoute,
   AuthenticatedAdminCategoriesRoute: AuthenticatedAdminCategoriesRoute,
   AuthenticatedAdminDevicesRoute: AuthenticatedAdminDevicesRoute,
   AuthenticatedAdminMaintenanceRoute: AuthenticatedAdminMaintenanceRoute,

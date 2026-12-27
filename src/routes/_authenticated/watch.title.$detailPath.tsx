@@ -512,6 +512,11 @@ function WatchAxisTitlePage() {
           <Button variant="hero" onClick={() => setRefreshNonce((n) => n + 1)}>
             <RefreshCw className="mr-1.5 size-4" /> Retry
           </Button>
+          {s.reason === "not-available" && (
+            <Button asChild variant="glass">
+              <Link to="/choose-catalogue">Switch to Translated</Link>
+            </Button>
+          )}
           <Button asChild variant="glass">
             <Link to="/title/$detailPath" params={{ detailPath: backDetailPath }}>
               Back to title
