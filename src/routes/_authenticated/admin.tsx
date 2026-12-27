@@ -28,6 +28,12 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { verifyAdminSessionFn } from "@/lib/admin.functions";
+import {
+  clearCachedAdminSession,
+  getCachedAdminSession,
+  setCachedAdminSession,
+  type AdminSessionResult,
+} from "@/lib/admin-session-cache";
 import { Logo } from "@/components/ms/Logo";
 import { Spinner } from "@/components/ms/PageHeader";
 
@@ -41,37 +47,19 @@ const AdminAuthenticatorManager = lazy(() =>
   })),
 );
 
-type AdminSessionResult = Awaited<ReturnType<typeof verifyAdminSessionFn>>;
-const ADMIN_SESSION_CACHE_TTL_MS = 60_000;
-let cachedAdminSession: { userId: string; data: AdminSessionResult; expiresAt: number } | null =
-  null;
-
-function clearCachedAdminSession() {
-  cachedAdminSession = null;
-}
-
 export const Route = createFileRoute("/_authenticated/admin")({
   beforeLoad: async ({ context }) => {
     try {
       const currentUserId = context.userId;
-      const now = Date.now();
       let adminSession: AdminSessionResult;
+      const cached = getCachedAdminSession(currentUserId);
 
-      if (
-        cachedAdminSession &&
-        cachedAdminSession.userId === currentUserId &&
-        cachedAdminSession.expiresAt > now &&
-        !cachedAdminSession.data.mfaRequired
-      ) {
-        adminSession = cachedAdminSession.data;
+      if (cached) {
+        adminSession = cached;
       } else {
         adminSession = await verifyAdminSessionFn();
         if (adminSession.isAdmin) {
-          cachedAdminSession = {
-            userId: currentUserId,
-            data: adminSession,
-            expiresAt: now + ADMIN_SESSION_CACHE_TTL_MS,
-          };
+          setCachedAdminSession(currentUserId, adminSession);
         } else {
           clearCachedAdminSession();
         }
