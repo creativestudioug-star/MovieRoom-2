@@ -98,7 +98,7 @@ function Checkout() {
 
   if (isLoading) return <Spinner />;
   const plan = plans.find((p) => p.code === code);
-  if (!plan) return <div className="px-4 pt-32 text-center">Plan not found. <Link to="/plans" className="text-primary">See plans</Link></div>;
+  if (!plan) return <div className="px-4 pt-32 text-center">Plan not found. <Link to="/plans" className="text-primary">See subscriptions</Link></div>;
   const activeDiscount = promoStatus?.activeDiscountPromo ?? null;
   const effectiveAmountUgx = activeDiscount
     ? computeDiscountedUgxPrice(plan.price_ugx, activeDiscount.discountPercentage)

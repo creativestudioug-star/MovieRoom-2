@@ -5,7 +5,7 @@ const LINKS = [
   { to: "/app", label: "Download Android App" },
   { to: "/about", label: "About Us" },
   { to: "/contact", label: "Contact Us" },
-  { to: "/plans", label: "Subscription Plans" },
+  { to: "/plans", label: "Subscriptions" },
   { to: "/help", label: "Help & Support" },
   { to: "/terms", label: "Terms & Conditions" },
   { to: "/privacy", label: "Privacy Policy" },

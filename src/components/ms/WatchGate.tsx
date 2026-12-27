@@ -137,12 +137,12 @@ export function SubscriptionRequiredModal({
                 )}
               </Button>
               <Button asChild variant="secondary" size="xl" className="w-full sm:flex-1">
-                <Link to="/plans">View Plans</Link>
+                <Link to="/plans">View Subscriptions</Link>
               </Button>
             </>
           ) : (
             <Button asChild variant="hero" size="xl" className="w-full">
-              <Link to="/plans">View Subscription Plans</Link>
+              <Link to="/plans">View Subscriptions</Link>
             </Button>
           )}
         </div>

@@ -566,7 +566,7 @@ function AdminUsers() {
               <Label>Subscription plan</Label>
               <Select value={effectivePlanId} onValueChange={setSelectedPlanId}>
                 <SelectTrigger className="bg-surface">
-                  <SelectValue placeholder={plansQuery.isLoading ? "Loading plans…" : "Choose a plan"} />
+                  <SelectValue placeholder={plansQuery.isLoading ? "Loading subscriptions…" : "Choose a plan"} />
                 </SelectTrigger>
                 <SelectContent>
                   {availablePlans.map((plan) => (

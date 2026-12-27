@@ -166,7 +166,7 @@ export const Hero = memo(function Hero({
               <Link to="/sports">Watch Live Sports</Link>
             </Button>
             <Button asChild variant="glass" size="lg">
-              <Link to="/plans">View Plans</Link>
+              <Link to="/plans">View Subscriptions</Link>
             </Button>
           </div>
         </div>

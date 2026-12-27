@@ -334,7 +334,7 @@ export const DEVELOPER_API_ENDPOINTS: readonly DeveloperEndpointDoc[] = [
     method: "POST",
     path: "/api/mobile/payments",
     title: "Initiate / Check Mobile Money Payment",
-    summary: "Starts or polls MarzPay mobile money checkout transactions for subscription plans.",
+    summary: "Starts or polls MarzPay mobile money checkout transactions for subscriptions.",
     auth: "bearer_device",
     cachePolicy: "no-store",
     responseShape: "{ ok, transactionRef, status, expiresAt }",

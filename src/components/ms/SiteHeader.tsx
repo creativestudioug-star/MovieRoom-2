@@ -66,7 +66,7 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
   { key: "categories", to: "/categories", label: "Categories", icon: FolderTree },
-  { key: "plans", to: "/plans", label: "Plans", icon: Tags },
+  { key: "plans", to: "/plans", label: "Subscriptions", icon: Tags },
 ];
 
 const NON_TRANSLATED_NAV: NavItem[] = [
@@ -87,7 +87,7 @@ const NON_TRANSLATED_NAV: NavItem[] = [
   },
   { key: "nollywood", to: "/nollywood", label: "Nollywood", icon: Film },
   { key: "sports", to: "/sports", label: "Sports", icon: Trophy },
-  { key: "plans", to: "/plans", label: "Plans", icon: Tags },
+  { key: "plans", to: "/plans", label: "Subscriptions", icon: Tags },
 ];
 
 export function SiteHeader() {

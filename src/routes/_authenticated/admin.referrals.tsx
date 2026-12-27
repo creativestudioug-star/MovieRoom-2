@@ -268,7 +268,7 @@ function AdminReferralsPage() {
         <div>
           <h1 className="text-3xl sm:text-4xl">Referral Management</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Manage UGX referral rewards, qualifying plans, anti-fraud reviews, and Mobile Money payouts across Web &amp; Android.
+            Manage UGX referral rewards, qualifying subscriptions, anti-fraud reviews, and Mobile Money payouts across Web &amp; Android.
           </p>
         </div>
         <Button variant="secondary" onClick={invalidateAllReferrals}>
@@ -496,9 +496,9 @@ function AdminReferralsPage() {
             </div>
 
             <div className="space-y-2">
-              <Label>Qualifying Subscription Plans</Label>
+              <Label>Qualifying Subscriptions</Label>
               <p className="text-xs text-muted-foreground">
-                Leave all unchecked to allow every paid subscription plan, or check specific plans below.
+                Leave all unchecked to allow every paid subscription, or check specific subscriptions below.
               </p>
               <div className="grid gap-2.5 sm:grid-cols-3">
                 {data.plans.map((p) => {

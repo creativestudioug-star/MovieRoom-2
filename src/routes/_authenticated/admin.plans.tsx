@@ -70,7 +70,7 @@ const PlanForm = memo(function PlanForm({
       <div className="space-y-1.5"><Label>Features (one per line)</Label><Textarea name="features" rows={4} defaultValue={plan?.features.join("\n")} className="bg-background" /></div>
       <div className="space-y-1.5"><Label>Display order</Label><Input name="sort" type="number" defaultValue={plan?.sort_order ?? 0} className="bg-background" /></div>
       <label className="flex items-center gap-2 text-sm"><Switch name="rec" defaultChecked={plan?.is_recommended ?? false} /> Recommended / popular</label>
-      <label className="flex items-center gap-2 text-sm"><Switch name="active" defaultChecked={plan?.active ?? true} /> Visible on the plans page</label>
+      <label className="flex items-center gap-2 text-sm"><Switch name="active" defaultChecked={plan?.active ?? true} /> Visible on the subscriptions page</label>
       <div className="flex gap-2">
         <Button type="submit" variant="hero" className="flex-1">{submitLabel}</Button>
         {onDelete && <Button type="button" variant="ghost" size="icon" aria-label="Delete plan" onClick={onDelete}><Trash2 /></Button>}
@@ -100,7 +100,7 @@ function AdminPlans() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl sm:text-5xl">Subscription plans</h1>
+        <h1 className="text-3xl sm:text-5xl">Subscriptions</h1>
         <Button variant="hero" onClick={() => setAdding((a) => !a)}><Plus /> {adding ? "Close" : "New plan"}</Button>
       </div>
       <p className="text-sm text-muted-foreground">Changes apply to new purchases. People who already paid keep the terms they bought.</p>
@@ -148,7 +148,7 @@ function AdminPlans() {
           <AlertDialogHeader>
             <AlertDialogTitle>Delete the {pendingDeletePlan?.name} plan?</AlertDialogTitle>
             <AlertDialogDescription>
-              Plans with existing purchases cannot be deleted — turn off “Visible” to hide them instead.
+              Subscriptions with existing purchases cannot be deleted — turn off “Visible” to hide them instead.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

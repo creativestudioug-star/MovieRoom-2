@@ -20,7 +20,7 @@ function Page() {
       <article className="mx-auto max-w-3xl space-y-5 px-4 text-foreground/85 md:px-8 [&_h2]:mt-8 [&_h2]:text-3xl [&_h2]:text-foreground [&_a]:text-primary">
         <p>By creating an account you agree to these terms.</p>
         <h2>Subscriptions</h2>
-        <p>Plans give access to the library for the stated number of days from the moment payment is confirmed. Renewing early adds time to the end of your current period.</p>
+        <p>Subscriptions give access to the library for the stated number of days from the moment payment is confirmed. Renewing early adds time to the end of your current period.</p>
         <h2>Payments</h2>
         <p>Payments are processed by MarzPay via mobile money. A subscription is only activated after the payment is confirmed by the payment provider.</p>
         <h2>Acceptable use</h2>

@@ -19,9 +19,9 @@ export const Route = createFileRoute("/plans")({
   },
   head: () => ({
     meta: [
-      { title: "Subscription Plans in UGX — MovieStream" },
+      { title: "Subscriptions in UGX — MovieStream" },
       { name: "description", content: "Pick a MovieStream plan and pay in UGX with MTN or Airtel mobile money." },
-      { property: "og:title", content: "Subscription Plans — MovieStream" },
+      { property: "og:title", content: "Subscriptions — MovieStream" },
       { property: "og:description", content: "Unlimited movies and series. Pay with mobile money." },
     ],
   }),
@@ -40,9 +40,9 @@ function Plans() {
           <Spinner />
         ) : activePlans.length === 0 ? (
           <div className="mx-auto max-w-lg rounded-2xl border border-border bg-surface p-8 text-center">
-            <h2 className="text-3xl">Plans not initialized yet</h2>
+            <h2 className="text-3xl">Subscriptions not initialized yet</h2>
             <p className="mt-2 text-sm text-muted-foreground">
-              Subscription plans are loaded from the database. Apply the initial database migration in Supabase to load the UGX Weekly, Monthly, and Yearly plans.
+              Subscriptions are loaded from the database. Apply the initial database migration in Supabase to load the UGX Weekly, Monthly, and Yearly subscriptions.
             </p>
           </div>
         ) : (

@@ -75,13 +75,13 @@ export const Route = createFileRoute("/")({
       {
         name: "description",
         content:
-          "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week.",
+          "Trending, latest and African movies streaming in HD. Subscriptions from UGX 3,000 a week.",
       },
       { property: "og:title", content: "MovieStream — Watch Movies & Series Online" },
       {
         property: "og:description",
         content:
-          "Trending, latest and African movies streaming in HD. Plans from UGX 3,000 a week.",
+          "Trending, latest and African movies streaming in HD. Subscriptions from UGX 3,000 a week.",
       },
     ],
   }),

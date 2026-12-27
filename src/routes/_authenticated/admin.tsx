@@ -113,7 +113,7 @@ const NAV = [
   { to: "/admin/users", label: "Users", icon: Users },
   { to: "/admin/whatsapp-welcome", label: "WhatsApp Welcome", icon: MessageCircle },
   { to: "/admin/payments", label: "Payments", icon: CreditCard },
-  { to: "/admin/plans", label: "Plans", icon: Tags },
+  { to: "/admin/plans", label: "Subscriptions", icon: Tags },
   { to: "/admin/promo-codes", label: "Promo Codes", icon: Ticket },
   { to: "/admin/referrals", label: "Referral Management", icon: Gift },
   { to: "/admin/devices", label: "Device Management", icon: MonitorSmartphone },

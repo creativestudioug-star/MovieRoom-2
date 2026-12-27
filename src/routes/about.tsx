@@ -23,7 +23,7 @@ function Page() {
         <p>Make great entertainment affordable and easy to pay for. That is why every plan is priced in Uganda Shillings and can be paid with MTN or Airtel Mobile Money.</p>
         <h2>Licensed content only</h2>
         <p>Every title on MovieStream is licensed or owned by the platform. We work directly with studios and independent filmmakers.</p>
-        <p><Link to="/plans">See our plans</Link></p>
+        <p><Link to="/plans">See our subscriptions</Link></p>
       </article>
     </>
   );
