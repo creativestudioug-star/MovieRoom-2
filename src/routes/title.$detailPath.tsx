@@ -27,6 +27,7 @@ import { fetchAxisTitleDetailsFn } from "@/lib/yocinema-axis.functions";
 import { preconnectKnownAxisCdn, warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
+import { AxisDownloadButton } from "@/components/ms/Premium";
 import { cn } from "@/lib/utils";
 
 type TitleDetailSearch = {
@@ -423,25 +424,39 @@ function AxisTitleDetailPage() {
             ))}
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {episodeNumbers.map((ep) => (
-              <Link
+              <div
                 key={ep}
-                to="/watch/title/$detailPath"
-                params={{ detailPath: activePlayPath }}
-                search={{
-                  type: "tv",
-                  season: activeSeasonNum,
-                  episode: ep,
-                  maxEp: activeSeasonInfo?.maxEp,
-                  back: details.detailPath,
-                  title: details.title,
-                }}
-                className="group flex items-center justify-between rounded-lg border border-border/80 bg-surface/80 px-3.5 py-3 text-sm font-medium text-foreground transition-colors hover:border-primary hover:bg-primary/10"
+                className="group flex items-center gap-1.5 rounded-lg border border-border/80 bg-surface/80 pl-3 pr-2 py-2 transition-colors hover:border-primary/70 hover:bg-primary/5"
               >
-                <span>Episode {ep}</span>
-                <Play className="size-3.5 text-muted-foreground transition-colors group-hover:fill-primary group-hover:text-primary" />
-              </Link>
+                <Link
+                  to="/watch/title/$detailPath"
+                  params={{ detailPath: activePlayPath }}
+                  search={{
+                    type: "tv",
+                    season: activeSeasonNum,
+                    episode: ep,
+                    maxEp: activeSeasonInfo?.maxEp,
+                    back: details.detailPath,
+                    title: details.title,
+                  }}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 py-1 text-sm font-medium text-foreground transition-colors group-hover:text-primary"
+                >
+                  <span className="truncate">Episode {ep}</span>
+                  <Play className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:fill-primary group-hover:text-primary" />
+                </Link>
+                {details.hasResource && (
+                  <AxisDownloadButton
+                    detailPath={activePlayPath}
+                    type="tv"
+                    title={details.title}
+                    season={activeSeasonNum}
+                    episode={ep}
+                    compact
+                  />
+                )}
+              </div>
             ))}
           </div>
         </section>
