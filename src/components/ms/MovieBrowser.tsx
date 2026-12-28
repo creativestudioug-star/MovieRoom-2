@@ -139,7 +139,7 @@ export function MovieBrowser({
     if (trimmed === current) return;
     const timer = window.setTimeout(() => {
       onChangeRef.current({ ...filtersRef.current, page: undefined, q: trimmed || undefined });
-    }, 150);
+    }, 60);
     return () => window.clearTimeout(timer);
   }, [queryInput]);
 
@@ -178,7 +178,7 @@ export function MovieBrowser({
           vj: filters.vj,
           sort: filters.sort,
           page: pageParam,
-          limit: PAGE_SIZE,
+          limit: filters.q?.trim() ? 200 : PAGE_SIZE,
         },
       });
       if (typeof window !== "undefined" && res.items.length > 0) {

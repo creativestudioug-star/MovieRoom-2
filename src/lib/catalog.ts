@@ -880,7 +880,7 @@ export function seedLocalCatalogFromHomepage(home: HomepageCatalog | null | unde
  * Instant (<1ms) client-side search across already-loaded translated movies, series, and recent
  * quick-search results so typing in GlobalSearchBar displays matches immediately on keystroke.
  */
-export function searchLocalTranslatedCatalog(rawQuery: string, limit = 8): QuickSearchItem[] {
+export function searchLocalTranslatedCatalog(rawQuery: string, limit = 200): QuickSearchItem[] {
   const q = rawQuery.trim().toLowerCase().replace(/\s+/g, " ");
   if (!q || localQuickSearchIndex.size === 0) return [];
   const tokens = q.split(" ").filter(Boolean);

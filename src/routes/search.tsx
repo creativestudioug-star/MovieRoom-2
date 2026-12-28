@@ -64,7 +64,7 @@ function NonTranslatedSearchView({
     if (next === current) return;
     const timer = window.setTimeout(() => {
       onQueryChange(next);
-    }, 150);
+    }, 60);
     return () => window.clearTimeout(timer);
   }, [input, initialQuery, onQueryChange]);
 
@@ -97,7 +97,7 @@ function NonTranslatedSearchView({
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
-      const res = await fetchSearch({ data: { q: trimmed, limit: 40, feedMode: "any" } });
+      const res = await fetchSearch({ data: { q: trimmed, limit: 50, feedMode: "any" } });
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
       if (res.ok) writeAxisSnapshot(`search:any:${normalizedQ}`, res);
       return res;
@@ -120,7 +120,7 @@ function NonTranslatedSearchView({
   });
 
   const localAxisFallback = useMemo(
-    () => (trimmed ? searchLocalAxisSnapshots(trimmed, 40) : []),
+    () => (trimmed ? searchLocalAxisSnapshots(trimmed, 50) : []),
     [trimmed],
   );
 

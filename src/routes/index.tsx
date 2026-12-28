@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Film, ListVideo, Loader2, Mic2, RefreshCw } from "lucide-react";
+import { Loader2, Mic2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -157,60 +157,6 @@ function TranslatedHomeView() {
       />
       {!HIDE_ALL_PUBLIC_CATALOG && (
         <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
-          <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore catalogs">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <Link
-                to="/movies"
-                className="group flex items-center gap-3 rounded-xl border border-primary/35 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                  <Film className="size-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                    All Translated Movies
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    Browse {rows.totalCount > 0 ? rows.totalCount.toLocaleString("en-US") : "thousands of"}{" "}
-                    instant-play HD movies
-                  </p>
-                </div>
-              </Link>
-              <Link
-                to="/series"
-                className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                  <ListVideo className="size-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                    Translated TV Series
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    Binge full seasons &amp; multi-episode drama series
-                  </p>
-                </div>
-              </Link>
-              <Link
-                to="/categories"
-                className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                  <Mic2 className="size-5" />
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                    Genres &amp; VJs
-                  </p>
-                  <p className="truncate text-xs text-muted-foreground">
-                    Explore movies by genre, category &amp; translator
-                  </p>
-                </div>
-              </Link>
-            </div>
-          </section>
-
           {categoryRows.length > 0 && (
             <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Browse by category">
               <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">

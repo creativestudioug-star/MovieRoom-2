@@ -134,7 +134,7 @@ function OriginalsPage() {
       setDebouncedSuggest("");
       return;
     }
-    const t = window.setTimeout(() => setDebouncedSuggest(trimmed), 300);
+    const t = window.setTimeout(() => setDebouncedSuggest(trimmed), 80);
     return () => window.clearTimeout(t);
   }, [inputValue]);
 
@@ -204,7 +204,7 @@ function OriginalsPage() {
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       if (signal.aborted) throw new DOMException("Suggest cancelled", "AbortError");
-      const res = await fetchSuggest({ data: { q: debouncedSuggest, limit: 8 } });
+      const res = await fetchSuggest({ data: { q: debouncedSuggest, limit: 25 } });
       if (signal.aborted) throw new DOMException("Suggest cancelled", "AbortError");
       return res;
     },
@@ -221,7 +221,7 @@ function OriginalsPage() {
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
-      const res = await fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "non-translated" } });
+      const res = await fetchSearch({ data: { q: search.q!, limit: 50, feedMode: "non-translated" } });
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
       if (res.ok) {
         writeAxisSnapshot(`search:non-translated:${normalizedSearchQ}`, res);

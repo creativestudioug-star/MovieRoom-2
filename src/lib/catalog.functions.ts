@@ -783,7 +783,7 @@ const paginatedSchema = z.object({
   vj: z.string().max(80).optional(),
   sort: z.string().max(32).optional(),
   page: z.number().int().min(1).max(5000).optional(),
-  limit: z.number().int().min(1).max(60).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
 });
 
 const catalogSearchSchema = paginatedSchema.extend({
@@ -872,36 +872,40 @@ export const fetchCatalogSearch = createServerFn({ method: "POST" })
           }
         }
 
-        // Bound live upstream search wait tightly so full search stays fast while still finding unimported titles
+        // Return instant indexed matches immediately; warm live upstream search in background.
+        // Only await a brief live lookup when local catalog returned zero matches.
         if (q.length >= 2) {
           const localMatchCount = matchedMovies.length + matchedSeries.length;
-          const maxWaitMs = topLocalScore >= 85 && localMatchCount >= 6 ? 250 : 800;
-          const liveHits = await searchLiveMunowatch(q, type, { maxWaitMs }).catch(() => ({
-            movies: [] as Movie[],
-            series: [] as SeriesCardItem[],
-          }));
+          if (localMatchCount > 0) {
+            void searchLiveMunowatch(q, type).catch(() => {});
+          } else {
+            const liveHits = await searchLiveMunowatch(q, type, { maxWaitMs: 350 }).catch(() => ({
+              movies: [] as Movie[],
+              series: [] as SeriesCardItem[],
+            }));
 
-          const seenLiveMovies = new Set<string>();
-          for (const m of liveHits.movies) {
-            if (movieIdx.slugSet.has(m.slug) || seenLiveMovies.has(m.slug)) continue;
-            seenLiveMovies.add(m.slug);
-            const fields = movieToSearchable(m);
-            if (!matchesFacetFilters(fields, filters)) continue;
-            const score = scoreSearchFields(fields, q, tokens);
-            if (score > 0) {
-              matchedMovies.push({ item: { kind: "movie", movie: m }, fields, score });
+            const seenLiveMovies = new Set<string>();
+            for (const m of liveHits.movies) {
+              if (movieIdx.slugSet.has(m.slug) || seenLiveMovies.has(m.slug)) continue;
+              seenLiveMovies.add(m.slug);
+              const fields = movieToSearchable(m);
+              if (!matchesFacetFilters(fields, filters)) continue;
+              const score = scoreSearchFields(fields, q, tokens);
+              if (score > 0) {
+                matchedMovies.push({ item: { kind: "movie", movie: m }, fields, score });
+              }
             }
-          }
 
-          const seenLiveSeries = new Set<string>();
-          for (const s of liveHits.series) {
-            if (seriesIdx.slugSet.has(s.slug) || seenLiveSeries.has(s.slug)) continue;
-            seenLiveSeries.add(s.slug);
-            const fields = seriesToSearchable(s);
-            if (!matchesFacetFilters(fields, filters)) continue;
-            const score = scoreSearchFields(fields, q, tokens);
-            if (score > 0) {
-              matchedSeries.push({ item: { kind: "series", series: s }, fields, score });
+            const seenLiveSeries = new Set<string>();
+            for (const s of liveHits.series) {
+              if (seriesIdx.slugSet.has(s.slug) || seenLiveSeries.has(s.slug)) continue;
+              seenLiveSeries.add(s.slug);
+              const fields = seriesToSearchable(s);
+              if (!matchesFacetFilters(fields, filters)) continue;
+              const score = scoreSearchFields(fields, q, tokens);
+              if (score > 0) {
+                matchedSeries.push({ item: { kind: "series", series: s }, fields, score });
+              }
             }
           }
         }
@@ -1069,15 +1073,13 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
           }
         }
 
-        // Fast-path: if the warm local catalog already has matches, return immediately (<5ms)
-        // and warm live upstream search in the background so pressing Enter into /search is instant.
-        // Only await tightly bounded live upstream search when local matches are very sparse.
+        // Fast-path: whenever the warm local catalog has matches, return immediately (<5ms)
+        // and warm live upstream search in the background. Only block briefly when zero local matches exist.
         if (q.length >= 2) {
-          const hasStrongLocalHits = scored.length >= 3 || topLocalScore >= 60;
-          if (hasStrongLocalHits) {
+          if (scored.length > 0) {
             void searchLiveMunowatch(q, "all").catch(() => {});
           } else {
-            const liveHits = await searchLiveMunowatch(q, "all", { maxWaitMs: 400 }).catch(() => ({
+            const liveHits = await searchLiveMunowatch(q, "all", { maxWaitMs: 300 }).catch(() => ({
               movies: [] as Movie[],
               series: [] as SeriesCardItem[],
             }));
@@ -1180,8 +1182,8 @@ export const fetchQuickSearchSuggestions = createServerFn({ method: "POST" })
         }
 
         return {
-          items: scored.slice(0, 8).map((s) => s.item),
-          shortcuts: shortcuts.slice(0, 6),
+          items: scored.slice(0, 200).map((s) => s.item),
+          shortcuts: shortcuts.slice(0, 12),
           totalMatches: scored.length,
         };
       },

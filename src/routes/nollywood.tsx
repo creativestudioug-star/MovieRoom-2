@@ -98,7 +98,7 @@ function NollywoodPage() {
     if (trimmed === current) return;
     const timer = window.setTimeout(() => {
       updateSearch({ q: trimmed || undefined });
-    }, 300);
+    }, 80);
     return () => window.clearTimeout(timer);
   }, [inputValue, search.q, updateSearch]);
 
@@ -156,7 +156,7 @@ function NollywoodPage() {
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
-      const res = await fetchSearch({ data: { q: search.q!, limit: 30, feedMode: "nigeria" } });
+      const res = await fetchSearch({ data: { q: search.q!, limit: 50, feedMode: "nigeria" } });
       if (signal.aborted) throw new DOMException("Search cancelled", "AbortError");
       if (res.ok) writeAxisSnapshot(`search:nigeria:${normalizedSearchQ}`, res);
       return res;

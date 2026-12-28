@@ -150,7 +150,7 @@ export function GlobalSearchBar({
       setDebouncedQuery("");
       return;
     }
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmedQuery), 150);
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmedQuery), 60);
     return () => window.clearTimeout(timer);
   }, [trimmedQuery]);
 
@@ -249,7 +249,7 @@ export function GlobalSearchBar({
       if (signal.aborted) {
         throw new DOMException("Search cancelled", "AbortError");
       }
-      const res = await fetchAxisSearch({ data: { q: debouncedQuery, limit: 10, feedMode: "any" } });
+      const res = await fetchAxisSearch({ data: { q: debouncedQuery, limit: 50, feedMode: "any" } });
       if (signal.aborted) {
         throw new DOMException("Search cancelled", "AbortError");
       }
@@ -266,11 +266,11 @@ export function GlobalSearchBar({
   // Instant (<1ms) client-side local matches from already-loaded homepage/catalog/snapshot data
   // so typing shows relevant titles immediately while the complete server query resolves.
   const localTranslatedItems = useMemo(
-    () => (!isNonTranslated && trimmedQuery ? searchLocalTranslatedCatalog(trimmedQuery, 8) : []),
+    () => (!isNonTranslated && trimmedQuery ? searchLocalTranslatedCatalog(trimmedQuery, 200) : []),
     [isNonTranslated, trimmedQuery],
   );
   const localAxisItems = useMemo(
-    () => (isNonTranslated && trimmedQuery ? searchLocalAxisSnapshots(trimmedQuery, 10) : []),
+    () => (isNonTranslated && trimmedQuery ? searchLocalAxisSnapshots(trimmedQuery, 50) : []),
     [isNonTranslated, trimmedQuery],
   );
 
@@ -314,7 +314,7 @@ export function GlobalSearchBar({
             No matches for &ldquo;{trimmedQuery}&rdquo;. Try another title or keyword.
           </div>
         ) : (
-          <div className="max-h-[60vh] divide-y divide-border/50 overflow-y-auto">
+          <div className="max-h-[70vh] divide-y divide-border/50 overflow-y-auto">
             {items.map((item) => {
               const year = extractAxisYear(item.releaseDate);
               const ratingNum = Number(item.imdbRating);
@@ -369,16 +369,16 @@ export function GlobalSearchBar({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => submitSearch()}
-          className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
-        >
-          <span className="truncate">See all results for &ldquo;{trimmedQuery}&rdquo;</span>
-          <span className="ml-2 shrink-0 text-muted-foreground">
-            {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
-          </span>
-        </button>
+        {items.length > 0 && (
+          <div className="flex items-center justify-between border-t border-border bg-surface/80 px-3 py-2 text-xs text-muted-foreground">
+            <span className="truncate">Results for &ldquo;{trimmedQuery}&rdquo;</span>
+            <span className="ml-2 shrink-0 font-medium text-foreground">
+              {totalMatches > items.length
+                ? `Showing ${items.length} of ${totalMatches}`
+                : `${items.length} ${items.length === 1 ? "result" : "results"}`}
+            </span>
+          </div>
+        )}
       </div>
     );
   };
@@ -431,7 +431,7 @@ export function GlobalSearchBar({
             No matches for &ldquo;{trimmedQuery}&rdquo;. Try another title, genre, VJ, or year.
           </div>
         ) : (
-          <div className="max-h-[60vh] divide-y divide-border/50 overflow-y-auto">
+          <div className="max-h-[70vh] divide-y divide-border/50 overflow-y-auto">
             {items.map((item) => (
               <Link
                 key={`${item.kind}-${item.id}`}
@@ -483,16 +483,16 @@ export function GlobalSearchBar({
           </div>
         )}
 
-        <button
-          type="button"
-          onClick={() => submitSearch()}
-          className="flex w-full items-center justify-between border-t border-border bg-surface/80 px-3 py-2.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface"
-        >
-          <span className="truncate">See all results for &ldquo;{trimmedQuery}&rdquo;</span>
-          <span className="ml-2 shrink-0 text-muted-foreground">
-            {totalMatches > 0 ? `${totalMatches} found` : "Open search →"}
-          </span>
-        </button>
+        {items.length > 0 && (
+          <div className="flex items-center justify-between border-t border-border bg-surface/80 px-3 py-2 text-xs text-muted-foreground">
+            <span className="truncate">Results for &ldquo;{trimmedQuery}&rdquo;</span>
+            <span className="ml-2 shrink-0 font-medium text-foreground">
+              {totalMatches > items.length
+                ? `Showing ${items.length} of ${totalMatches}`
+                : `${items.length} ${items.length === 1 ? "result" : "results"}`}
+            </span>
+          </div>
+        )}
       </div>
     );
   };
