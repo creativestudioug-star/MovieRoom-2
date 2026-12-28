@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { Film, ListVideo, RefreshCw, Trophy } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { fetchAxisHomeFn, type AxisHomeResponse } from "@/lib/yocinema-axis.functions";
 import { Button } from "@/components/ui/button";
 import { AxisHeroCarousel, AxisSubjectRail } from "@/components/ms/AxisCatalog";
@@ -114,60 +114,6 @@ export default function NonTranslatedHomeView() {
       <AxisHeroCarousel banners={home.banners} />
 
       <div className="relative z-10 mt-4 space-y-8 sm:-mt-8 md:space-y-10">
-        <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Explore Non-Translated">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <Link
-              to="/originals"
-              search={{ view: "browse", type: "movie", sort: "Hottest" }}
-              className="group flex items-center gap-3 rounded-xl border border-primary/35 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <Film className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Original Movies &amp; TV
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  International movies, TV series &amp; anime with subtitles
-                </p>
-              </div>
-            </Link>
-            <Link
-              to="/nollywood"
-              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <ListVideo className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Nigerian &amp; Nollywood
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  Dedicated Nigerian movies &amp; original TV series
-                </p>
-              </div>
-            </Link>
-            <Link
-              to="/sports"
-              className="group flex items-center gap-3 rounded-xl border border-border/80 bg-surface/90 px-4 py-3 transition-colors hover:border-primary hover:bg-primary/10"
-            >
-              <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-                <Trophy className="size-5" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-foreground group-hover:text-primary">
-                  Live Sports
-                </p>
-                <p className="truncate text-xs text-muted-foreground">
-                  Live matches, fixtures, replays &amp; highlights
-                </p>
-              </div>
-            </Link>
-          </div>
-        </section>
-
         <RecentlyWatchedRow catalog="non_translated" />
 
         {home.sections.map((section, idx) => {
