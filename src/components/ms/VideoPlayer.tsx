@@ -1209,7 +1209,7 @@ export function VideoPlayer({
       );
     };
 
-    const initialStartupTimeoutMs = hasMoreFallbacks() ? 5_000 : 8_000;
+    const initialStartupTimeoutMs = hasMoreFallbacks() ? 4_000 : 8_000;
     stallTimer.current = window.setTimeout(() => {
       if (cancelled || !video.current || hasFirstFrameRef.current || video.current.readyState >= 2) {
         return;
@@ -1236,12 +1236,12 @@ export function VideoPlayer({
             "startup_timeout",
             "Stream took too long to deliver video metadata.",
           );
-        }, activelyDownloading && !isHls ? 16_000 : 10_000);
+        }, activelyDownloading && !isHls ? 12_000 : 10_000);
         return;
       }
       handleStartupTimeout(
         "startup_timeout",
-        "CDN failed to deliver bytes within 5 seconds; failing over to authorized backup source.",
+        "CDN failed to deliver bytes within 4 seconds; failing over to authorized backup source.",
       );
     }, initialStartupTimeoutMs);
 
@@ -2427,6 +2427,7 @@ export function VideoPlayer({
       <video
         ref={video}
         poster={poster}
+        autoPlay={!locked}
         preload="auto"
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback

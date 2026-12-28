@@ -428,9 +428,29 @@ export const getStream = createServerFn({ method: "POST" })
         peekCachedActiveSubscription,
         primePreviewGateCache,
       },
+      {
+        loadCachedEpisodeStreamBundle,
+        loadCachedMovieStreamBundleById,
+        loadCachedMovieStreamBundleBySlug,
+        resolveSupabaseStorageStreamUrl,
+      },
+      {
+        buildBunnyEmbedPlaybackUrl,
+        buildBunnySignedCdnUrl,
+        getBunnyServerConfig,
+        resolveBunnySourceFromMediaRow,
+      },
+      munoMod,
+      { classifyStreamingUrl, doesDirectRecordMatchMovie },
+      { isKnownOfflineBackupMediaUrl },
     ] = await Promise.all([
       import("@/integrations/supabase/client.server"),
       import("./access.server"),
+      import("./storage-stream.server"),
+      import("./bunny-stream.server"),
+      import("./munowatch.server"),
+      import("./direct-cdn"),
+      import("./softwatch-backup.server"),
     ]);
 
     // Start read-only subscription & preview checks immediately in parallel with stream lookup.
@@ -478,12 +498,6 @@ export const getStream = createServerFn({ method: "POST" })
       } | null;
     };
 
-    const {
-      loadCachedEpisodeStreamBundle,
-      loadCachedMovieStreamBundleById,
-      loadCachedMovieStreamBundleBySlug,
-      resolveSupabaseStorageStreamUrl,
-    } = await import("./storage-stream.server");
     const forceRefresh = Boolean(data.forceRefresh);
     let movieMeta: SlimMovieMeta | null = null;
     let isLiveMunowatchTarget = false;
@@ -764,12 +778,6 @@ export const getStream = createServerFn({ method: "POST" })
     }
 
     const src = srcRes.data;
-    const {
-      buildBunnyEmbedPlaybackUrl,
-      buildBunnySignedCdnUrl,
-      getBunnyServerConfig,
-      resolveBunnySourceFromMediaRow,
-    } = await import("./bunny-stream.server");
     const bunnyCfg = getBunnyServerConfig();
     const bunnyRef = resolveBunnySourceFromMediaRow(
       src,
@@ -778,7 +786,6 @@ export const getStream = createServerFn({ method: "POST" })
     );
     const hasBunnyCdnFallback = Boolean(!bunnyRef && src?.bunny_video_id && bunnyCfg.cdnHostname);
 
-    const munoMod = await import("./munowatch.server");
     const munoVideoRef = HIDE_MUNOWATCH_CATALOG
       ? null
       : munoMod.parseMunowatchRefFromVideoUrl(src?.video_url);
@@ -864,8 +871,6 @@ export const getStream = createServerFn({ method: "POST" })
       typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
 
     // Direct CDN fast-path: check verified direct MP4/HLS/supported CDN URLs from DB or movieslinks.txt index
-    const [{ classifyStreamingUrl, doesDirectRecordMatchMovie }, { isKnownOfflineBackupMediaUrl }] =
-      await Promise.all([import("./direct-cdn"), import("./softwatch-backup.server")]);
     const directCandidates: string[] = [];
     const pushDirectCandidate = (candidate: string | null | undefined) => {
       if (!candidate) return;

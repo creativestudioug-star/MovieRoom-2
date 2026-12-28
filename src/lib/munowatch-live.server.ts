@@ -1388,12 +1388,15 @@ export async function lookupLiveMunowatchStreamRef(target: {
     if (!hit) {
       const redisRef = await readCachedStreamRef(cleanEpId).catch(() => null);
       if (redisRef?.kind === "episode") {
+        const fastBackup = isSoftwatchBackupPrimaryMode()
+          ? lookupSoftwatchBackupStreamFast(redisRef.munowatchId, isSafeMunowatchMediaUrl)
+          : null;
         return {
           kind: "episode",
           munowatchId: redisRef.munowatchId,
           title: redisRef.title,
           slug: redisRef.slug,
-          playingurl: null,
+          playingurl: fastBackup?.resolvedUrl ?? null,
           seriesAnchorId: redisRef.seriesAnchorId ?? null,
           seasonNumber: redisRef.seasonNumber ?? null,
           episodeNumber: redisRef.episodeNumber ?? null,

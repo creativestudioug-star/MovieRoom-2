@@ -809,7 +809,7 @@ export function attachMunowatchApiKeyIfNeeded(
  * - Attaches `?api_key=...` strictly on Munowatch API-origin hops and follows off-origin
  *   redirects manually so the API key never leaks to third-party CDNs.
  */
-const MUNOWATCH_MEDIA_HEADER_TIMEOUT_MS = 15_000;
+const MUNOWATCH_MEDIA_HEADER_TIMEOUT_MS = 7_000;
 
 async function fetchWithHeaderTimeout(
   url: string,

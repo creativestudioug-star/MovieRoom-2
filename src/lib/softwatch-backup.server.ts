@@ -1547,7 +1547,7 @@ export async function resolveSoftwatchBackupPlayUrl(
           "User-Agent": "MovieStream/1.0 (+https://moviestream.app)",
         },
         redirect: "manual",
-        signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
+        signal: AbortSignal.timeout(2_500),
       },
     );
     if (res.status >= 300 && res.status < 400) {
