@@ -489,14 +489,17 @@ export function normaliseSeriesCard(row: unknown): SeriesCardItem {
 }
 
 const CATALOG_STALE_MS = 1000 * 60 * 2;
+export const HOME_ISR_STALE_MS = 1000 * 60 * 60; // 3600s (matches home ISR window)
+export const MOVIE_ISR_STALE_MS = 1000 * 60 * 60 * 24; // 86400s (matches movie detail ISR window)
 const CATALOG_GC_MS = typeof window === "undefined" ? Infinity : 1000 * 60 * 15;
 const CATALOG_LONG_GC_MS = typeof window === "undefined" ? Infinity : 1000 * 60 * 30;
 
 export const homepageCatalogQuery = () =>
   queryOptions({
     queryKey: ["homepage-catalog"],
-    staleTime: CATALOG_STALE_MS,
-    gcTime: CATALOG_GC_MS,
+    staleTime: HOME_ISR_STALE_MS,
+    gcTime: typeof window === "undefined" ? Infinity : HOME_ISR_STALE_MS,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     queryFn: async (): Promise<HomepageCatalog> => {
       const home = await fetchHomepageCatalog();
@@ -613,8 +616,9 @@ export const moviesQuery = () =>
 export const movieQuery = (slug: string) =>
   queryOptions({
     queryKey: ["movie", slug],
-    staleTime: CATALOG_STALE_MS,
-    gcTime: CATALOG_GC_MS,
+    staleTime: MOVIE_ISR_STALE_MS,
+    gcTime: typeof window === "undefined" ? Infinity : CATALOG_LONG_GC_MS,
+    refetchOnMount: false,
     refetchOnWindowFocus: false,
     queryFn: async () => {
       const serverMovie = await fetchCatalogMovieBySlug({ data: { slug } }).catch(() => null);

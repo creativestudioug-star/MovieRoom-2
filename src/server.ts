@@ -37,6 +37,7 @@ import {
   toPublicMaintenanceStatus,
 } from "./lib/maintenance.server";
 import { logSecurityEvent } from "./lib/security-log.server";
+import { HOME_CACHE_CONTROL, MOVIE_CACHE_CONTROL } from "./lib/movie-isr.server";
 
 function isCloudflareWorkersRuntime(): boolean {
   return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
@@ -147,6 +148,7 @@ const PRIVATE_PATH_PREFIXES = [
   "/api/munowatch/download",
   "/api/public/marzpay/",
   "/api/cron/",
+  "/api/revalidate",
   "/api/local-db",
   "/api/vitals",
   "/api/movies/",
@@ -244,15 +246,29 @@ export function applyResponseCachePolicy(request: Request, response: Response): 
         typeof import.meta !== "undefined"
           ? (import.meta as { env?: { MODE?: string } }).env?.MODE
           : undefined;
+      const effectiveHost =
+        (request.headers.get("x-forwarded-host") || request.headers.get("host") || url.hostname)
+          .split(",")[0]
+          ?.split(":")[0]
+          ?.trim()
+          .toLowerCase() ?? "";
       const isDevServer =
         viteMode === "development" ||
-        url.hostname === "127.0.0.1" ||
-        url.hostname === "localhost";
+        effectiveHost === "127.0.0.1" ||
+        effectiveHost === "localhost";
       if (isDevServer) {
         headers.set("Cache-Control", "no-store, no-cache, must-revalidate");
         headers.set("CDN-Cache-Control", "no-store");
+      } else if (path === "/") {
+        // Home page ISR fallback: 1h CDN cache, 24h stale-while-revalidate
+        headers.set("Cache-Control", HOME_CACHE_CONTROL);
+        headers.set("CDN-Cache-Control", HOME_CACHE_CONTROL);
+      } else if (/^\/movie\/[^/]+\/?$/.test(path)) {
+        // Movie detail page ISR fallback: 24h CDN cache, 7d stale-while-revalidate
+        headers.set("Cache-Control", MOVIE_CACHE_CONTROL);
+        headers.set("CDN-Cache-Control", MOVIE_CACHE_CONTROL);
       } else {
-        // Public catalog SSR HTML: revalidate immediately in browser, allow brief edge SWR cache
+        // Other public catalog SSR HTML: revalidate immediately in browser, brief edge SWR cache
         headers.set("Cache-Control", "public, max-age=0, s-maxage=30, stale-while-revalidate=120");
         headers.set("CDN-Cache-Control", "public, max-age=30, stale-while-revalidate=120");
       }

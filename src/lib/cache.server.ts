@@ -449,9 +449,24 @@ export function invalidateAdminStatsCache() {
   adminStatsCache.clear();
 }
 
+const catalogClearListeners = new Set<() => void>();
+
+/** Registers a callback invoked whenever `invalidateCatalogCache()` runs. */
+export function onCatalogCacheInvalidate(listener: () => void): () => void {
+  catalogClearListeners.add(listener);
+  return () => catalogClearListeners.delete(listener);
+}
+
 /** Invalidates all public catalogue entries and stream metadata caches after admin mutations or catalog syncs. */
 export function invalidateCatalogCache() {
   catalogCache.clear();
   playUrlCache.invalidatePrefix("stream-meta:");
   adminStatsCache.clear();
+  for (const listener of catalogClearListeners) {
+    try {
+      listener();
+    } catch {
+      // never fail cache invalidation
+    }
+  }
 }

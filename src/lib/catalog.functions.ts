@@ -674,7 +674,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
         totalCount: 0,
       };
     }
-    const { catalogCache } = await import("./cache.server");
+    const { getIsrHomeRows } = await import("./movie-isr.server");
     const slimCard = (m: Movie, keepFullDescription = false): Movie => ({
       ...m,
       description:
@@ -690,8 +690,8 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     });
     const slimList = (list: Movie[]) => list.map((m) => slimCard(m, false));
 
-    const payload = await catalogCache.getOrLoad(
-      `catalog:homepage:v7:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+    const payload = await getIsrHomeRows(
+      `v7:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),
@@ -756,7 +756,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
           totalCount: movies.length,
         };
       },
-      { ttlMs: 60_000, staleTtlMs: 300_000 },
+      (res) => res.totalCount > 0 || res.trending.length > 0,
     );
 
     // Fire-and-forget server keep-alive & Hop-1 pre-warm for featured/trending movies (throttled every 6m)
@@ -1541,34 +1541,45 @@ export const fetchCatalogMovieBySlug = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<Movie | null> => {
     await assertTranslatedAccess("fetchCatalogMovieBySlug");
     if (HIDE_ALL_PUBLIC_CATALOG) return null;
-    const { catalogCache } = await import("./cache.server");
-    return catalogCache.getOrLoad(
-      `catalog:movie:v7:${CATALOG_PROVIDER_CACHE_SCOPE}:${data.slug}`,
-      async () => {
-        const [{ supabaseAdmin }, { fetchLiveMunowatchMovieBySlugOrId }] = await Promise.all([
-          import("@/integrations/supabase/client.server"),
-          import("./munowatch-live.server"),
-        ]);
+    const { getIsrMovieBySlug } = await import("./movie-isr.server");
+    return getIsrMovieBySlug(`v7:${CATALOG_PROVIDER_CACHE_SCOPE}`, data.slug, async () => {
+      const [{ supabaseAdmin }, { fetchLiveMunowatchMovieBySlugOrId }] = await Promise.all([
+        import("@/integrations/supabase/client.server"),
+        import("./munowatch-live.server"),
+      ]);
 
-        // Live Munowatch movie lookup by canonical `-mw-<id>` slug, UUID, or numeric ID
-        const liveMovie = await fetchLiveMunowatchMovieBySlugOrId(data.slug).catch(() => null);
-        if (liveMovie) {
-          return liveMovie;
-        }
+      // Live Munowatch movie lookup by canonical `-mw-<id>` slug, UUID, or numeric ID.
+      // Transient upstream errors are allowed to throw so ISR never caches failures or returns false 404s.
+      let liveError: unknown = null;
+      let liveMovie: Movie | null = null;
+      try {
+        liveMovie = await fetchLiveMunowatchMovieBySlugOrId(data.slug, {
+          throwOnTransientError: true,
+        });
+      } catch (err) {
+        liveError = err;
+      }
+      if (liveMovie) {
+        return liveMovie;
+      }
 
-        const { data: row, error } = await supabaseAdmin
-          .from("movies")
-          .select(MOVIE_SELECT)
-          .eq("slug", data.slug)
-          .eq("published", true)
-          .maybeSingle();
-        if (!error && row && isVisiblePublicCatalogRecord(row)) {
-          return normaliseMovie(row);
-        }
-        return null;
-      },
-      { ttlMs: 90_000, staleTtlMs: 300_000 },
-    );
+      const { data: row, error } = await supabaseAdmin
+        .from("movies")
+        .select(MOVIE_SELECT)
+        .eq("slug", data.slug)
+        .eq("published", true)
+        .maybeSingle();
+      if (!error && row && isVisiblePublicCatalogRecord(row)) {
+        return normaliseMovie(row);
+      }
+      if (liveError) {
+        throw liveError;
+      }
+      if (error) {
+        throw error;
+      }
+      return null;
+    });
   });
 
 export const fetchCatalogGenres = createServerFn({ method: "GET" }).handler(async () => {

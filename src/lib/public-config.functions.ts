@@ -6,11 +6,12 @@ export type PublicSupabaseRuntimeConfig = {
   publishableKey: string | null;
   bunnyCdnOrigin?: string | null;
   cfImageResizing?: boolean;
+  canonicalOrigin?: string;
 };
 
 /**
  * Returns ONLY public, browser-safe runtime details (Supabase project URL + publishable/anon key,
- * optional public Bunny.net Pull Zone CDN hostname, and Cloudflare Image Resizing toggle).
+ * optional public Bunny.net Pull Zone CDN hostname, Cloudflare Image Resizing toggle, and canonical origin).
  * Never returns service-role keys, secret keys, or database passwords.
  */
 export const getPublicSupabaseRuntimeConfig = createServerFn({ method: "GET" }).handler(
@@ -18,7 +19,12 @@ export const getPublicSupabaseRuntimeConfig = createServerFn({ method: "GET" }).
     const [
       { resolveServerSupabaseConfig },
       { getBunnyCdnOriginServer, isCloudflareImageResizingEnabledServer },
-    ] = await Promise.all([import("./supabase-url.server"), import("./env.server")]);
+      { resolveCanonicalOrigin },
+    ] = await Promise.all([
+      import("./supabase-url.server"),
+      import("./env.server"),
+      import("./movie-isr.server"),
+    ]);
     const cfg = resolveServerSupabaseConfig();
     const safeKey =
       cfg.publishableKey && isSafePublicSupabaseKey(cfg.publishableKey)
@@ -29,6 +35,7 @@ export const getPublicSupabaseRuntimeConfig = createServerFn({ method: "GET" }).
       publishableKey: safeKey,
       bunnyCdnOrigin: getBunnyCdnOriginServer(),
       cfImageResizing: isCloudflareImageResizingEnabledServer(),
+      canonicalOrigin: resolveCanonicalOrigin(),
     };
   },
 );

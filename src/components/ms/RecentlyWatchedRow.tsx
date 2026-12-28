@@ -45,6 +45,8 @@ function RecentlyWatchedCard({
             alt={displayTitle}
             loading="lazy"
             decoding="async"
+            width={400}
+            height={600}
             referrerPolicy="no-referrer"
             className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
           />

@@ -15,6 +15,7 @@ import {
   type SeriesCardItem,
 } from "./catalog";
 import {
+  MunowatchApiError,
   extractReleaseYearFromPlayUrl,
   extractReleaseYearFromTitle,
   fetchMunowatchDashboard,
@@ -838,7 +839,7 @@ export async function searchLiveMunowatch(
  */
 export async function fetchLiveMunowatchMovieBySlugOrId(
   slugOrId: string,
-  options?: { includeUnpublished?: boolean },
+  options?: { includeUnpublished?: boolean; throwOnTransientError?: boolean },
 ): Promise<Movie | null> {
   if (MUNOWATCH_API_DISCONNECTED) return null;
   const key = slugOrId.trim();
@@ -868,14 +869,22 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
     }
   }
 
-  return catalogCache.getOrLoad(
-    `munowatch:live:movie-detail:v2:${munowatchId}`,
+  const cacheKey = `munowatch:live:movie-detail:v2:${munowatchId}`;
+  const result = await catalogCache.getOrLoad(
+    cacheKey,
     async () => {
       const existingReg = reg.byMovieId.get(munowatchId) ?? regHit;
       let detail: MunowatchMovieDetail | null = null;
       try {
         detail = await fetchMunowatchMovie(munowatchId, { retries: 1, suppressErrorLog: true });
-      } catch {
+      } catch (err) {
+        const isNotFound =
+          err instanceof MunowatchApiError &&
+          (err.status === 404 || err.status === 410) &&
+          !err.isHtmlHostError;
+        if (!isNotFound && !existingReg && options?.throwOnTransientError) {
+          throw err;
+        }
         detail = null;
       }
 
@@ -969,8 +978,12 @@ export async function fetchLiveMunowatchMovieBySlugOrId(
         categories,
       };
     },
-    { ttlMs: 120_000, staleTtlMs: 300_000, allowDistributed: false },
+    { ttlMs: 86_400_000, staleTtlMs: 604_800_000, allowDistributed: false, fallbackToStaleOnError: true },
   );
+  if (result === null) {
+    catalogCache.invalidate(cacheKey);
+  }
+  return result;
 }
 
 function parseSeasonAndEpisode(

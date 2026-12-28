@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { useEffect, useState } from "react";
 import { Globe, Loader2, Mic, Play, Star, User } from "lucide-react";
 import { getMoviePreview, movieQuery, similarMoviesQuery, type CastDetail } from "@/lib/catalog";
+import { fetchCatalogMovieBySlug } from "@/lib/catalog.functions";
 import { getYocinemaCastProfile, getYocinemaRelatedTitles } from "@/lib/yocinema.functions";
 import { formatDuration } from "@/lib/format";
 import {
@@ -24,30 +25,102 @@ import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 
+const DEFAULT_CANONICAL_ORIGIN = "https://moviestream.uk";
+
+function toAbsoluteSeoImageUrl(rawUrl: string | null | undefined, origin: string): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/")) return `${origin.replace(/\/+$/, "")}${trimmed}`;
+  return null;
+}
+
+function buildMovieSeoPayload(
+  movie: {
+    title: string;
+    description: string;
+    poster_url?: string | null;
+    backdrop_url?: string | null;
+    slug: string;
+  },
+  origin = DEFAULT_CANONICAL_ORIGIN,
+) {
+  const safeOrigin = origin.replace(/\/+$/, "");
+  const cleanDescription = (movie.description || `${movie.title} streaming on MovieStream.`)
+    .replace(/\s+/g, " ")
+    .trim();
+  const posterUrl = toAbsoluteSeoImageUrl(movie.poster_url || movie.backdrop_url, safeOrigin);
+  return {
+    title: movie.title,
+    description: cleanDescription,
+    posterUrl,
+    canonicalUrl: `${safeOrigin}/movie/${encodeURIComponent(movie.slug)}`,
+  };
+}
+
+function MovieNotFound() {
+  return (
+    <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 px-4 pt-24 text-center">
+      <h1 className="font-display text-3xl sm:text-4xl">Movie not found</h1>
+      <p className="max-w-md text-sm text-muted-foreground">
+        This movie could not be found or is no longer available.
+      </p>
+      <Button asChild variant="hero">
+        <Link to="/movies">Browse Movies</Link>
+      </Button>
+    </div>
+  );
+}
+
 export const Route = createFileRoute("/movie/$slug")({
   loader: async ({ context, params }) => {
     if (typeof window !== "undefined") {
       const cached =
         context.queryClient.getQueryData(movieQuery(params.slug).queryKey) ??
         getMoviePreview(params.slug);
-      void context.queryClient.prefetchQuery(movieQuery(params.slug)).catch(() => null);
-      return cached ? { title: cached.title, description: cached.description } : null;
+      if (!context.queryClient.getQueryData(movieQuery(params.slug).queryKey)) {
+        void context.queryClient.prefetchQuery(movieQuery(params.slug)).catch(() => null);
+      }
+      return cached ? buildMovieSeoPayload(cached, window.location.origin) : null;
     }
-    const movie = await context.queryClient.ensureQueryData(movieQuery(params.slug));
+    // Server render: single deduplicated fetch via ISR-backed server function (86400s TTL, tagged movie-<id>).
+    // Seed queryClient immediately so page render reuses the exact same movie without refetching.
+    // Transient upstream errors propagate instead of caching or returning a false 404.
+    const movie = await fetchCatalogMovieBySlug({ data: { slug: params.slug } });
     if (!movie) throw notFound();
-    return { title: movie.title, description: movie.description };
+    context.queryClient.setQueryData(movieQuery(params.slug).queryKey, movie);
+    return buildMovieSeoPayload(movie, DEFAULT_CANONICAL_ORIGIN);
   },
-  head: ({ loaderData }) => ({
-    meta: loaderData
-      ? [
-          { title: `${loaderData.title} — Watch on MovieStream` },
-          { name: "description", content: loaderData.description.slice(0, 155) },
-          { property: "og:title", content: `${loaderData.title} — MovieStream` },
-          { property: "og:description", content: loaderData.description.slice(0, 155) },
-          { property: "og:type", content: "video.movie" },
-        ]
-      : [{ title: "MovieStream — Watch Movies Online" }],
-  }),
+  head: ({ loaderData }) => {
+    if (!loaderData) {
+      return {
+        meta: [{ title: "MovieStream — Watch Movies Online" }],
+      };
+    }
+    const pageTitle = `${loaderData.title} — Watch on MovieStream`;
+    const metaDesc = loaderData.description.slice(0, 155);
+    return {
+      meta: [
+        { title: pageTitle },
+        { name: "description", content: metaDesc },
+        { property: "og:title", content: pageTitle },
+        { property: "og:description", content: metaDesc },
+        { property: "og:type", content: "video.movie" },
+        { property: "og:url", content: loaderData.canonicalUrl },
+        ...(loaderData.posterUrl
+          ? [
+              { property: "og:image", content: loaderData.posterUrl },
+              { name: "twitter:image", content: loaderData.posterUrl },
+            ]
+          : []),
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:title", content: pageTitle },
+        { name: "twitter:description", content: metaDesc },
+      ],
+      links: [{ rel: "canonical", href: loaderData.canonicalUrl }],
+    };
+  },
+  notFoundComponent: MovieNotFound,
   pendingComponent: Spinner,
   component: MovieDetails,
 });
@@ -141,6 +214,8 @@ function MovieDetails() {
           alt=""
           loading="eager"
           decoding="async"
+          width={1920}
+          height={1088}
           referrerPolicy="no-referrer"
           onError={(e) => {
             if (!applyCdnImageFallback(e.currentTarget, [movie.poster_url, posterFallback])) {
@@ -377,6 +452,8 @@ function MovieDetails() {
                       alt={c.name}
                       loading="lazy"
                       decoding="async"
+                      width={112}
+                      height={112}
                       referrerPolicy="no-referrer"
                       onError={(e) => {
                         applyCdnImageFallback(e.currentTarget);
@@ -405,6 +482,8 @@ function MovieDetails() {
             alt={`${movie.title} still`}
             loading="lazy"
             decoding="async"
+            width={1280}
+            height={720}
             referrerPolicy="no-referrer"
             onError={(e) => {
               applyCdnImageFallback(e.currentTarget);
@@ -417,12 +496,12 @@ function MovieDetails() {
       {movie.trailer_url && (
         <section className="mx-auto max-w-[1600px] px-4 py-10 md:px-8">
           <h2 className="mb-4 text-3xl">Trailer</h2>
-          <video src={movie.trailer_url} controls preload="metadata" playsInline poster={toCdnAssetUrl(movie.backdrop_url)} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
+          <video src={movie.trailer_url} controls preload="none" playsInline poster={toCdnAssetUrl(movie.backdrop_url)} className="aspect-video w-full max-w-4xl rounded-xl bg-muted shadow-card" />
         </section>
       )}
 
       <div className="py-6">
-        <MovieRow title="More Like This" movies={similar} />
+        <MovieRow title="More Like This" movies={similar} defer />
       </div>
 
       <Dialog open={!!selectedCast} onOpenChange={(open) => !open && setSelectedCast(null)}>

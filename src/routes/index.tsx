@@ -39,6 +39,16 @@ function hasCachedNonTranslatedPreference(queryClient: {
   return entries.some(([, value]) => value === "non_translated");
 }
 
+function toAbsoluteSeoUrl(rawUrl: string | null | undefined, origin: string): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith("/")) return `${origin.replace(/\/+$/, "")}${trimmed}`;
+  return null;
+}
+
+const DEFAULT_CANONICAL_ORIGIN = "https://moviestream.uk";
+
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
     if (typeof window !== "undefined") {
@@ -56,35 +66,57 @@ export const Route = createFileRoute("/")({
             });
           })
           .catch(() => null);
-      } else {
+      } else if (!context.queryClient.getQueryData(homepageCatalogQuery().queryKey)) {
         void context.queryClient.prefetchQuery(homepageCatalogQuery()).catch(() => null);
       }
-      return;
+      const cachedHome = context.queryClient.getQueryData<HomepageCatalog>(
+        homepageCatalogQuery().queryKey,
+      );
+      return {
+        canonicalUrl: `${DEFAULT_CANONICAL_ORIGIN}/`,
+        featuredPosterUrl: toAbsoluteSeoUrl(
+          cachedHome?.featured?.backdrop_url || cachedHome?.featured?.poster_url,
+          DEFAULT_CANONICAL_ORIGIN,
+        ),
+      };
     }
-    // Prefetch SWR-cached slim homepage payload during SSR for instant first paint,
-    // bounded with a short deadline in dev so cold startup health checks never time out.
+    // Prefetch ISR-cached (3600s fresh / 86400s SWR) slim homepage payload during SSR
+    // for instant first paint & full crawler HTML, bounded by a short deadline in dev.
     const ssrPrefetchBudgetMs = import.meta.env.DEV ? 1500 : 4000;
-    await Promise.race([
+    const home = await Promise.race([
       context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), ssrPrefetchBudgetMs)),
     ]);
+    return {
+      canonicalUrl: `${DEFAULT_CANONICAL_ORIGIN}/`,
+      featuredPosterUrl: toAbsoluteSeoUrl(
+        home?.featured?.backdrop_url || home?.featured?.poster_url,
+        DEFAULT_CANONICAL_ORIGIN,
+      ),
+    };
   },
-  head: () => ({
-    meta: [
-      { title: "MovieStream — Watch Movies & Series Online in HD" },
-      {
-        name: "description",
-        content:
-          "Trending, latest and African movies streaming in HD. Subscriptions from UGX 3,000 a week.",
-      },
-      { property: "og:title", content: "MovieStream — Watch Movies & Series Online" },
-      {
-        property: "og:description",
-        content:
-          "Trending, latest and African movies streaming in HD. Subscriptions from UGX 3,000 a week.",
-      },
-    ],
-  }),
+  head: ({ loaderData }) => {
+    const canonicalUrl = loaderData?.canonicalUrl ?? `${DEFAULT_CANONICAL_ORIGIN}/`;
+    const desc =
+      "Trending, latest and African movies streaming in HD. Subscriptions from UGX 3,000 a week.";
+    return {
+      meta: [
+        { title: "MovieStream — Watch Movies & Series Online in HD" },
+        { name: "description", content: desc },
+        { property: "og:title", content: "MovieStream — Watch Movies & Series Online" },
+        { property: "og:description", content: desc },
+        { property: "og:type", content: "website" },
+        { property: "og:url", content: canonicalUrl },
+        ...(loaderData?.featuredPosterUrl
+          ? [
+              { property: "og:image", content: loaderData.featuredPosterUrl },
+              { name: "twitter:image", content: loaderData.featuredPosterUrl },
+            ]
+          : []),
+      ],
+      links: [{ rel: "canonical", href: canonicalUrl }],
+    };
+  },
   component: Home,
 });
 

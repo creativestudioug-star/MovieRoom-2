@@ -149,6 +149,7 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const CSRF_EXEMPT_PREFIXES = [
   "/api/public/marzpay/webhook",
   "/api/cron/",
+  "/api/revalidate",
   "/api/mobile/",
   "/api/preview/beat",
 ];
@@ -237,6 +238,7 @@ const API_ROUTE_METHOD_RULES: readonly RouteMethodRule[] = [
   { match: (p) => p === "/api/public/marzpay/webhook", methods: ["GET", "HEAD", "POST"] },
   { match: (p) => p === "/api/cron/munowatch-sync", methods: ["POST"] },
   { match: (p) => p === "/api/cron/yocinema-sync", methods: ["POST"] },
+  { match: (p) => p === "/api/revalidate", methods: ["POST"] },
   { match: (p) => p === "/api/local-db", methods: ["POST"] },
   { match: (p) => p === "/api/download", methods: ["GET", "HEAD"] },
   { match: (p) => p === "/api/app/download", methods: ["GET", "HEAD"] },
