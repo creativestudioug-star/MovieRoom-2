@@ -1,46 +1,26 @@
 import { Link, useNavigate, useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeftRight,
   Clapperboard,
   Film,
   FolderTree,
-  Gift,
-  Globe2,
   Home,
-  Languages,
-  LayoutDashboard,
   ListVideo,
   Loader2,
-  LogOut,
   Menu,
-  MonitorSmartphone,
   Search,
-  Settings,
-  Shield,
   Tags,
   Trophy,
   User,
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Logo } from "./Logo";
-import { GlobalSearchBar } from "./GlobalSearchBar";
 import { Button } from "@/components/ui/button";
-import { Sheet, SheetContent, SheetTrigger, SheetTitle } from "@/components/ui/sheet";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  DropdownMenuLabel,
-} from "@/components/ui/dropdown-menu";
 import { useAuth } from "@/hooks/use-auth";
 import { PremiumCrown, usePremium } from "./Premium";
 import { supabase } from "@/integrations/supabase/client";
-import { revokeCurrentDeviceOnLogoutFn } from "@/lib/devices.functions";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { withAuthTimeout } from "@/lib/auth-guard";
 import {
@@ -51,17 +31,19 @@ import {
   type ContentPreference,
 } from "@/lib/content-preference";
 import { cn } from "@/lib/utils";
+import type { HeaderNavItem } from "./SiteHeaderMenu";
 
-type NavItem = {
-  key: string;
-  to: string;
-  search?: Record<string, string>;
-  label: string;
-  icon: ComponentType<{ className?: string }>;
-  exact?: boolean;
-};
+const LazyGlobalSearchBar = lazy(() =>
+  import("./GlobalSearchBar").then((m) => ({ default: m.GlobalSearchBar })),
+);
+const LazySiteHeaderMenu = lazy(() =>
+  import("./SiteHeaderMenu").then((m) => ({ default: m.SiteHeaderMenu })),
+);
+const LazySiteHeaderAccountMenu = lazy(() =>
+  import("./SiteHeaderAccountMenu").then((m) => ({ default: m.SiteHeaderAccountMenu })),
+);
 
-const TRANSLATED_NAV: NavItem[] = [
+const TRANSLATED_NAV: HeaderNavItem[] = [
   { key: "home", to: "/", label: "Home", icon: Home, exact: true },
   { key: "movies", to: "/movies", label: "Movies", icon: Clapperboard },
   { key: "series", to: "/series", label: "Series", icon: ListVideo },
@@ -69,7 +51,7 @@ const TRANSLATED_NAV: NavItem[] = [
   { key: "plans", to: "/plans", label: "Subscriptions", icon: Tags },
 ];
 
-const NON_TRANSLATED_NAV: NavItem[] = [
+const NON_TRANSLATED_NAV: HeaderNavItem[] = [
   { key: "home", to: "/", label: "Home", icon: Home, exact: true },
   {
     key: "movies",
@@ -90,22 +72,133 @@ const NON_TRANSLATED_NAV: NavItem[] = [
   { key: "plans", to: "/plans", label: "Subscriptions", icon: Tags },
 ];
 
+function DeferredGlobalSearchBar({ placeholderText }: { placeholderText: string }) {
+  const navigate = useNavigate();
+  const [activated, setActivated] = useState(false);
+  const [seedQuery, setSeedQuery] = useState("");
+  const [openDesktop, setOpenDesktop] = useState(false);
+  const [openMobile, setOpenMobile] = useState(false);
+
+  // Support `/` keyboard shortcut immediately before the full search chunk is loaded
+  useEffect(() => {
+    if (activated) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key !== "/" ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        document.activeElement instanceof HTMLInputElement ||
+        document.activeElement instanceof HTMLTextAreaElement ||
+        document.activeElement instanceof HTMLSelectElement ||
+        (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (window.innerWidth < 768) {
+        setOpenMobile(true);
+      } else {
+        setOpenDesktop(true);
+      }
+      setActivated(true);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [activated]);
+
+  const submitFallback = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = seedQuery.trim();
+    void navigate({ to: "/search", search: trimmed ? { q: trimmed } : {} });
+  };
+
+  const fallbackUi = (
+    <div className="relative flex items-center">
+      <form
+        onSubmit={submitFallback}
+        className="relative hidden md:block"
+        role="search"
+        aria-label="Search movies and series"
+        data-form-type="other"
+        suppressHydrationWarning
+      >
+        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <input
+          type="search"
+          value={seedQuery}
+          onFocus={() => {
+            setOpenDesktop(true);
+            setActivated(true);
+          }}
+          onPointerEnter={() => {
+            void import("./GlobalSearchBar").catch(() => {});
+          }}
+          onChange={(e) => {
+            setSeedQuery(e.target.value);
+            setOpenDesktop(true);
+            setActivated(true);
+          }}
+          placeholder={placeholderText}
+          aria-label="Search movies and series"
+          autoComplete="off"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+          suppressHydrationWarning
+          className="h-9 w-40 rounded-lg border border-border/80 bg-surface/90 pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground outline-none transition-[width,border-color] duration-200 focus:border-primary/70 focus:ring-1 focus:ring-primary/40 lg:w-44 xl:w-60"
+        />
+      </form>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="Search movies and series"
+        aria-expanded={false}
+        className="size-9 sm:size-10 md:hidden"
+        onPointerEnter={() => {
+          void import("./GlobalSearchBar").catch(() => {});
+        }}
+        onClick={() => {
+          setOpenMobile(true);
+          setActivated(true);
+        }}
+      >
+        <Search className="size-5" />
+      </Button>
+    </div>
+  );
+
+  if (!activated) return fallbackUi;
+
+  return (
+    <Suspense fallback={fallbackUi}>
+      <LazyGlobalSearchBar
+        initialQuery={seedQuery}
+        initialOpen={openDesktop}
+        initialMobileOpen={openMobile}
+        autoFocusDesktop={openDesktop}
+      />
+    </Suspense>
+  );
+}
+
 export function SiteHeader() {
   const [scrolled, setScrolled] = useState(false);
   const { user, isAdmin, contentPreference, setContentPreference } = useAuth();
   const premium = usePremium();
+  const [menuMounted, setMenuMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [switchingCatalogue, setSwitchingCatalogue] = useState(false);
-  const close = () => setMenuOpen(false);
   const navigate = useNavigate();
   const router = useRouter();
   const pathname = useRouterState({
     select: (s) => (s.resolvedLocation ?? s.location).pathname,
   });
   const qc = useQueryClient();
-  const revokeDeviceFn = useServerFn(revokeCurrentDeviceOnLogoutFn);
 
-  const navItems = useMemo<NavItem[]>(() => {
+  const navItems = useMemo<HeaderNavItem[]>(() => {
     if (user && contentPreference === "non_translated") {
       return NON_TRANSLATED_NAV;
     }
@@ -114,12 +207,16 @@ export function SiteHeader() {
 
   const effectivePreference: ContentPreference =
     contentPreference === "non_translated" ? "non_translated" : "translated";
-  const activeProviderMeta = user ? CATALOGUE_PROVIDERS[effectivePreference] : null;
+  const isNonTranslated = Boolean(user && effectivePreference === "non_translated");
+  const activeProviderTitle = user ? CATALOGUE_PROVIDERS[effectivePreference].title : null;
   const targetPreference: ContentPreference | null = user
     ? effectivePreference === "translated"
       ? "non_translated"
       : "translated"
     : null;
+  const searchPlaceholder = isNonTranslated
+    ? "Search movies, series, Nollywood..."
+    : "Search movies, series, VJs...";
 
   async function handleQuickSwitchCatalogue() {
     if (!targetPreference || switchingCatalogue) return;
@@ -153,8 +250,15 @@ export function SiteHeader() {
 
   async function signOut() {
     try {
-      const deviceId = await getOrCreateWebDeviceId();
-      await withAuthTimeout(revokeDeviceFn({ data: { deviceId } }).catch(() => null), 2500, null);
+      const [deviceId, { revokeCurrentDeviceOnLogoutFn }] = await Promise.all([
+        getOrCreateWebDeviceId(),
+        import("@/lib/devices.functions"),
+      ]);
+      await withAuthTimeout(
+        revokeCurrentDeviceOnLogoutFn({ data: { deviceId } }).catch(() => null),
+        2500,
+        null,
+      );
     } catch {
       // ignore
     }
@@ -184,6 +288,19 @@ export function SiteHeader() {
     await withAuthTimeout(supabase.auth.signOut().catch(() => null), 3000, null);
     void navigate({ to: "/auth", replace: true });
   }
+
+  const accountFallbackButton = (
+    <Button
+      variant="glass"
+      size="icon"
+      aria-label="Account menu"
+      title="Profile"
+      className="relative inline-flex size-9 shrink-0 rounded-full border border-border/80 bg-surface/90 text-foreground hover:border-primary/60 hover:bg-accent sm:size-10 [&_svg]:size-5"
+    >
+      <User className="size-5" />
+      {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
+    </Button>
+  );
 
   return (
     <header
@@ -244,68 +361,18 @@ export function SiteHeader() {
               </span>
             </button>
           )}
-          <GlobalSearchBar />
+          <DeferredGlobalSearchBar placeholderText={searchPlaceholder} />
           {user ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="glass"
-                  size="icon"
-                  aria-label="Account menu"
-                  title="Profile"
-                  className="relative inline-flex size-9 shrink-0 rounded-full border border-border/80 bg-surface/90 text-foreground hover:border-primary/60 hover:bg-accent sm:size-10 [&_svg]:size-5"
-                >
-                  <User className="size-5" />
-                  {premium && <PremiumCrown className="absolute -right-1 -top-1.5 text-sm" />}
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-60">
-                <DropdownMenuLabel className="space-y-1">
-                  <div className="flex items-center gap-1.5 truncate">
-                    {premium && <PremiumCrown />}
-                    <span className="truncate">{user.email}</span>
-                  </div>
-                  {activeProviderMeta && (
-                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-primary">
-                      {effectivePreference === "translated" ? (
-                        <Languages className="size-3 shrink-0" />
-                      ) : (
-                        <Globe2 className="size-3 shrink-0" />
-                      )}
-                      <span className="truncate">{activeProviderMeta.title}</span>
-                    </div>
-                  )}
-                </DropdownMenuLabel>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => navigate({ to: "/account" })}>
-                  <LayoutDashboard className="mr-2 size-4" /> My account
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => navigate({ to: "/account", search: { tab: "settings" } })}
-                >
-                  <Settings className="mr-2 size-4 text-primary" /> Catalogue Settings
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => navigate({ to: "/account", search: { tab: "referrals" } })}
-                >
-                  <Gift className="mr-2 size-4 text-primary" /> Refer &amp; Earn
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => navigate({ to: "/account", search: { tab: "devices" } })}
-                >
-                  <MonitorSmartphone className="mr-2 size-4" /> My Devices
-                </DropdownMenuItem>
-                {isAdmin && (
-                  <DropdownMenuItem onClick={() => navigate({ to: "/admin" })}>
-                    <Shield className="mr-2 size-4" /> Admin dashboard
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={signOut}>
-                  <LogOut className="mr-2 size-4" /> Log out
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <Suspense fallback={accountFallbackButton}>
+              <LazySiteHeaderAccountMenu
+                user={user}
+                isAdmin={isAdmin}
+                premium={premium}
+                effectivePreference={effectivePreference}
+                activeProviderTitle={activeProviderTitle}
+                onSignOut={() => void signOut()}
+              />
+            </Suspense>
           ) : (
             <Button asChild variant="hero" size="sm" className="hidden shrink-0 sm:inline-flex">
               <Link to="/auth" activeOptions={{ includeSearch: false }} activeProps={{ className: "" }}>
@@ -314,142 +381,37 @@ export function SiteHeader() {
               </Link>
             </Button>
           )}
-          <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
-            <SheetTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-9 sm:size-10 lg:hidden"
-                aria-label="Open menu"
-              >
-                <Menu className="size-5" />
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="right" className="flex w-72 max-w-[85vw] flex-col p-5">
-              <SheetTitle className="sr-only">Navigation menu</SheetTitle>
-              <div className="mb-4 border-b border-border pb-4 pr-8">
-                <Logo />
-                {user && (
-                  <p className="mt-2 flex items-center gap-1.5 truncate text-xs text-muted-foreground">
-                    {premium && <PremiumCrown />}
-                    <span className="truncate">{user.email}</span>
-                  </p>
-                )}
-                {activeProviderMeta && (
-                  <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-primary">
-                    {effectivePreference === "translated" ? (
-                      <Languages className="size-3 shrink-0" />
-                    ) : (
-                      <Globe2 className="size-3 shrink-0" />
-                    )}
-                    <span className="truncate">{activeProviderMeta.title}</span>
-                  </p>
-                )}
-              </div>
-              <nav
-                className="flex flex-1 flex-col gap-1 overflow-y-auto"
-                aria-label="Mobile navigation"
-              >
-                {navItems.map((n) => (
-                  <Link
-                    onClick={close}
-                    key={n.key}
-                    to={n.to}
-                    {...(n.search ? { search: n.search } : {})}
-                    activeOptions={{ exact: Boolean(n.exact), includeSearch: Boolean(n.search) }}
-                    className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    activeProps={{ className: "bg-accent text-foreground font-semibold" }}
-                  >
-                    <n.icon className="size-4 shrink-0" />
-                    {n.label}
-                  </Link>
-                ))}
-                <Link
-                  onClick={close}
-                  to="/search"
-                  search={{}}
-                  className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  activeProps={{ className: "bg-accent text-foreground font-semibold" }}
-                >
-                  <Search className="size-4 shrink-0" />
-                  Search
-                </Link>
-                {user && (
-                  <>
-                    <div className="my-2 border-t border-border" />
-                    <Link
-                      onClick={close}
-                      to="/account"
-                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      activeProps={{ className: "bg-accent text-foreground font-semibold" }}
-                    >
-                      <LayoutDashboard className="size-4 shrink-0" />
-                      My account
-                    </Link>
-                    <Link
-                      onClick={close}
-                      to="/account"
-                      search={{ tab: "settings" }}
-                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <Settings className="size-4 shrink-0 text-primary" />
-                      Catalogue Settings
-                    </Link>
-                    <Link
-                      onClick={close}
-                      to="/account"
-                      search={{ tab: "referrals" }}
-                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <Gift className="size-4 shrink-0 text-primary" />
-                      Refer &amp; Earn
-                    </Link>
-                    <Link
-                      onClick={close}
-                      to="/account"
-                      search={{ tab: "devices" }}
-                      className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      <MonitorSmartphone className="size-4 shrink-0" />
-                      My Devices
-                    </Link>
-                    {isAdmin && (
-                      <Link
-                        onClick={close}
-                        to="/admin"
-                        className="flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2.5 text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                        activeProps={{ className: "bg-accent text-foreground font-semibold" }}
-                      >
-                        <Shield className="size-4 shrink-0" />
-                        Admin dashboard
-                      </Link>
-                    )}
-                  </>
-                )}
-              </nav>
-              <div className="mt-4 border-t border-border pt-4">
-                {user ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    className="min-h-[44px] w-full justify-center"
-                    onClick={() => {
-                      close();
-                      void signOut();
-                    }}
-                  >
-                    <LogOut className="size-4" /> Log out
-                  </Button>
-                ) : (
-                  <Button asChild variant="hero" className="min-h-[44px] w-full">
-                    <Link onClick={close} to="/auth">
-                      Login / Register
-                    </Link>
-                  </Button>
-                )}
-              </div>
-            </SheetContent>
-          </Sheet>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-9 sm:size-10 lg:hidden"
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            onPointerEnter={() => {
+              void import("./SiteHeaderMenu").catch(() => {});
+            }}
+            onClick={() => {
+              setMenuMounted(true);
+              setMenuOpen(true);
+            }}
+          >
+            <Menu className="size-5" />
+          </Button>
+          {menuMounted && (
+            <Suspense fallback={null}>
+              <LazySiteHeaderMenu
+                open={menuOpen}
+                onOpenChange={setMenuOpen}
+                navItems={navItems}
+                user={user}
+                isAdmin={isAdmin}
+                premium={premium}
+                effectivePreference={effectivePreference}
+                activeProviderTitle={activeProviderTitle}
+                onSignOut={() => void signOut()}
+              />
+            </Suspense>
+          )}
         </div>
       </div>
     </header>

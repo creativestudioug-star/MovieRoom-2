@@ -14,7 +14,6 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { verifyDeviceSessionFn } from "@/lib/devices.functions";
-import { claimReferralAtSignupFn } from "@/lib/referrals.functions";
 import {
   getMyContentPreferenceFn,
   setMyContentPreferenceFn,
@@ -72,7 +71,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const verifyDeviceFn = useServerFn(verifyDeviceSessionFn);
-  const claimRefFn = useServerFn(claimReferralAtSignupFn);
   const getPrefFn = useServerFn(getMyContentPreferenceFn);
   const setPrefFn = useServerFn(setMyContentPreferenceFn);
   const lastVerifiedUserRef = useRef<string | null>(null);
@@ -170,15 +168,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const pendingRef = readPendingReferralCode();
     if (pendingRef) {
       savePendingReferralCode(null);
-      claimRefFn({
-        data: {
-          referralCode: pendingRef,
-          phone:
-            typeof currentUser?.user_metadata?.["phone"] === "string"
-              ? currentUser.user_metadata["phone"]
-              : undefined,
-        },
-      }).catch(() => {});
+      const phone =
+        typeof currentUser?.user_metadata?.["phone"] === "string"
+          ? currentUser.user_metadata["phone"]
+          : undefined;
+      void import("@/lib/referrals.functions")
+        .then(({ claimReferralAtSignupFn }) =>
+          claimReferralAtSignupFn({
+            data: { referralCode: pendingRef, phone },
+          }),
+        )
+        .catch(() => {});
     }
 
     // Do not auto-kick while user is actively resolving the 3-device limit screen on /auth
@@ -208,7 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [userId, verifyDeviceFn, claimRefFn]);
+  }, [userId, verifyDeviceFn]);
 
   const {
     data: isAdmin = false,

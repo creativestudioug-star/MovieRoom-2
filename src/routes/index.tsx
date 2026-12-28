@@ -91,7 +91,19 @@ export const Route = createFileRoute("/")({
 function TranslatedHomeView() {
   const { data, isLoading, isError, isFetching, refetch } = useQuery(homepageCatalogQuery());
   useEffect(() => {
-    if (data) seedLocalCatalogFromHomepage(data);
+    if (!data || typeof window === "undefined") return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => seedLocalCatalogFromHomepage(data), {
+        timeout: 1000,
+      });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(() => seedLocalCatalogFromHomepage(data), 300);
+    return () => window.clearTimeout(id);
   }, [data]);
   const rows: HomepageCatalog =
     data && typeof data === "object" && !Array.isArray(data)

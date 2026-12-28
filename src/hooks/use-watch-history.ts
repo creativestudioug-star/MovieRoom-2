@@ -220,9 +220,24 @@ export function WatchHistorySyncBridge() {
       }
     };
 
+    let cancelIdle: (() => void) | null = null;
     if (syncedUserRef.current !== userId) {
       syncedUserRef.current = userId;
-      void syncWithServer();
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === "function") {
+        const id = win.requestIdleCallback(() => {
+          if (!cancelled) void syncWithServer();
+        }, { timeout: 2000 });
+        cancelIdle = () => win.cancelIdleCallback?.(id);
+      } else {
+        const id = window.setTimeout(() => {
+          if (!cancelled) void syncWithServer();
+        }, 1200);
+        cancelIdle = () => window.clearTimeout(id);
+      }
     }
 
     const onOnline = () => {
@@ -246,6 +261,7 @@ export function WatchHistorySyncBridge() {
     window.addEventListener("focus", onFocus);
     return () => {
       cancelled = true;
+      cancelIdle?.();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("focus", onFocus);
     };

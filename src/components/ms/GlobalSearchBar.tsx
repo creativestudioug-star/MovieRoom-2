@@ -117,16 +117,28 @@ function ShortcutIcon({ kind }: { kind: QuickSearchShortcut["kind"] }) {
   return <Calendar className="size-3 text-primary" />;
 }
 
-export function GlobalSearchBar() {
+export type GlobalSearchBarProps = {
+  initialQuery?: string | undefined;
+  initialOpen?: boolean | undefined;
+  initialMobileOpen?: boolean | undefined;
+  autoFocusDesktop?: boolean | undefined;
+};
+
+export function GlobalSearchBar({
+  initialQuery = "",
+  initialOpen = false,
+  initialMobileOpen = false,
+  autoFocusDesktop = false,
+}: GlobalSearchBarProps = {}) {
   const navigate = useNavigate();
   const { user, contentPreference } = useAuth();
   const isNonTranslated = Boolean(user && contentPreference === "non_translated");
   const fetchAxisSearch = useServerFn(fetchAxisSearchFn);
 
-  const [query, setQuery] = useState("");
-  const [debouncedQuery, setDebouncedQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [query, setQuery] = useState(initialQuery);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialQuery.trim());
+  const [open, setOpen] = useState(initialOpen);
+  const [mobileOpen, setMobileOpen] = useState(initialMobileOpen);
   const containerRef = useRef<HTMLDivElement>(null);
   const desktopInputRef = useRef<HTMLInputElement>(null);
   const mobileInputRef = useRef<HTMLInputElement>(null);
@@ -190,6 +202,19 @@ export function GlobalSearchBar() {
     const timer = window.setTimeout(() => mobileInputRef.current?.focus(), 40);
     return () => window.clearTimeout(timer);
   }, [mobileOpen]);
+
+  useEffect(() => {
+    if (!autoFocusDesktop) return;
+    const el = desktopInputRef.current;
+    if (!el) return;
+    el.focus();
+    const len = el.value.length;
+    try {
+      el.setSelectionRange(len, len);
+    } catch {
+      // Ignore input types that disallow selection ranges
+    }
+  }, [autoFocusDesktop]);
 
   // SoftWatch quick search (ONLY for translated preference or unauthenticated visitors)
   const translatedQuery = useQuery({

@@ -10,16 +10,18 @@ import {
   useMatch,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { getPublicSupabaseRuntimeConfig } from "@/lib/public-config.functions";
-import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { MiniPlayerProvider, useMiniPlayer } from "@/hooks/use-mini-player";
 import { WatchHistorySyncBridge } from "@/hooks/use-watch-history";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { MobileBottomNav } from "@/components/ms/MobileBottomNav";
-import { supabase } from "@/integrations/supabase/client";
+
+const LazyToaster = lazy(() =>
+  import("@/components/ui/sonner").then((m) => ({ default: m.Toaster })),
+);
 
 const LazyFloatingMiniPlayer = lazy(() =>
   import("@/components/ms/FloatingMiniPlayer").then((m) => ({ default: m.FloatingMiniPlayer })),
@@ -440,20 +442,32 @@ function RootComponent() {
   const showMobileBottomNav = !hideSiteChrome && !isMaintenanceRoute;
 
   useEffect(() => {
-    if (typeof document !== "undefined" && !document.querySelector('link[data-ms-fonts="1"]')) {
-      const link = document.createElement("link");
-      link.rel = "stylesheet";
-      link.href = GOOGLE_FONTS_HREF;
-      link.dataset.msFonts = "1";
-      document.head.appendChild(link);
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    const loadFonts = () => {
+      if (typeof document !== "undefined" && !document.querySelector('link[data-ms-fonts="1"]')) {
+        const link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = GOOGLE_FONTS_HREF;
+        link.dataset.msFonts = "1";
+        document.head.appendChild(link);
+      }
+    };
+
+    let cancelFonts: () => void;
+    if (typeof win.requestIdleCallback === "function") {
+      const fontId = win.requestIdleCallback(loadFonts, { timeout: 1200 });
+      cancelFonts = () => win.cancelIdleCallback?.(fontId);
+    } else {
+      const fontId = window.setTimeout(loadFonts, 150);
+      cancelFonts = () => window.clearTimeout(fontId);
     }
 
     const startPerf = () => {
       void import("@/lib/perf-monitor").then((m) => m.initPerformanceMonitor()).catch(() => {});
-    };
-    const win = window as Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
     };
     let cancelPerf: () => void;
     if (typeof win.requestIdleCallback === "function") {
@@ -464,48 +478,16 @@ function RootComponent() {
       cancelPerf = () => window.clearTimeout(id);
     }
 
-    let previousUserId: string | null = null;
-    void supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        previousUserId = data.session?.user?.id ?? null;
-      })
-      .catch(() => {});
-
-    const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      if (event !== "SIGNED_IN" && event !== "SIGNED_OUT" && event !== "USER_UPDATED") return;
-      const nextUserId = nextSession?.user?.id ?? null;
-      const changedUser = nextUserId !== previousUserId;
-      previousUserId = nextUserId;
-
-      // Ignore redundant SIGNED_OUT events when no user was signed in (prevents navigation deadlocks)
-      if (event === "SIGNED_OUT" && !changedUser) return;
-
-      // Invalidate only user-scoped queries so public homepage/catalog data stays warm and instant
-      void queryClient.invalidateQueries({
-        predicate: (q) => {
-          const head = Array.isArray(q.queryKey) ? q.queryKey[0] : null;
-          return typeof head === "string" && USER_SCOPED_QUERY_KEYS.has(head);
-        },
-      });
-
-      // Avoid interrupting an active redirect/login transition on /auth
-      if (typeof window !== "undefined" && window.location.pathname === "/auth") return;
-      if (changedUser || event === "USER_UPDATED") {
-        window.setTimeout(() => {
-          void router.invalidate();
-        }, 0);
-      }
-    });
     return () => {
+      cancelFonts();
       cancelPerf();
-      data.subscription.unsubscribe();
     };
-  }, [router, queryClient]);
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <AuthQuerySyncBridge queryClient={queryClient} />
         <WatchHistorySyncBridge />
         <MiniPlayerProvider>
           <NavigationProgressBar />
@@ -523,10 +505,77 @@ function RootComponent() {
           {showMobileBottomNav && <MobileBottomNav />}
           {!hideSiteChrome && <AuthenticatedPopups />}
           <MiniPlayerHost />
-          <Toaster richColors position="top-center" />
+          <DeferredToaster />
         </MiniPlayerProvider>
       </AuthProvider>
     </QueryClientProvider>
+  );
+}
+
+function AuthQuerySyncBridge({ queryClient }: { queryClient: QueryClient }) {
+  const router = useRouter();
+  const { user, loading } = useAuth();
+  const prevStateRef = useRef<{ initialized: boolean; userId: string | null; updatedAt: string | null }>({
+    initialized: false,
+    userId: null,
+    updatedAt: null,
+  });
+
+  useEffect(() => {
+    if (loading) return;
+    const nextUserId = user?.id ?? null;
+    const nextUpdatedAt = user?.updated_at ?? null;
+    const prev = prevStateRef.current;
+
+    if (!prev.initialized) {
+      prevStateRef.current = { initialized: true, userId: nextUserId, updatedAt: nextUpdatedAt };
+      return;
+    }
+
+    const changedUser = nextUserId !== prev.userId;
+    const updatedUser = Boolean(nextUserId && nextUpdatedAt !== prev.updatedAt);
+    prevStateRef.current = { initialized: true, userId: nextUserId, updatedAt: nextUpdatedAt };
+
+    if (!changedUser && !updatedUser) return;
+
+    // Invalidate only user-scoped queries so public homepage/catalog data stays warm and instant
+    void queryClient.invalidateQueries({
+      predicate: (q) => {
+        const head = Array.isArray(q.queryKey) ? q.queryKey[0] : null;
+        return typeof head === "string" && USER_SCOPED_QUERY_KEYS.has(head);
+      },
+    });
+
+    // Avoid interrupting an active redirect/login transition on /auth
+    if (typeof window !== "undefined" && window.location.pathname === "/auth") return;
+    const timer = window.setTimeout(() => {
+      void router.invalidate();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [loading, user?.id, user?.updated_at, queryClient, router]);
+
+  return null;
+}
+
+function DeferredToaster() {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => setMounted(true), { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(() => setMounted(true), 400);
+    return () => window.clearTimeout(id);
+  }, []);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyToaster richColors position="top-center" />
+    </Suspense>
   );
 }
 

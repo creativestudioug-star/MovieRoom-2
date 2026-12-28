@@ -5,8 +5,6 @@
 //
 // Never starts the 2-minute free-preview timer and never receives or exposes playable URLs before auth.
 import type Hls from "hls.js";
-import { warmStreamSource } from "./stream.functions";
-import { warmAxisStreamFn } from "./yocinema-axis.functions";
 
 const WARM_TTL_MS = 1000 * 60 * 10; // 10 min (strictly within 12m fresh / 20m SWR server playUrlCache TTL)
 const MAX_WARMED_KEYS = 100;
@@ -203,7 +201,8 @@ function runWarm(
   preconnectKnownVideoCdn();
   if (!shouldWarm(key)) return;
 
-  void warmStreamSource({ data: payload })
+  void import("./stream.functions")
+    .then(({ warmStreamSource }) => warmStreamSource({ data: payload }))
     .then((res) => {
       if (res?.preconnectOrigin) {
         preconnectMediaOrigin(res.preconnectOrigin, { cors: Boolean(res.isHls) });
@@ -255,15 +254,18 @@ export function warmAxisStream(params: {
       : `axis:movie:${cleanPath}`;
   if (!shouldWarm(key, AXIS_WARM_TTL_MS)) return;
 
-  void warmAxisStreamFn({
-    data: {
-      detailPath: cleanPath,
-      type: params.type,
-      ...(params.type === "tv"
-        ? { season: params.season ?? 1, episode: params.episode ?? 1 }
-        : {}),
-    },
-  })
+  void import("./yocinema-axis.functions")
+    .then(({ warmAxisStreamFn }) =>
+      warmAxisStreamFn({
+        data: {
+          detailPath: cleanPath,
+          type: params.type,
+          ...(params.type === "tv"
+            ? { season: params.season ?? 1, episode: params.episode ?? 1 }
+            : {}),
+        },
+      }),
+    )
     .then((res) => {
       if (res?.preconnectOrigin) {
         preconnectMediaOrigin(res.preconnectOrigin);
