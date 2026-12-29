@@ -437,20 +437,6 @@ export function VideoPlayer({
     };
   }, []);
 
-  useEffect(() => {
-    window.clearTimeout(slowBufferingTimerRef.current);
-    if (!loading || error || locked || autoplayBlocked) {
-      setSlowBuffering(false);
-      return;
-    }
-    slowBufferingTimerRef.current = window.setTimeout(() => {
-      setSlowBuffering(true);
-    }, 3_500);
-    return () => {
-      window.clearTimeout(slowBufferingTimerRef.current);
-    };
-  }, [loading, error, locked, autoplayBlocked, activeSrc, reloadNonce]);
-
   const effectiveMaxAutoResolutionRef = useRef(effectiveMaxAutoResolution);
   effectiveMaxAutoResolutionRef.current = effectiveMaxAutoResolution;
 
@@ -502,6 +488,20 @@ export function VideoPlayer({
   const isFreePreview = previewLeft !== null;
   const locked = previewLeft !== null && previewLeft <= 0;
   const actuallyPlaying = playing && !loading && !ended && !locked;
+
+  useEffect(() => {
+    window.clearTimeout(slowBufferingTimerRef.current);
+    if (!loading || error || locked || autoplayBlocked) {
+      setSlowBuffering(false);
+      return;
+    }
+    slowBufferingTimerRef.current = window.setTimeout(() => {
+      setSlowBuffering(true);
+    }, 3_500);
+    return () => {
+      window.clearTimeout(slowBufferingTimerRef.current);
+    };
+  }, [loading, error, locked, autoplayBlocked, activeSrc, reloadNonce]);
   // Keep Play/Pause icon steady during brief rebuffering so it doesn't flicker Play <-> Pause
   const uiPlaying =
     !locked &&
