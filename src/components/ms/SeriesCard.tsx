@@ -11,6 +11,7 @@ import {
 import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
+import { useCfImageResizingEnabled } from "./CdnConfigContext";
 
 export const SeriesCard = memo(function SeriesCard({
   series,
@@ -37,6 +38,7 @@ export const SeriesCard = memo(function SeriesCard({
 
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cfEnvEnabled = useCfImageResizingEnabled();
   const [idx, setIdx] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [cfBypassed, setCfBypassed] = useState(false);
@@ -64,10 +66,10 @@ export const SeriesCard = memo(function SeriesCard({
     () =>
       rawSrc
         ? buildResponsiveImageProps(rawSrc, "cover", {
-            enabled: cfBypassed ? false : undefined,
+            enabled: cfBypassed ? false : cfEnvEnabled,
           })
         : null,
-    [rawSrc, cfBypassed],
+    [rawSrc, cfBypassed, cfEnvEnabled],
   );
   const src = responsiveImg?.src || null;
 
@@ -150,7 +152,7 @@ export const SeriesCard = memo(function SeriesCard({
             draggable={false}
             loading={priority ? "eager" : "lazy"}
             decoding="async"
-            fetchPriority={priority ? "high" : "auto"}
+            fetchPriority="auto"
             referrerPolicy="no-referrer"
             width={400}
             height={600}

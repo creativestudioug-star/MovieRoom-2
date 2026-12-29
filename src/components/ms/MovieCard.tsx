@@ -12,6 +12,7 @@ import { formatDuration } from "@/lib/format";
 import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
+import { useCfImageResizingEnabled } from "./CdnConfigContext";
 
 function appendRetryParam(url: string, attempt: number): string {
   if (attempt <= 0) return url;
@@ -30,6 +31,7 @@ export const MovieCard = memo(function MovieCard({
 }) {
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cfEnvEnabled = useCfImageResizingEnabled();
 
   const candidates = useMemo(() => {
     const coverProxy = movie.yocinema_id
@@ -80,10 +82,10 @@ export const MovieCard = memo(function MovieCard({
     () =>
       rawCurrentSrc
         ? buildResponsiveImageProps(rawCurrentSrc, "cover", {
-            enabled: cfBypassed ? false : undefined,
+            enabled: cfBypassed ? false : cfEnvEnabled,
           })
         : null,
-    [rawCurrentSrc, cfBypassed],
+    [rawCurrentSrc, cfBypassed, cfEnvEnabled],
   );
 
   const handleError = useCallback(() => {
@@ -183,7 +185,7 @@ export const MovieCard = memo(function MovieCard({
             draggable={false}
             loading={priority ? "eager" : "lazy"}
             decoding="async"
-            fetchPriority={priority ? "high" : "auto"}
+            fetchPriority="auto"
             referrerPolicy="no-referrer"
             width={400}
             height={600}

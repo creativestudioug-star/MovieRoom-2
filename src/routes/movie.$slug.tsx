@@ -24,6 +24,7 @@ import { BackButton } from "@/components/ms/BackButton";
 import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
+import { useCfImageResizingEnabled } from "@/components/ms/CdnConfigContext";
 
 const DEFAULT_CANONICAL_ORIGIN = "https://moviestream.uk";
 
@@ -50,10 +51,20 @@ function buildMovieSeoPayload(
     .replace(/\s+/g, " ")
     .trim();
   const posterUrl = toAbsoluteSeoImageUrl(movie.poster_url || movie.backdrop_url, safeOrigin);
+  let posterOrigin: string | null = null;
+  if (posterUrl && /^https?:\/\//i.test(posterUrl)) {
+    try {
+      const originHost = new URL(posterUrl).origin;
+      if (originHost !== safeOrigin) posterOrigin = originHost;
+    } catch {
+      posterOrigin = null;
+    }
+  }
   return {
     title: movie.title,
     description: cleanDescription,
     posterUrl,
+    posterOrigin,
     canonicalUrl: `${safeOrigin}/movie/${encodeURIComponent(movie.slug)}`,
   };
 }
@@ -117,7 +128,12 @@ export const Route = createFileRoute("/movie/$slug")({
         { name: "twitter:title", content: pageTitle },
         { name: "twitter:description", content: metaDesc },
       ],
-      links: [{ rel: "canonical", href: loaderData.canonicalUrl }],
+      links: [
+        { rel: "canonical", href: loaderData.canonicalUrl },
+        ...(loaderData.posterOrigin
+          ? [{ rel: "preconnect", href: loaderData.posterOrigin, crossOrigin: "anonymous" as const }]
+          : []),
+      ],
     };
   },
   notFoundComponent: MovieNotFound,
@@ -159,6 +175,7 @@ function MovieDetails() {
   });
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+  const cfEnvEnabled = useCfImageResizingEnabled();
 
   // Begin resolving and caching the streaming source in the background as soon as
   // the user opens Movie Details (returns only safe preconnect metadata, never URLs).
@@ -200,8 +217,11 @@ function MovieDetails() {
   const backdropImg = buildResponsiveImageProps(
     movie.backdrop_url || movie.poster_url || posterFallback,
     "hero",
+    { enabled: cfEnvEnabled },
   );
-  const posterImg = buildResponsiveImageProps(movie.poster_url || posterFallback, "poster");
+  const posterImg = buildResponsiveImageProps(movie.poster_url || posterFallback, "poster", {
+    enabled: cfEnvEnabled,
+  });
 
   return (
     <div>
@@ -289,7 +309,7 @@ function MovieDetails() {
                 alt={`${movie.title} poster`}
                 draggable={false}
                 loading="eager"
-                decoding="async"
+                decoding="sync"
                 fetchPriority="high"
                 referrerPolicy="no-referrer"
                 onError={(e) => {
@@ -303,7 +323,7 @@ function MovieDetails() {
                 height={600}
               />
             </Poster3DShowcase>
-          <div className="min-w-0 animate-fade-up space-y-4 sm:space-y-5">
+          <div className="min-w-0 space-y-4 sm:space-y-5">
             <h1 className="break-words text-4xl leading-none sm:text-5xl md:text-6xl lg:text-7xl">{movie.title}</h1>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground sm:text-sm">
               <span className="flex items-center gap-1 font-semibold text-foreground">

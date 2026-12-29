@@ -12,6 +12,7 @@ import {
 import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { useWatchGuard } from "@/hooks/use-watch-guard";
+import { useCfImageResizingEnabled } from "./CdnConfigContext";
 
 const DEFAULT_HERO_ROTATE_MS = 10_000;
 
@@ -39,9 +40,11 @@ export const Hero = memo(function Hero({
   }, [movie, movies]);
 
   const [activeIndex, setActiveIndex] = useState(0);
+  const [hasRotated, setHasRotated] = useState(false);
   const [paused, setPaused] = useState(false);
   const [tabHidden, setTabHidden] = useState(false);
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
+  const cfEnvEnabled = useCfImageResizingEnabled();
 
   // Keep index valid if the featured list changes length
   const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
@@ -50,6 +53,7 @@ export const Hero = memo(function Hero({
   const goTo = useCallback(
     (index: number) => {
       if (slides.length <= 1) return;
+      setHasRotated(true);
       setActiveIndex(((index % slides.length) + slides.length) % slides.length);
     },
     [slides.length],
@@ -68,6 +72,7 @@ export const Hero = memo(function Hero({
   useEffect(() => {
     if (slides.length <= 1 || paused || tabHidden || autoRotateMs <= 0) return;
     const timer = window.setInterval(() => {
+      setHasRotated(true);
       setActiveIndex((prev) => (prev + 1) % slides.length);
     }, autoRotateMs);
     return () => window.clearInterval(timer);
@@ -116,7 +121,7 @@ export const Hero = memo(function Hero({
     const delayMs = Math.max(3_000, autoRotateMs - 3_000);
     const timer = window.setTimeout(() => {
       const nextResponsive = buildResponsiveImageProps(nextRaw, "hero", {
-        enabled: cfBypassed ? false : undefined,
+        enabled: cfBypassed ? false : cfEnvEnabled,
       });
       const img = new window.Image();
       img.decoding = "async";
@@ -124,17 +129,17 @@ export const Hero = memo(function Hero({
       img.src = nextResponsive.src;
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [slides, safeIndex, tabHidden, paused, autoRotateMs, cfBypassed]);
+  }, [slides, safeIndex, tabHidden, paused, autoRotateMs, cfBypassed, cfEnvEnabled]);
 
   const rawSrc = candidates[srcIdx] ?? "";
   const responsiveHero = useMemo(
     () =>
       rawSrc
         ? buildResponsiveImageProps(rawSrc, "hero", {
-            enabled: cfBypassed ? false : undefined,
+            enabled: cfBypassed ? false : cfEnvEnabled,
           })
         : null,
-    [rawSrc, cfBypassed],
+    [rawSrc, cfBypassed, cfEnvEnabled],
   );
   const src = responsiveHero?.src ?? "";
 
@@ -192,7 +197,7 @@ export const Hero = memo(function Hero({
           sizes={responsiveHero?.sizes}
           alt=""
           loading="eager"
-          decoding="async"
+          decoding="sync"
           fetchPriority="high"
           referrerPolicy="no-referrer"
           onError={() => {
@@ -203,7 +208,7 @@ export const Hero = memo(function Hero({
             }
             setSrcIdx((idx) => idx + 1);
           }}
-          className="absolute inset-0 size-full animate-fade-in object-cover"
+          className={`absolute inset-0 size-full object-cover${hasRotated ? " animate-fade-in" : ""}`}
           width={1920}
           height={1088}
         />
@@ -234,7 +239,10 @@ export const Hero = memo(function Hero({
         className="absolute inset-0 z-[1] cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
       />
       <div className="pointer-events-none relative z-10 mx-auto flex w-full max-w-[1600px] flex-col justify-end px-4 pb-12 pt-24 sm:pb-20 sm:pt-28 md:px-8 md:pb-28">
-        <div key={activeMovie.id} className="max-w-xl animate-fade-up space-y-3 sm:space-y-4">
+        <div
+          key={activeMovie.id}
+          className={`max-w-xl space-y-3 sm:space-y-4${hasRotated ? " animate-fade-up" : ""}`}
+        >
           <span className="inline-block rounded bg-primary/90 px-2 py-0.5 text-xs font-bold uppercase tracking-widest text-primary-foreground">
             Featured
           </span>

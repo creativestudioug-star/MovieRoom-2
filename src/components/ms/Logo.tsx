@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import moviestreamLogo from "@/assets/images/moviestream_logo_1795516667261.jpg";
+import moviestreamLogo from "@/assets/images/moviestream_logo_sm.webp";
 import { cn } from "@/lib/utils";
 
 export function LogoMark({ className }: { className?: string }) {
@@ -14,6 +14,10 @@ export function LogoMark({ className }: { className?: string }) {
       <img
         src={moviestreamLogo}
         alt=""
+        width={32}
+        height={32}
+        loading="eager"
+        decoding="async"
         referrerPolicy="no-referrer"
         className="size-full scale-[1.36] object-cover"
       />

@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2, Mic2, RefreshCw } from "lucide-react";
+import { Mic2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -49,6 +49,16 @@ function toAbsoluteSeoUrl(rawUrl: string | null | undefined, origin: string): st
 
 const DEFAULT_CANONICAL_ORIGIN = "https://moviestream.uk";
 
+function extractExternalOrigin(rawUrl: string | null, canonicalOrigin: string): string | null {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return null;
+  try {
+    const o = new URL(rawUrl).origin;
+    return o === canonicalOrigin ? null : o;
+  } catch {
+    return null;
+  }
+}
+
 export const Route = createFileRoute("/")({
   loader: async ({ context }) => {
     if (typeof window !== "undefined") {
@@ -72,12 +82,14 @@ export const Route = createFileRoute("/")({
       const cachedHome = context.queryClient.getQueryData<HomepageCatalog>(
         homepageCatalogQuery().queryKey,
       );
+      const featuredPosterUrl = toAbsoluteSeoUrl(
+        cachedHome?.featured?.backdrop_url || cachedHome?.featured?.poster_url,
+        DEFAULT_CANONICAL_ORIGIN,
+      );
       return {
         canonicalUrl: `${DEFAULT_CANONICAL_ORIGIN}/`,
-        featuredPosterUrl: toAbsoluteSeoUrl(
-          cachedHome?.featured?.backdrop_url || cachedHome?.featured?.poster_url,
-          DEFAULT_CANONICAL_ORIGIN,
-        ),
+        featuredPosterUrl,
+        featuredPosterOrigin: extractExternalOrigin(featuredPosterUrl, DEFAULT_CANONICAL_ORIGIN),
       };
     }
     // Prefetch ISR-cached (3600s fresh / 86400s SWR) slim homepage payload during SSR
@@ -87,12 +99,14 @@ export const Route = createFileRoute("/")({
       context.queryClient.ensureQueryData(homepageCatalogQuery()).catch(() => null),
       new Promise<null>((resolve) => setTimeout(() => resolve(null), ssrPrefetchBudgetMs)),
     ]);
+    const featuredPosterUrl = toAbsoluteSeoUrl(
+      home?.featured?.backdrop_url || home?.featured?.poster_url,
+      DEFAULT_CANONICAL_ORIGIN,
+    );
     return {
       canonicalUrl: `${DEFAULT_CANONICAL_ORIGIN}/`,
-      featuredPosterUrl: toAbsoluteSeoUrl(
-        home?.featured?.backdrop_url || home?.featured?.poster_url,
-        DEFAULT_CANONICAL_ORIGIN,
-      ),
+      featuredPosterUrl,
+      featuredPosterOrigin: extractExternalOrigin(featuredPosterUrl, DEFAULT_CANONICAL_ORIGIN),
     };
   },
   head: ({ loaderData }) => {
@@ -114,7 +128,18 @@ export const Route = createFileRoute("/")({
             ]
           : []),
       ],
-      links: [{ rel: "canonical", href: canonicalUrl }],
+      links: [
+        { rel: "canonical", href: canonicalUrl },
+        ...(loaderData?.featuredPosterOrigin
+          ? [
+              {
+                rel: "preconnect",
+                href: loaderData.featuredPosterOrigin,
+                crossOrigin: "anonymous" as const,
+              },
+            ]
+          : []),
+      ],
     };
   },
   component: Home,
@@ -325,16 +350,7 @@ function TranslatedHomeView() {
 }
 
 function Home() {
-  const { user, contentPreference, contentPreferenceLoading } = useAuth();
-
-  if (user && contentPreferenceLoading) {
-    return (
-      <div className="flex min-h-[70vh] flex-col items-center justify-center gap-3 pt-20">
-        <Loader2 className="size-8 animate-spin text-primary" />
-        <p className="text-sm text-muted-foreground">Loading your MovieStream catalogue…</p>
-      </div>
-    );
-  }
+  const { user, contentPreference } = useAuth();
 
   if (user && contentPreference === "non_translated") {
     return (

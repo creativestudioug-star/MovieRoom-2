@@ -18,6 +18,7 @@ import { WatchHistorySyncBridge } from "@/hooks/use-watch-history";
 import { SiteHeader } from "@/components/ms/SiteHeader";
 import { SiteFooter } from "@/components/ms/SiteFooter";
 import { MobileBottomNav } from "@/components/ms/MobileBottomNav";
+import { CdnResizingProvider } from "@/components/ms/CdnConfigContext";
 
 const LazyToaster = lazy(() =>
   import("@/components/ui/sonner").then((m) => ({ default: m.Toaster })),
@@ -47,8 +48,19 @@ import {
   recordBrowseLocation,
   saveScrollPosition,
 } from "@/lib/nav-history";
-import appCss from "../styles.css?url";
+import appCssInline from "../styles.css?inline";
 import { isAbortError } from "../lib/error-capture";
+
+// Inline compiled CSS directly into SSR HTML to remove the render-blocking stylesheet request.
+// On the client, read the already-injected <style> content so hydration matches cleanly without
+// bundling a duplicate copy of the CSS string into client JavaScript.
+const INITIAL_INLINE_CSS: string = import.meta.env.SSR
+  ? typeof appCssInline === "string"
+    ? appCssInline.replace(/<\/style/gi, "<\\/style")
+    : ""
+  : typeof document !== "undefined"
+    ? (document.getElementById("ms-app-css")?.textContent ?? "")
+    : "";
 
 function NotFoundComponent() {
   return (
@@ -155,9 +167,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   head: ({ loaderData }) => {
     const cdnOrigin = loaderData?.bunnyCdnOrigin ?? null;
-    const resolvedCss = toCdnAssetUrl(appCss, cdnOrigin);
     const resolvedIcon = toCdnAssetUrl("/favicon.svg", cdnOrigin);
-    const cssOnCdn = Boolean(cdnOrigin && resolvedCss.startsWith(`${cdnOrigin}/`));
 
     return {
       // Replace these placeholders with the app's name and description when first building the app.
@@ -186,14 +196,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
               { rel: "dns-prefetch", href: cdnOrigin },
             ]
           : []),
-        {
-          rel: "stylesheet",
-          href: resolvedCss,
-          ...(cssOnCdn ? { crossOrigin: "anonymous" as const } : {}),
-        },
         { rel: "icon", href: resolvedIcon, type: "image/svg+xml" },
-        { rel: "preconnect", href: "https://fonts.googleapis.com" },
-        { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       ],
     };
   },
@@ -269,6 +272,13 @@ function RootShell({ children }: { children: ReactNode }) {
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <style
+          id="ms-app-css"
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{
+            __html: INITIAL_INLINE_CSS,
+          }}
+        />
         <script
           dangerouslySetInnerHTML={{
             __html: `${serializedConfig ? `window.__MOVIESTREAM_SUPABASE__=${serializedConfig};` : ""}${cdnBootstrap}${maintenancePathSync}`,
@@ -366,6 +376,7 @@ function MaintenanceWatcher({ pathname }: { pathname: string }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  const rootData = Route.useLoaderData();
   const router = useRouter();
   const pathname = useRouterState({
     select: (s) => (s.resolvedLocation ?? s.location).pathname,
@@ -449,11 +460,18 @@ function RootComponent() {
 
     const loadFonts = () => {
       if (typeof document !== "undefined" && !document.querySelector('link[data-ms-fonts="1"]')) {
+        const pre1 = document.createElement("link");
+        pre1.rel = "preconnect";
+        pre1.href = "https://fonts.googleapis.com";
+        const pre2 = document.createElement("link");
+        pre2.rel = "preconnect";
+        pre2.href = "https://fonts.gstatic.com";
+        pre2.crossOrigin = "anonymous";
         const link = document.createElement("link");
         link.rel = "stylesheet";
         link.href = GOOGLE_FONTS_HREF;
         link.dataset.msFonts = "1";
-        document.head.appendChild(link);
+        document.head.append(pre1, pre2, link);
       }
     };
 
@@ -486,6 +504,7 @@ function RootComponent() {
 
   return (
     <QueryClientProvider client={queryClient}>
+      <CdnResizingProvider cfImageResizing={Boolean(rootData?.cfImageResizing)}>
       <AuthProvider>
         <AuthQuerySyncBridge queryClient={queryClient} />
         <WatchHistorySyncBridge />
@@ -508,6 +527,7 @@ function RootComponent() {
           <DeferredToaster />
         </MiniPlayerProvider>
       </AuthProvider>
+      </CdnResizingProvider>
     </QueryClientProvider>
   );
 }

@@ -303,6 +303,17 @@ export function stripCloudflareImagePrefix(rawUrl: string | null | undefined): s
  * When Cloudflare Image Resizing is active, emits multi-width `srcSet` candidates with `format=auto`
  * so mobile, tablet, and desktop screens download optimally sized WebP/AVIF covers.
  */
+const TMDB_SIZE_PATH_RE = /^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w(?:780|1280))(\/.+)$/i;
+
+function optimizeDirectExternalImageUrl(rawUrl: string, preset: ResponsiveImagePreset): string {
+  const match = TMDB_SIZE_PATH_RE.exec(rawUrl.trim());
+  if (!match?.[1] || !match[2]) return rawUrl;
+  const targetSize = preset === "hero" ? "w1280" : preset === "poster" ? "w500" : "w342";
+  // Preserve w780 only when preset is hero (upgrade avoided, downscale safe)
+  if (preset === "hero" && /\/w780\//i.test(rawUrl)) return rawUrl;
+  return `${match[1]}${targetSize}${match[2]}`;
+}
+
 export function buildResponsiveImageProps(
   rawUrl: string | null | undefined,
   preset: ResponsiveImagePreset,
@@ -331,7 +342,7 @@ export function buildResponsiveImageProps(
 
   if (!enabled || !isCloudflareResizableImageUrl(rawUrl)) {
     return {
-      src: toCdnAssetUrl(rawUrl, options?.cdnOrigin),
+      src: toCdnAssetUrl(optimizeDirectExternalImageUrl(rawUrl, preset), options?.cdnOrigin),
       srcSet: undefined,
       sizes,
     };
