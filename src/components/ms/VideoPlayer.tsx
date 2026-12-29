@@ -46,6 +46,7 @@ import { logPlaybackStage } from "@/lib/playback-diagnostics";
 import type { StreamAudioSource } from "@/lib/stream.functions";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
+import { useDataSaver } from "@/lib/data-saver";
 import { cn } from "@/lib/utils";
 
 type Level = { index: number; height: number };
@@ -210,6 +211,10 @@ export function VideoPlayer({
   onRegisterController?: ((handle: PlayerControllerHandle | null) => void) | undefined;
 }) {
   const router = useRouter();
+  const { active: dataSaverActive, setMode: setDataSaverMode } = useDataSaver();
+  const effectiveMaxAutoResolution = dataSaverActive
+    ? Math.min(maxAutoResolution ?? 480, 480)
+    : maxAutoResolution;
   const isMini = presentationMode === "mini";
   const [nativePip, setNativePip] = useState(false);
   const [nativePipSupported, setNativePipSupported] = useState(false);
@@ -294,12 +299,16 @@ export function VideoPlayer({
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number } | null>(null);
   const [showUi, setShowUi] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [slowBuffering, setSlowBuffering] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
   const [fallbackIndex, setFallbackIndex] = useState(-1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
   const reportedFailureKeysRef = useRef<Set<string>>(new Set());
+  const slowBufferingTimerRef = useRef<number | undefined>(undefined);
 
   volumeRef.current = volume;
   mutedRef.current = muted;
@@ -321,11 +330,11 @@ export function VideoPlayer({
       ? orderedFallbacks[fallbackIndex] ?? null
       : null;
 
-  // Bandwidth-aware automatic MP4 quality selection (caps Auto at maxAutoResolution; higher options stay selectable manually)
+  // Bandwidth-aware automatic MP4 quality selection (caps Auto at effectiveMaxAutoResolution; Data-Saver caps at 480p)
   const autoExternalQuality = useMemo(() => {
     if (!qualitySources || qualitySources.length === 0) return null;
-    return selectAdaptiveMp4Quality(qualitySources, readNetworkHint(), maxAutoResolution);
-  }, [qualitySources, maxAutoResolution]);
+    return selectAdaptiveMp4Quality(qualitySources, readNetworkHint(), effectiveMaxAutoResolution);
+  }, [qualitySources, effectiveMaxAutoResolution]);
 
   const selectedAltSource = activeAltAudioId
     ? alternateAudioSources?.find((a) => a.id === activeAltAudioId) ?? null
@@ -375,6 +384,7 @@ export function VideoPlayer({
   const maybeStepUpExternalQuality = useCallback(
     (v: HTMLVideoElement) => {
       if (
+        dataSaverActive ||
         selectedExternalQualityUrl !== null ||
         previewLeft !== null ||
         !qualitySources ||
@@ -388,7 +398,7 @@ export function VideoPlayer({
       }
       const currentRes = activeQualityObj?.resolution ?? 0;
       if (currentRes <= 0) return;
-      const ceiling = Math.min(maxAutoResolution ?? 720, autoMaxResCeilingRef.current);
+      const ceiling = Math.min(effectiveMaxAutoResolution ?? 720, autoMaxResCeilingRef.current);
       if (currentRes >= ceiling) return;
 
       const now = Date.now();
@@ -411,14 +421,52 @@ export function VideoPlayer({
       autoSteadyPlaySinceRef.current = now;
       setAutoStepDownUrl(higher.url);
     },
-    [selectedExternalQualityUrl, previewLeft, qualitySources, activeQualityObj?.resolution, maxAutoResolution, activeSrc],
+    [dataSaverActive, selectedExternalQualityUrl, previewLeft, qualitySources, activeQualityObj?.resolution, effectiveMaxAutoResolution, activeSrc],
   );
+
+  // Track online/offline state and show a helpful slow-buffering status after 3.5s
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const syncOnline = () => setIsOffline(navigator.onLine === false);
+    syncOnline();
+    window.addEventListener("online", syncOnline);
+    window.addEventListener("offline", syncOnline);
+    return () => {
+      window.removeEventListener("online", syncOnline);
+      window.removeEventListener("offline", syncOnline);
+    };
+  }, []);
+
+  useEffect(() => {
+    window.clearTimeout(slowBufferingTimerRef.current);
+    if (!loading || error || locked || autoplayBlocked) {
+      setSlowBuffering(false);
+      return;
+    }
+    slowBufferingTimerRef.current = window.setTimeout(() => {
+      setSlowBuffering(true);
+    }, 3_500);
+    return () => {
+      window.clearTimeout(slowBufferingTimerRef.current);
+    };
+  }, [loading, error, locked, autoplayBlocked, activeSrc, reloadNonce]);
+
+  const effectiveMaxAutoResolutionRef = useRef(effectiveMaxAutoResolution);
+  effectiveMaxAutoResolutionRef.current = effectiveMaxAutoResolution;
+
+  // Adjust auto resolution ceiling when Data-Saver toggles without resetting active audio/fallback state
+  useEffect(() => {
+    autoMaxResCeilingRef.current = effectiveMaxAutoResolution ?? 720;
+    autoSteadyPlaySinceRef.current = null;
+  }, [effectiveMaxAutoResolution]);
 
   useEffect(() => {
     setFallbackIndex(-1);
     setSelectedExternalQualityUrl(null);
     setAutoStepDownUrl(null);
-    autoMaxResCeilingRef.current = maxAutoResolution ?? 720;
+    setStatusMessage(null);
+    setSlowBuffering(false);
+    autoMaxResCeilingRef.current = effectiveMaxAutoResolutionRef.current ?? 720;
     autoSteadyPlaySinceRef.current = null;
     setActiveAltAudioId(null);
     setSelectedAudioTrack("primary");
@@ -793,6 +841,8 @@ export function VideoPlayer({
         errorCode: errCode,
       });
       setLoading(false);
+      setStatusMessage(null);
+      setSlowBuffering(false);
       setError(userMessage);
     },
     [activeSrc],
@@ -802,6 +852,7 @@ export function VideoPlayer({
     (reason: string, fallbackErrorMessage: string): boolean => {
       if (!onSourceExpired || sourceExpiredTriggeredRef.current) return false;
       sourceExpiredTriggeredRef.current = true;
+      setStatusMessage("Refreshing stream link…");
       setLoading(true);
       logPlaybackStage({
         stage: "source_refresh",
@@ -1116,6 +1167,7 @@ export function VideoPlayer({
             "first_frame_timeout",
             "Video metadata loaded but initial frames stalled; failing over to backup source.",
           );
+          setStatusMessage("Trying backup server…");
           setFallbackIndex(nextFallbackIdx);
           return;
         }
@@ -1191,6 +1243,7 @@ export function VideoPlayer({
           detail: { reason, nextFallbackIdx },
         });
         reportPlaybackFailureRef.current(activeSrc, reason, message);
+        setStatusMessage("Trying backup server…");
         setFallbackIndex(nextFallbackIdx);
         return;
       }
@@ -1408,6 +1461,7 @@ export function VideoPlayer({
                 String(d.details || d.type || "hls_fatal").slice(0, 64),
                 "HLS stream fatal error; failing over to authorized backup CDN.",
               );
+              setStatusMessage("Trying backup server…");
               setLoading(true);
               setFallbackIndex((idx) => idx + 1);
               return;
@@ -2864,6 +2918,7 @@ export function VideoPlayer({
             mediaErrCode === undefined;
           if (hasFallback && isImmediateFailoverErr) {
             mp4RetryCountRef.current = 0;
+            setStatusMessage("Trying backup server…");
             setLoading(true);
             setFallbackIndex((idx) => idx + 1);
             return;
@@ -2874,6 +2929,7 @@ export function VideoPlayer({
             mp4RetryCountRef.current++;
             const attempt = mp4RetryCountRef.current;
             const backoffMs = computeRetryBackoffMs(attempt);
+            setStatusMessage(`Connection dropped — reconnecting (${attempt}/2)…`);
             setLoading(true);
             window.clearTimeout(retryTimer.current);
             retryTimer.current = window.setTimeout(() => {
@@ -2885,6 +2941,7 @@ export function VideoPlayer({
           // 3. Deterministic failover to next authorized alternative CDN/proxy URL
           if (hasFallback) {
             mp4RetryCountRef.current = 0;
+            setStatusMessage("Trying backup server…");
             setLoading(true);
             setFallbackIndex((idx) => idx + 1);
             return;
@@ -3114,17 +3171,83 @@ export function VideoPlayer({
         </div>
       )}
 
-      {/* Simple non-blocking loader while playback is not ready or buffering */}
-      {!isMini && loading && !error && !locked && !autoplayBlocked && (
-        <div
-          role="status"
-          aria-label="Loading playback"
-          data-testid="player-loader"
-          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
-        >
-          <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
-        </div>
-      )}
+      {/* Buffering loader with live status and quick recovery actions on slow connections */}
+      {!isMini && loading && !error && !locked && !autoplayBlocked && (() => {
+        const displayStatus = isOffline
+          ? "You appear to be offline — waiting to reconnect…"
+          : statusMessage
+            ? statusMessage
+            : fallbackIndex >= 0
+              ? slowBuffering
+                ? `Backup server ${fallbackIndex + 1} is taking longer than usual…`
+                : `Connected to backup server ${fallbackIndex + 1}…`
+              : slowBuffering
+                ? "Slow connection — still buffering…"
+                : null;
+        const currentRes = activeQualityObj?.resolution ?? 1080;
+        const lighterOption =
+          qualitySources && qualitySources.length > 1
+            ? [...qualitySources]
+                .filter((q) => q.resolution > 0 && q.resolution < currentRes && q.url !== activeSrc)
+                .sort((a, b) => b.resolution - a.resolution)[0] ?? null
+            : null;
+        const canTryBackup = !activeAltAudioId && fallbackIndex + 1 < orderedFallbacks.length;
+
+        return (
+          <div
+            role="status"
+            aria-label={displayStatus ?? "Loading playback"}
+            data-testid="player-loader"
+            className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 px-4 text-center"
+          >
+            <span className="size-11 animate-spin rounded-full border-[3px] border-white/20 border-t-primary" />
+            {displayStatus && (
+              <p className="rounded-full bg-black/75 px-3.5 py-1 text-xs font-medium text-white/90 backdrop-blur-sm sm:text-sm">
+                {displayStatus}
+              </p>
+            )}
+            {(slowBuffering || isOffline) && (lighterOption || canTryBackup) && (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+                {lighterOption && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const v = video.current;
+                      if (v && Number.isFinite(v.currentTime) && v.currentTime > 1) {
+                        lastKnownTimeRef.current = v.currentTime;
+                      }
+                      setStatusMessage(`Switching to ${lighterOption.label}…`);
+                      setSelectedExternalQualityUrl(lighterOption.url);
+                      setAutoStepDownUrl(null);
+                    }}
+                    className="rounded-full border border-white/25 bg-black/80 px-3 py-1.5 text-xs font-semibold text-white transition hover:border-primary hover:bg-black"
+                  >
+                    Switch to {lighterOption.label}
+                  </button>
+                )}
+                {canTryBackup && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const v = video.current;
+                      if (v && Number.isFinite(v.currentTime) && v.currentTime > 1) {
+                        lastKnownTimeRef.current = v.currentTime;
+                      }
+                      setStatusMessage("Trying backup server…");
+                      setFallbackIndex((idx) => idx + 1);
+                    }}
+                    className="rounded-full border border-white/25 bg-black/80 px-3 py-1.5 text-xs font-semibold text-white transition hover:border-primary hover:bg-black"
+                  >
+                    Try backup server
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Center touch controls overlay (mobile-friendly quick Play/Pause and ±10s when UI is revealed) */}
       {!isMini && !error && !locked && !autoplayBlocked && !loading && (
@@ -3171,18 +3294,77 @@ export function VideoPlayer({
         </div>
       )}
 
-      {!isMini && error && !locked && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/85 p-6 text-center">
-          <p className="max-w-md text-sm text-white/90 sm:text-base">{error}</p>
-          <button
-            type="button"
-            onClick={handleRetryPlayback}
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
-          >
-            <RefreshCw className="size-4" /> Retry playback
-          </button>
-        </div>
-      )}
+      {!isMini && error && !locked && (() => {
+        const currentRes = activeQualityObj?.resolution ?? 1080;
+        const lighterOption =
+          qualitySources && qualitySources.length > 1
+            ? [...qualitySources]
+                .filter((q) => q.resolution > 0 && q.resolution < currentRes && q.url !== activeSrc)
+                .sort((a, b) => b.resolution - a.resolution)[0] ?? null
+            : null;
+        const hasBackup = !activeAltAudioId && orderedFallbacks.length > 0;
+        return (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 bg-black/88 p-6 text-center">
+            <p className="max-w-md text-sm font-medium text-white/95 sm:text-base">
+              {isOffline
+                ? "You appear to be offline. Check your connection and retry."
+                : error}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleRetryPlayback}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+              >
+                <RefreshCw className="size-4" /> Retry playback
+              </button>
+              {lighterOption && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStatusMessage(`Switching to ${lighterOption.label}…`);
+                    setLoading(true);
+                    setSelectedExternalQualityUrl(lighterOption.url);
+                    setAutoStepDownUrl(null);
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/25 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
+                >
+                  Play in {lighterOption.label}
+                </button>
+              )}
+              {hasBackup && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStatusMessage("Trying backup server…");
+                    setLoading(true);
+                    setFallbackIndex((idx) => (idx + 1 < orderedFallbacks.length ? idx + 1 : 0));
+                    setReloadNonce((n) => n + 1);
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/25 bg-white/10 px-4 py-2 text-sm font-semibold text-white transition hover:bg-white/20"
+                >
+                  Try backup server
+                </button>
+              )}
+            </div>
+            {!isOffline && !dataSaverActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDataSaverMode("on");
+                  toast.success("Data-Saver mode enabled (lighter video & images).");
+                  handleRetryPlayback();
+                }}
+                className="text-xs text-white/70 underline decoration-white/30 underline-offset-4 transition hover:text-white"
+              >
+                On a slow network? Enable Data-Saver &amp; retry
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {!isMini && autoplayMuted && muted && !error && !locked && (
         <button

@@ -13,6 +13,7 @@ import { formatDuration } from "@/lib/format";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { useWatchGuard } from "@/hooks/use-watch-guard";
 import { useCfImageResizingEnabled } from "./CdnConfigContext";
+import { useDataSaver } from "@/lib/data-saver";
 
 const DEFAULT_HERO_ROTATE_MS = 10_000;
 
@@ -45,6 +46,7 @@ export const Hero = memo(function Hero({
   const [tabHidden, setTabHidden] = useState(false);
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
   const cfEnvEnabled = useCfImageResizingEnabled();
+  const { active: dataSaverActive } = useDataSaver();
 
   // Keep index valid if the featured list changes length
   const safeIndex = slides.length > 0 ? activeIndex % slides.length : 0;
@@ -106,7 +108,15 @@ export const Hero = memo(function Hero({
 
   // Preload the next featured movie's backdrop shortly before rotation so it never steals bandwidth from LCP
   useEffect(() => {
-    if (slides.length <= 1 || tabHidden || paused || typeof window === "undefined") return;
+    if (
+      dataSaverActive ||
+      slides.length <= 1 ||
+      tabHidden ||
+      paused ||
+      typeof window === "undefined"
+    ) {
+      return;
+    }
     const conn = (
       navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }
     ).connection;
@@ -122,6 +132,7 @@ export const Hero = memo(function Hero({
     const timer = window.setTimeout(() => {
       const nextResponsive = buildResponsiveImageProps(nextRaw, "hero", {
         enabled: cfBypassed ? false : cfEnvEnabled,
+        dataSaver: dataSaverActive,
       });
       const img = new window.Image();
       img.decoding = "async";
@@ -129,7 +140,7 @@ export const Hero = memo(function Hero({
       img.src = nextResponsive.src;
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [slides, safeIndex, tabHidden, paused, autoRotateMs, cfBypassed, cfEnvEnabled]);
+  }, [slides, safeIndex, tabHidden, paused, autoRotateMs, cfBypassed, cfEnvEnabled, dataSaverActive]);
 
   const rawSrc = candidates[srcIdx] ?? "";
   const responsiveHero = useMemo(
@@ -137,9 +148,10 @@ export const Hero = memo(function Hero({
       rawSrc
         ? buildResponsiveImageProps(rawSrc, "hero", {
             enabled: cfBypassed ? false : cfEnvEnabled,
+            dataSaver: dataSaverActive,
           })
         : null,
-    [rawSrc, cfBypassed, cfEnvEnabled],
+    [rawSrc, cfBypassed, cfEnvEnabled, dataSaverActive],
   );
   const src = responsiveHero?.src ?? "";
 

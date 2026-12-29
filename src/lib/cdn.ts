@@ -305,19 +305,37 @@ export function stripCloudflareImagePrefix(rawUrl: string | null | undefined): s
  */
 const TMDB_SIZE_PATH_RE = /^(https:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w(?:780|1280))(\/.+)$/i;
 
-function optimizeDirectExternalImageUrl(rawUrl: string, preset: ResponsiveImagePreset): string {
+function optimizeDirectExternalImageUrl(
+  rawUrl: string,
+  preset: ResponsiveImagePreset,
+  dataSaver = false,
+): string {
   const match = TMDB_SIZE_PATH_RE.exec(rawUrl.trim());
   if (!match?.[1] || !match[2]) return rawUrl;
-  const targetSize = preset === "hero" ? "w1280" : preset === "poster" ? "w500" : "w342";
+  const targetSize = dataSaver
+    ? preset === "hero"
+      ? "w780"
+      : preset === "poster"
+        ? "w342"
+        : "w185"
+    : preset === "hero"
+      ? "w1280"
+      : preset === "poster"
+        ? "w500"
+        : "w342";
   // Preserve w780 only when preset is hero (upgrade avoided, downscale safe)
-  if (preset === "hero" && /\/w780\//i.test(rawUrl)) return rawUrl;
+  if (!dataSaver && preset === "hero" && /\/w780\//i.test(rawUrl)) return rawUrl;
   return `${match[1]}${targetSize}${match[2]}`;
 }
 
 export function buildResponsiveImageProps(
   rawUrl: string | null | undefined,
   preset: ResponsiveImagePreset,
-  options?: { enabled?: boolean | undefined; cdnOrigin?: string | null | undefined },
+  options?: {
+    enabled?: boolean | undefined;
+    cdnOrigin?: string | null | undefined;
+    dataSaver?: boolean | undefined;
+  },
 ): ResponsiveImageProps {
   const sizes =
     preset === "hero"
@@ -330,19 +348,38 @@ export function buildResponsiveImageProps(
     return { src: "", sizes };
   }
 
+  const dataSaver = Boolean(options?.dataSaver);
   const enabled = isCloudflareImageResizingEnabled(options?.enabled);
-  const widths =
-    preset === "hero"
+  const widths = dataSaver
+    ? preset === "hero"
+      ? ([480, 640, 960] as const)
+      : preset === "poster"
+        ? ([240, 320, 480] as const)
+        : ([180, 240, 320] as const)
+    : preset === "hero"
       ? HERO_IMAGE_WIDTHS
       : preset === "poster"
         ? POSTER_IMAGE_WIDTHS
         : COVER_IMAGE_WIDTHS;
-  const quality = preset === "hero" ? 82 : 80;
-  const defaultWidth = preset === "hero" ? 1280 : preset === "poster" ? 480 : 360;
+  const quality = dataSaver ? 62 : preset === "hero" ? 82 : 80;
+  const defaultWidth = dataSaver
+    ? preset === "hero"
+      ? 640
+      : preset === "poster"
+        ? 320
+        : 240
+    : preset === "hero"
+      ? 1280
+      : preset === "poster"
+        ? 480
+        : 360;
 
   if (!enabled || !isCloudflareResizableImageUrl(rawUrl)) {
     return {
-      src: toCdnAssetUrl(optimizeDirectExternalImageUrl(rawUrl, preset), options?.cdnOrigin),
+      src: toCdnAssetUrl(
+        optimizeDirectExternalImageUrl(rawUrl, preset, dataSaver),
+        options?.cdnOrigin,
+      ),
       srcSet: undefined,
       sizes,
     };

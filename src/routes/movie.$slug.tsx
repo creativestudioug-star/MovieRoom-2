@@ -25,6 +25,7 @@ import { WatchlistButton } from "@/components/ms/WatchlistButton";
 import { DownloadButton } from "@/components/ms/Premium";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 import { useCfImageResizingEnabled } from "@/components/ms/CdnConfigContext";
+import { useDataSaver } from "@/lib/data-saver";
 
 const DEFAULT_CANONICAL_ORIGIN = "https://moviestream.uk";
 
@@ -176,6 +177,7 @@ function MovieDetails() {
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
   const cfEnvEnabled = useCfImageResizingEnabled();
+  const { active: dataSaverActive } = useDataSaver();
 
   // Begin resolving and caching the streaming source in the background as soon as
   // the user opens Movie Details (returns only safe preconnect metadata, never URLs).
@@ -217,10 +219,11 @@ function MovieDetails() {
   const backdropImg = buildResponsiveImageProps(
     movie.backdrop_url || movie.poster_url || posterFallback,
     "hero",
-    { enabled: cfEnvEnabled },
+    { enabled: cfEnvEnabled, dataSaver: dataSaverActive },
   );
   const posterImg = buildResponsiveImageProps(movie.poster_url || posterFallback, "poster", {
     enabled: cfEnvEnabled,
+    dataSaver: dataSaverActive,
   });
 
   return (

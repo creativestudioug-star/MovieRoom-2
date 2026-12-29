@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ComponentType } from "react";
 import {
+  Gauge,
   Gift,
   Globe2,
   Languages,
@@ -11,12 +12,14 @@ import {
   Settings,
   Shield,
 } from "lucide-react";
+import { toast } from "sonner";
 import type { User } from "@supabase/supabase-js";
 import { Logo } from "./Logo";
 import { PremiumCrown } from "./Premium";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import type { ContentPreference } from "@/lib/content-preference";
+import { useDataSaver } from "@/lib/data-saver";
 
 export type HeaderNavItem = {
   key: string;
@@ -51,6 +54,9 @@ export function SiteHeaderMenu({
   onSignOut,
 }: SiteHeaderMenuProps) {
   const close = () => onOpenChange(false);
+  const { mode: dataSaverMode, active: dataSaverActive, cycleMode } = useDataSaver();
+  const dataSaverLabel =
+    dataSaverMode === "on" ? "On" : dataSaverMode === "off" ? "Off" : dataSaverActive ? "Auto (On)" : "Auto";
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -155,6 +161,25 @@ export function SiteHeaderMenu({
               )}
             </>
           )}
+          <div className="my-2 border-t border-border" />
+          <button
+            type="button"
+            onClick={() => {
+              const next = cycleMode();
+              toast.info(
+                next === "on"
+                  ? "Data-Saver on — lower image sizes & 480p max video"
+                  : next === "off"
+                    ? "Data-Saver off — standard quality"
+                    : "Data-Saver set to Auto",
+              );
+            }}
+            className="flex min-h-[44px] w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-base font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <Gauge className={`size-4 shrink-0 ${dataSaverActive ? "text-primary" : ""}`} />
+            <span className="flex-1">Data-Saver</span>
+            <span className="text-xs font-semibold text-foreground/80">{dataSaverLabel}</span>
+          </button>
         </nav>
         <div className="mt-4 border-t border-border pt-4">
           {user ? (

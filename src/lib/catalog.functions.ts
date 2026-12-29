@@ -33,7 +33,7 @@ import {
 } from "./catalog";
 
 const ROW_CAP = 10;
-const HOMEPAGE_CATEGORY_ROWS_CAP = 6;
+const HOMEPAGE_CATEGORY_ROWS_CAP = 4;
 
 async function assertTranslatedAccess(contextLabel: string): Promise<void> {
   const { assertProviderAccessForCurrentRequest } = await import("./content-preference.server");
@@ -677,10 +677,20 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     const { getIsrHomeRows } = await import("./movie-isr.server");
     const slimCard = (m: Movie, keepFullDescription = false): Movie => ({
       ...m,
-      description:
-        keepFullDescription || m.description.length <= 160
+      description: keepFullDescription
+        ? m.description
+        : m.description.length <= 90
           ? m.description
-          : `${m.description.slice(0, 157).trimEnd()}…`,
+          : `${m.description.slice(0, 87).trimEnd()}…`,
+      backdrop_url:
+        keepFullDescription || (m.backdrop_url && m.backdrop_url !== m.poster_url)
+          ? m.backdrop_url
+          : "",
+      categories: keepFullDescription ? m.categories : [],
+      qualities: keepFullDescription ? m.qualities : [],
+      imdb_rating_count: keepFullDescription ? m.imdb_rating_count : 0,
+      yocinema_synced_at: keepFullDescription ? m.yocinema_synced_at : null,
+      is_featured: keepFullDescription ? m.is_featured : false,
       cast_members: [],
       cast_details: [],
       crew: {},
@@ -691,7 +701,7 @@ export const fetchHomepageCatalog = createServerFn({ method: "GET" }).handler(
     const slimList = (list: Movie[]) => list.map((m) => slimCard(m, false));
 
     const payload = await getIsrHomeRows(
-      `v7:${CATALOG_PROVIDER_CACHE_SCOPE}`,
+      `v8:${CATALOG_PROVIDER_CACHE_SCOPE}`,
       async () => {
         const [movies, genres] = await Promise.all([
           getCachedSlimMovies(),

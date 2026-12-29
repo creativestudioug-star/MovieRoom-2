@@ -12,6 +12,7 @@ import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
 import { useCfImageResizingEnabled } from "./CdnConfigContext";
+import { useDataSaver } from "@/lib/data-saver";
 
 export const SeriesCard = memo(function SeriesCard({
   series,
@@ -39,6 +40,7 @@ export const SeriesCard = memo(function SeriesCard({
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cfEnvEnabled = useCfImageResizingEnabled();
+  const { active: dataSaverActive } = useDataSaver();
   const [idx, setIdx] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [cfBypassed, setCfBypassed] = useState(false);
@@ -67,9 +69,10 @@ export const SeriesCard = memo(function SeriesCard({
       rawSrc
         ? buildResponsiveImageProps(rawSrc, "cover", {
             enabled: cfBypassed ? false : cfEnvEnabled,
+            dataSaver: dataSaverActive,
           })
         : null,
-    [rawSrc, cfBypassed, cfEnvEnabled],
+    [rawSrc, cfBypassed, cfEnvEnabled, dataSaverActive],
   );
   const src = responsiveImg?.src || null;
 
@@ -150,7 +153,7 @@ export const SeriesCard = memo(function SeriesCard({
             sizes={responsiveImg?.sizes}
             alt={series.title}
             draggable={false}
-            loading={priority ? "eager" : "lazy"}
+            loading={priority && !dataSaverActive ? "eager" : "lazy"}
             decoding="async"
             fetchPriority="auto"
             referrerPolicy="no-referrer"

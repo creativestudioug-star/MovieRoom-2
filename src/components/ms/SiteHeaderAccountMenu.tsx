@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  Gauge,
   Gift,
   Globe2,
   Languages,
@@ -10,6 +11,7 @@ import {
   Shield,
   User as UserIcon,
 } from "lucide-react";
+import { toast } from "sonner";
 import type { User } from "@supabase/supabase-js";
 import { Button } from "@/components/ui/button";
 import {
@@ -22,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { PremiumCrown } from "./Premium";
 import type { ContentPreference } from "@/lib/content-preference";
+import { useDataSaver } from "@/lib/data-saver";
 
 type SiteHeaderAccountMenuProps = {
   user: User;
@@ -41,6 +44,9 @@ export function SiteHeaderAccountMenu({
   onSignOut,
 }: SiteHeaderAccountMenuProps) {
   const navigate = useNavigate();
+  const { mode: dataSaverMode, active: dataSaverActive, cycleMode } = useDataSaver();
+  const dataSaverLabel =
+    dataSaverMode === "on" ? "On" : dataSaverMode === "off" ? "Off" : dataSaverActive ? "Auto (On)" : "Auto";
 
   return (
     <DropdownMenu>
@@ -87,6 +93,22 @@ export function SiteHeaderAccountMenu({
         </DropdownMenuItem>
         <DropdownMenuItem onClick={() => navigate({ to: "/account", search: { tab: "devices" } })}>
           <MonitorSmartphone className="mr-2 size-4" /> My Devices
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => {
+            const next = cycleMode();
+            toast.info(
+              next === "on"
+                ? "Data-Saver on — lower image sizes & 480p max video"
+                : next === "off"
+                  ? "Data-Saver off — standard quality"
+                  : "Data-Saver set to Auto",
+            );
+          }}
+        >
+          <Gauge className={`mr-2 size-4 ${dataSaverActive ? "text-primary" : ""}`} />
+          <span className="flex-1">Data-Saver</span>
+          <span className="ml-2 text-xs text-muted-foreground">{dataSaverLabel}</span>
         </DropdownMenuItem>
         {isAdmin && (
           <DropdownMenuItem onClick={() => navigate({ to: "/admin" })}>

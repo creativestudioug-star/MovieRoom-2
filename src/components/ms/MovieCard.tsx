@@ -13,6 +13,7 @@ import { useViewportPrefetch } from "@/hooks/use-viewport-prefetch";
 import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
 import { useCfImageResizingEnabled } from "./CdnConfigContext";
+import { useDataSaver } from "@/lib/data-saver";
 
 function appendRetryParam(url: string, attempt: number): string {
   if (attempt <= 0) return url;
@@ -32,6 +33,7 @@ export const MovieCard = memo(function MovieCard({
   const imgRef = useRef<HTMLImageElement>(null);
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cfEnvEnabled = useCfImageResizingEnabled();
+  const { active: dataSaverActive } = useDataSaver();
 
   const candidates = useMemo(() => {
     const coverProxy = movie.yocinema_id
@@ -83,9 +85,10 @@ export const MovieCard = memo(function MovieCard({
       rawCurrentSrc
         ? buildResponsiveImageProps(rawCurrentSrc, "cover", {
             enabled: cfBypassed ? false : cfEnvEnabled,
+            dataSaver: dataSaverActive,
           })
         : null,
-    [rawCurrentSrc, cfBypassed, cfEnvEnabled],
+    [rawCurrentSrc, cfBypassed, cfEnvEnabled, dataSaverActive],
   );
 
   const handleError = useCallback(() => {
@@ -183,7 +186,7 @@ export const MovieCard = memo(function MovieCard({
             sizes={responsiveImg?.sizes}
             alt={movie.title}
             draggable={false}
-            loading={priority ? "eager" : "lazy"}
+            loading={priority && !dataSaverActive ? "eager" : "lazy"}
             decoding="async"
             fetchPriority="auto"
             referrerPolicy="no-referrer"
