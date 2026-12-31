@@ -21,6 +21,7 @@ const SERVER_SNAPSHOT: Snapshot = { mode: "auto", active: false };
 const listeners = new Set<() => void>();
 let cachedSnapshot: Snapshot | null = null;
 let connectionBound = false;
+let storageBound = false;
 
 function getNetworkConnection(): NetworkConnLike | null {
   if (typeof navigator === "undefined") return null;
@@ -71,15 +72,20 @@ function emitChange(): void {
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
-  if (!connectionBound && typeof window !== "undefined") {
-    const conn = getNetworkConnection();
-    if (conn?.addEventListener) {
-      connectionBound = true;
-      conn.addEventListener("change", emitChange);
+  if (typeof window !== "undefined") {
+    if (!connectionBound) {
+      const conn = getNetworkConnection();
+      if (conn?.addEventListener) {
+        connectionBound = true;
+        conn.addEventListener("change", emitChange);
+      }
     }
-    window.addEventListener("storage", (e) => {
-      if (e.key === STORAGE_KEY) emitChange();
-    });
+    if (!storageBound) {
+      storageBound = true;
+      window.addEventListener("storage", (e) => {
+        if (e.key === STORAGE_KEY) emitChange();
+      });
+    }
   }
   return () => {
     listeners.delete(listener);

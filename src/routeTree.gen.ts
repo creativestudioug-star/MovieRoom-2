@@ -27,8 +27,10 @@ import { Route as PlansRouteImport } from './routes/plans'
 import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RegisterRouteImport } from './routes/register'
 import { Route as ResetPasswordRouteImport } from './routes/reset-password'
+import { Route as RobotsDottxtRouteImport } from './routes/robots[.]txt'
 import { Route as SearchRouteImport } from './routes/search'
 import { Route as SeriesRouteImport } from './routes/series'
+import { Route as SitemapDotxmlRouteImport } from './routes/sitemap[.]xml'
 import { Route as SportsRouteImport } from './routes/sports'
 import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
@@ -39,6 +41,7 @@ import { Route as ApiAuthRouteImport } from './routes/api/auth'
 import { Route as ApiDownloadRouteImport } from './routes/api/download'
 import { Route as ApiLocalDbRouteImport } from './routes/api/local-db'
 import { Route as ApiPosterRouteImport } from './routes/api/poster'
+import { Route as ApiRevalidateRouteImport } from './routes/api/revalidate'
 import { Route as ApiVitalsRouteImport } from './routes/api/vitals'
 import { Route as ApiWatchHistoryRouteImport } from './routes/api/watch-history'
 import { Route as MovieSlugRouteImport } from './routes/movie.$slug'
@@ -67,6 +70,7 @@ import { Route as AuthenticatedAdminWhatsappWelcomeRouteImport } from './routes/
 import { Route as AuthenticatedAdminYocinemaRouteImport } from './routes/_authenticated/admin.yocinema'
 import { Route as AuthenticatedCheckoutPlanRouteImport } from './routes/_authenticated/checkout.$plan'
 import { Route as AuthenticatedWatchSlugRouteImport } from './routes/_authenticated/watch.$slug'
+import { Route as ApiAdminPanelLockRouteImport } from './routes/api/admin/panel-lock'
 import { Route as ApiAppDownloadRouteImport } from './routes/api/app/download'
 import { Route as ApiCronMunowatchSyncRouteImport } from './routes/api/cron/munowatch-sync'
 import { Route as ApiCronReconcilePaymentsRouteImport } from './routes/api/cron/reconcile-payments'
@@ -191,6 +195,11 @@ const ResetPasswordRoute = ResetPasswordRouteImport.update({
   path: '/reset-password',
   getParentRoute: () => rootRouteImport,
 } as any)
+const RobotsDottxtRoute = RobotsDottxtRouteImport.update({
+  id: '/robots.txt',
+  path: '/robots.txt',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SearchRoute = SearchRouteImport.update({
   id: '/search',
   path: '/search',
@@ -199,6 +208,11 @@ const SearchRoute = SearchRouteImport.update({
 const SeriesRoute = SeriesRouteImport.update({
   id: '/series',
   path: '/series',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SitemapDotxmlRoute = SitemapDotxmlRouteImport.update({
+  id: '/sitemap.xml',
+  path: '/sitemap.xml',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SportsRoute = SportsRouteImport.update({
@@ -250,6 +264,11 @@ const ApiLocalDbRoute = ApiLocalDbRouteImport.update({
 const ApiPosterRoute = ApiPosterRouteImport.update({
   id: '/api/poster',
   path: '/api/poster',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiRevalidateRoute = ApiRevalidateRouteImport.update({
+  id: '/api/revalidate',
+  path: '/api/revalidate',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiVitalsRoute = ApiVitalsRouteImport.update({
@@ -408,6 +427,11 @@ const AuthenticatedWatchSlugRoute = AuthenticatedWatchSlugRouteImport.update({
   id: '/watch/$slug',
   path: '/watch/$slug',
   getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const ApiAdminPanelLockRoute = ApiAdminPanelLockRouteImport.update({
+  id: '/api/admin/panel-lock',
+  path: '/api/admin/panel-lock',
+  getParentRoute: () => rootRouteImport,
 } as any)
 const ApiAppDownloadRoute = ApiAppDownloadRouteImport.update({
   id: '/api/app/download',
@@ -604,8 +628,10 @@ export interface FileRoutesByFullPath {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/robots.txt': typeof RobotsDottxtRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/account': typeof AuthenticatedAccountRoute
@@ -616,6 +642,7 @@ export interface FileRoutesByFullPath {
   '/api/download': typeof ApiDownloadRoute
   '/api/local-db': typeof ApiLocalDbRoute
   '/api/poster': typeof ApiPosterRoute
+  '/api/revalidate': typeof ApiRevalidateRoute
   '/api/vitals': typeof ApiVitalsRoute
   '/api/watch-history': typeof ApiWatchHistoryRoute
   '/movie/$slug': typeof MovieSlugRoute
@@ -643,6 +670,7 @@ export interface FileRoutesByFullPath {
   '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/admin/panel-lock': typeof ApiAdminPanelLockRoute
   '/api/app/download': typeof ApiAppDownloadRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
@@ -697,8 +725,10 @@ export interface FileRoutesByTo {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/robots.txt': typeof RobotsDottxtRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/account': typeof AuthenticatedAccountRoute
@@ -708,6 +738,7 @@ export interface FileRoutesByTo {
   '/api/download': typeof ApiDownloadRoute
   '/api/local-db': typeof ApiLocalDbRoute
   '/api/poster': typeof ApiPosterRoute
+  '/api/revalidate': typeof ApiRevalidateRoute
   '/api/vitals': typeof ApiVitalsRoute
   '/api/watch-history': typeof ApiWatchHistoryRoute
   '/movie/$slug': typeof MovieSlugRoute
@@ -735,6 +766,7 @@ export interface FileRoutesByTo {
   '/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/admin/panel-lock': typeof ApiAdminPanelLockRoute
   '/api/app/download': typeof ApiAppDownloadRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
@@ -791,8 +823,10 @@ export interface FileRoutesById {
   '/privacy': typeof PrivacyRoute
   '/register': typeof RegisterRoute
   '/reset-password': typeof ResetPasswordRoute
+  '/robots.txt': typeof RobotsDottxtRoute
   '/search': typeof SearchRoute
   '/series': typeof SeriesRouteWithChildren
+  '/sitemap.xml': typeof SitemapDotxmlRoute
   '/sports': typeof SportsRouteWithChildren
   '/terms': typeof TermsRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
@@ -803,6 +837,7 @@ export interface FileRoutesById {
   '/api/download': typeof ApiDownloadRoute
   '/api/local-db': typeof ApiLocalDbRoute
   '/api/poster': typeof ApiPosterRoute
+  '/api/revalidate': typeof ApiRevalidateRoute
   '/api/vitals': typeof ApiVitalsRoute
   '/api/watch-history': typeof ApiWatchHistoryRoute
   '/movie/$slug': typeof MovieSlugRoute
@@ -830,6 +865,7 @@ export interface FileRoutesById {
   '/_authenticated/admin/yocinema': typeof AuthenticatedAdminYocinemaRoute
   '/_authenticated/checkout/$plan': typeof AuthenticatedCheckoutPlanRoute
   '/_authenticated/watch/$slug': typeof AuthenticatedWatchSlugRoute
+  '/api/admin/panel-lock': typeof ApiAdminPanelLockRoute
   '/api/app/download': typeof ApiAppDownloadRoute
   '/api/cron/munowatch-sync': typeof ApiCronMunowatchSyncRoute
   '/api/cron/reconcile-payments': typeof ApiCronReconcilePaymentsRoute
@@ -886,8 +922,10 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/robots.txt'
     | '/search'
     | '/series'
+    | '/sitemap.xml'
     | '/sports'
     | '/terms'
     | '/account'
@@ -898,6 +936,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/local-db'
     | '/api/poster'
+    | '/api/revalidate'
     | '/api/vitals'
     | '/api/watch-history'
     | '/movie/$slug'
@@ -925,6 +964,7 @@ export interface FileRouteTypes {
     | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/api/admin/panel-lock'
     | '/api/app/download'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
@@ -979,8 +1019,10 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/robots.txt'
     | '/search'
     | '/series'
+    | '/sitemap.xml'
     | '/sports'
     | '/terms'
     | '/account'
@@ -990,6 +1032,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/local-db'
     | '/api/poster'
+    | '/api/revalidate'
     | '/api/vitals'
     | '/api/watch-history'
     | '/movie/$slug'
@@ -1017,6 +1060,7 @@ export interface FileRouteTypes {
     | '/admin/yocinema'
     | '/checkout/$plan'
     | '/watch/$slug'
+    | '/api/admin/panel-lock'
     | '/api/app/download'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
@@ -1072,8 +1116,10 @@ export interface FileRouteTypes {
     | '/privacy'
     | '/register'
     | '/reset-password'
+    | '/robots.txt'
     | '/search'
     | '/series'
+    | '/sitemap.xml'
     | '/sports'
     | '/terms'
     | '/_authenticated/account'
@@ -1084,6 +1130,7 @@ export interface FileRouteTypes {
     | '/api/download'
     | '/api/local-db'
     | '/api/poster'
+    | '/api/revalidate'
     | '/api/vitals'
     | '/api/watch-history'
     | '/movie/$slug'
@@ -1111,6 +1158,7 @@ export interface FileRouteTypes {
     | '/_authenticated/admin/yocinema'
     | '/_authenticated/checkout/$plan'
     | '/_authenticated/watch/$slug'
+    | '/api/admin/panel-lock'
     | '/api/app/download'
     | '/api/cron/munowatch-sync'
     | '/api/cron/reconcile-payments'
@@ -1167,18 +1215,22 @@ export interface RootRouteChildren {
   PrivacyRoute: typeof PrivacyRoute
   RegisterRoute: typeof RegisterRoute
   ResetPasswordRoute: typeof ResetPasswordRoute
+  RobotsDottxtRoute: typeof RobotsDottxtRoute
   SearchRoute: typeof SearchRoute
   SeriesRoute: typeof SeriesRouteWithChildren
+  SitemapDotxmlRoute: typeof SitemapDotxmlRoute
   SportsRoute: typeof SportsRouteWithChildren
   TermsRoute: typeof TermsRoute
   ApiAuthRoute: typeof ApiAuthRoute
   ApiDownloadRoute: typeof ApiDownloadRoute
   ApiLocalDbRoute: typeof ApiLocalDbRoute
   ApiPosterRoute: typeof ApiPosterRoute
+  ApiRevalidateRoute: typeof ApiRevalidateRoute
   ApiVitalsRoute: typeof ApiVitalsRoute
   ApiWatchHistoryRoute: typeof ApiWatchHistoryRoute
   MovieSlugRoute: typeof MovieSlugRoute
   TitleDetailPathRoute: typeof TitleDetailPathRoute
+  ApiAdminPanelLockRoute: typeof ApiAdminPanelLockRoute
   ApiAppDownloadRoute: typeof ApiAppDownloadRoute
   ApiCronMunowatchSyncRoute: typeof ApiCronMunowatchSyncRoute
   ApiCronReconcilePaymentsRoute: typeof ApiCronReconcilePaymentsRoute
@@ -1341,6 +1393,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ResetPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/robots.txt': {
+      id: '/robots.txt'
+      path: '/robots.txt'
+      fullPath: '/robots.txt'
+      preLoaderRoute: typeof RobotsDottxtRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/search': {
       id: '/search'
       path: '/search'
@@ -1353,6 +1412,13 @@ declare module '@tanstack/react-router' {
       path: '/series'
       fullPath: '/series'
       preLoaderRoute: typeof SeriesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/sitemap.xml': {
+      id: '/sitemap.xml'
+      path: '/sitemap.xml'
+      fullPath: '/sitemap.xml'
+      preLoaderRoute: typeof SitemapDotxmlRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/sports': {
@@ -1423,6 +1489,13 @@ declare module '@tanstack/react-router' {
       path: '/api/poster'
       fullPath: '/api/poster'
       preLoaderRoute: typeof ApiPosterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/revalidate': {
+      id: '/api/revalidate'
+      path: '/api/revalidate'
+      fullPath: '/api/revalidate'
+      preLoaderRoute: typeof ApiRevalidateRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/vitals': {
@@ -1620,6 +1693,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/watch/$slug'
       preLoaderRoute: typeof AuthenticatedWatchSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/api/admin/panel-lock': {
+      id: '/api/admin/panel-lock'
+      path: '/api/admin/panel-lock'
+      fullPath: '/api/admin/panel-lock'
+      preLoaderRoute: typeof ApiAdminPanelLockRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/app/download': {
       id: '/api/app/download'
@@ -1979,18 +2059,22 @@ const rootRouteChildren: RootRouteChildren = {
   PrivacyRoute: PrivacyRoute,
   RegisterRoute: RegisterRoute,
   ResetPasswordRoute: ResetPasswordRoute,
+  RobotsDottxtRoute: RobotsDottxtRoute,
   SearchRoute: SearchRoute,
   SeriesRoute: SeriesRouteWithChildren,
+  SitemapDotxmlRoute: SitemapDotxmlRoute,
   SportsRoute: SportsRouteWithChildren,
   TermsRoute: TermsRoute,
   ApiAuthRoute: ApiAuthRoute,
   ApiDownloadRoute: ApiDownloadRoute,
   ApiLocalDbRoute: ApiLocalDbRoute,
   ApiPosterRoute: ApiPosterRoute,
+  ApiRevalidateRoute: ApiRevalidateRoute,
   ApiVitalsRoute: ApiVitalsRoute,
   ApiWatchHistoryRoute: ApiWatchHistoryRoute,
   MovieSlugRoute: MovieSlugRoute,
   TitleDetailPathRoute: TitleDetailPathRoute,
+  ApiAdminPanelLockRoute: ApiAdminPanelLockRoute,
   ApiAppDownloadRoute: ApiAppDownloadRoute,
   ApiCronMunowatchSyncRoute: ApiCronMunowatchSyncRoute,
   ApiCronReconcilePaymentsRoute: ApiCronReconcilePaymentsRoute,

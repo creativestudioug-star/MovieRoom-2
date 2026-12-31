@@ -47,6 +47,18 @@ import type { StreamAudioSource } from "@/lib/stream.functions";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import { preconnectMediaOrigin, preloadHlsLibrary, warmEpisodeStream } from "@/lib/stream-warm";
 import { useDataSaver } from "@/lib/data-saver";
+import {
+  AUDIO_BOOST_LEVELS,
+  disposeVideoAudioBoost,
+  formatAudioBoostPercent,
+  getMediaOriginKey,
+  isCorsOriginBlocked,
+  isKnownCorsSafeMediaUrl,
+  isWebAudioBoostAttached,
+  markCorsOriginBlocked,
+  syncVideoAudioBoost,
+  useAudioBoost,
+} from "@/lib/audio-boost";
 import { cn } from "@/lib/utils";
 
 type Level = { index: number; height: number };
@@ -212,6 +224,9 @@ export function VideoPlayer({
 }) {
   const router = useRouter();
   const { active: dataSaverActive, setMode: setDataSaverMode } = useDataSaver();
+  const { boost: audioBoost, setBoost: setAudioBoostLevel } = useAudioBoost();
+  const [boostCorsOptInOrigin, setBoostCorsOptInOrigin] = useState<string | null>(null);
+  const [corsBlockTick, setCorsBlockTick] = useState(0);
   const effectiveMaxAutoResolution = dataSaverActive
     ? Math.min(maxAutoResolution ?? 480, 480)
     : maxAutoResolution;
@@ -356,6 +371,120 @@ export function VideoPlayer({
   activeResolutionRef.current =
     activeQualityObj?.resolution ??
     (quality !== "-1" ? levels.find((l) => String(l.index) === quality)?.height : autoHlsHeight ?? undefined);
+
+  // Only set crossOrigin="anonymous" on <video> when an attached subtitle track is genuinely cross-origin.
+  // Same-origin /api/* VTT tracks do not require CORS on the video element, avoiding unnecessary CORS preflight/blocks on direct MP4 CDNs.
+  const requiresCrossOriginForSubtitles = useMemo(() => {
+    const urls = [subtitleUrl, ...(subtitleTracks ?? []).map((t) => t.src)].filter(
+      (u): u is string => typeof u === "string" && u.trim().length > 0,
+    );
+    if (urls.length === 0) return false;
+    const currentOrigin = typeof window !== "undefined" ? window.location.origin : "";
+    return urls.some((u) => {
+      const trimmed = u.trim();
+      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return false;
+      try {
+        const parsed = new URL(trimmed, currentOrigin || "https://localhost");
+        return Boolean(currentOrigin) && parsed.origin !== currentOrigin;
+      } catch {
+        return false;
+      }
+    });
+  }, [subtitleUrl, subtitleTracks]);
+
+  // CORS-safe Web Audio loudness boost (100%–300% + dialogue-leveling compressor):
+  // - Always safe for HLS via hls.js MSE (blob:) and same-origin/verified CORS MP4 CDNs (e.g. Axis).
+  // - Never enables crossOrigin="anonymous" on unverified CDNs unless the user explicitly asks to boost,
+  //   and falls back automatically to normal volume if a server rejects CORS.
+  const sourceOriginKey = useMemo(() => getMediaOriginKey(activeSrc), [activeSrc]);
+  const corsBlockedForOrigin = useMemo(
+    () => (corsBlockTick >= 0 ? isCorsOriginBlocked(sourceOriginKey) : false),
+    [sourceOriginKey, corsBlockTick],
+  );
+  const isHlsSource = /\.m3u8($|\?)/i.test(activeSrc);
+  const isHlsMse =
+    isHlsSource &&
+    typeof document !== "undefined" &&
+    !document.createElement("video").canPlayType("application/vnd.apple.mpegurl");
+  const isKnownCorsSafe = useMemo(() => isKnownCorsSafeMediaUrl(activeSrc), [activeSrc]);
+  const boostOptedInForOrigin =
+    Boolean(sourceOriginKey) && boostCorsOptInOrigin === sourceOriginKey;
+  const keepCorsForAttachedGraph =
+    !corsBlockedForOrigin &&
+    (isKnownCorsSafe || boostOptedInForOrigin) &&
+    isWebAudioBoostAttached(video.current);
+  const needsCorsForBoost =
+    !isHlsMse &&
+    !corsBlockedForOrigin &&
+    (keepCorsForAttachedGraph ||
+      (audioBoost > 1 && (isKnownCorsSafe || boostOptedInForOrigin)));
+  const videoCrossOrigin: "anonymous" | undefined =
+    requiresCrossOriginForSubtitles || needsCorsForBoost ? "anonymous" : undefined;
+  const videoCrossOriginRef = useRef<"anonymous" | undefined>(videoCrossOrigin);
+  videoCrossOriginRef.current = videoCrossOrigin;
+  const canUseWebAudioBoost =
+    !corsBlockedForOrigin && (isHlsMse || isKnownCorsSafe || boostOptedInForOrigin);
+  const audioBoostActive = canUseWebAudioBoost && audioBoost > 1;
+
+  const handleSelectAudioBoost = useCallback(
+    (targetLevel: number) => {
+      if (corsBlockedForOrigin) {
+        toast.info("Audio boost isn't supported on this video server.");
+        return;
+      }
+      const nextLevel = setAudioBoostLevel(targetLevel);
+      const v = video.current;
+      if (v && Number.isFinite(v.currentTime) && v.currentTime > 1) {
+        lastKnownTimeRef.current = v.currentTime;
+      }
+      if (
+        nextLevel > 1 &&
+        !isHlsMse &&
+        !isKnownCorsSafe &&
+        sourceOriginKey &&
+        boostCorsOptInOrigin !== sourceOriginKey
+      ) {
+        hasFirstFrameRef.current = false;
+        setBoostCorsOptInOrigin(sourceOriginKey);
+        toast.info(`Enabling ${formatAudioBoostPercent(nextLevel)} sound boost…`);
+        return;
+      }
+      if (v) {
+        void syncVideoAudioBoost(v, nextLevel, {
+          canUseWebAudio: canUseWebAudioBoost,
+        });
+      }
+      toast.success(
+        nextLevel > 1
+          ? `Sound boost: ${formatAudioBoostPercent(nextLevel)}`
+          : "Sound boost off (100%)",
+      );
+    },
+    [
+      corsBlockedForOrigin,
+      setAudioBoostLevel,
+      isHlsMse,
+      isKnownCorsSafe,
+      sourceOriginKey,
+      boostCorsOptInOrigin,
+      canUseWebAudioBoost,
+    ],
+  );
+
+  const handleCycleAudioBoost = useCallback(() => {
+    if (corsBlockedForOrigin) {
+      toast.info("Audio boost isn't supported on this video server.");
+      return;
+    }
+    // If the user is on an unverified CDN where default 150% wasn't active yet, turn it ON first
+    if (!canUseWebAudioBoost && audioBoost > 1) {
+      handleSelectAudioBoost(audioBoost);
+      return;
+    }
+    const idx = AUDIO_BOOST_LEVELS.indexOf(audioBoost);
+    const nextLevel = AUDIO_BOOST_LEVELS[(idx + 1) % AUDIO_BOOST_LEVELS.length] ?? 1.5;
+    handleSelectAudioBoost(nextLevel);
+  }, [corsBlockedForOrigin, canUseWebAudioBoost, audioBoost, handleSelectAudioBoost]);
 
   // Automatically step down one quality tier in Auto mode if progressive MP4 startup or playback stalls.
   const stepDownExternalQuality = useCallback((): boolean => {
@@ -502,6 +631,12 @@ export function VideoPlayer({
       window.clearTimeout(slowBufferingTimerRef.current);
     };
   }, [loading, error, locked, autoplayBlocked, activeSrc, reloadNonce]);
+
+  // Keep Web Audio boost gain/limiter synchronized when boost changes or playback starts
+  useEffect(() => {
+    if (!video.current || locked) return;
+    void syncVideoAudioBoost(video.current, audioBoost, { canUseWebAudio: canUseWebAudioBoost });
+  }, [audioBoost, canUseWebAudioBoost, activeSrc, locked, playing]);
   // Keep Play/Pause icon steady during brief rebuffering so it doesn't flicker Play <-> Pause
   const uiPlaying =
     !locked &&
@@ -1516,6 +1651,12 @@ export function VideoPlayer({
     // Native MP4 (progressive HTTP Range streaming) or Safari native HLS — zero hls.js download.
     // Use preload="auto" so the browser immediately pipelines initial playable frames right after
     // reading the container moov atom (critical for large non-faststart MP4s with EOF moov atoms).
+    // Ensure crossOrigin attribute matches the resolved fetch mode before assigning src
+    if (videoCrossOriginRef.current) {
+      v.crossOrigin = videoCrossOriginRef.current;
+    } else {
+      v.removeAttribute("crossorigin");
+    }
     v.preload = "auto";
     v.src = activeSrc;
     logPlaybackStage({
@@ -1547,7 +1688,7 @@ export function VideoPlayer({
       v.removeAttribute("src");
       v.load();
     };
-  }, [activeSrc, activeAltAudioId, fallbackIndex, isLive, locked, reloadNonce]);
+  }, [activeSrc, activeAltAudioId, fallbackIndex, isLive, locked, reloadNonce, videoCrossOrigin]);
 
   useEffect(() => {
     const externalList = (subtitleTracks ?? []).map((t) => ({ id: `ext-${t.id}`, label: t.label }));
@@ -1638,11 +1779,12 @@ export function VideoPlayer({
       v.volume = nextVol;
       v.muted = false;
       ensureNativeAudioTrackEnabled(v as AudioMetricsVideoElement);
+      void syncVideoAudioBoost(v, audioBoost, { canUseWebAudio: canUseWebAudioBoost });
       if (v.paused && !locked) {
         void v.play().catch(() => {});
       }
     }
-  }, [locked]);
+  }, [locked, audioBoost, canUseWebAudioBoost]);
 
   const handleSelectAudioOption = useCallback(
     (optionId: string) => {
@@ -2012,17 +2154,27 @@ export function VideoPlayer({
     rebufferDurationMsRef.current = 0;
   }, [activeSrc]);
 
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  const flushPlaybackSummaryRef = useRef(flushPlaybackSummary);
+  flushPlaybackSummaryRef.current = flushPlaybackSummary;
+
   useEffect(() => () => {
     window.clearTimeout(backResetTimer.current);
     window.clearTimeout(retryTimer.current);
     window.clearTimeout(stallTimer.current);
+    window.clearTimeout(sourceRefreshTimer.current);
     window.clearTimeout(bufferingDelayTimer.current);
     window.clearTimeout(networkStallTimer.current);
+    window.clearTimeout(persistentStallTimer.current);
+    window.clearTimeout(longBufferingTimer.current);
+    window.clearTimeout(slowBufferingTimerRef.current);
     window.clearTimeout(hideTimer.current);
     document.documentElement.removeAttribute("data-player-fullscreen");
-    flushPlaybackSummary();
-    save(true, true);
-  }, [save, flushPlaybackSummary]);
+    flushPlaybackSummaryRef.current();
+    saveRef.current(true, true);
+    disposeVideoAudioBoost(video.current);
+  }, []);
 
   const notifySeekBlocked = useCallback(() => {
     const now = Date.now();
@@ -2342,6 +2494,33 @@ export function VideoPlayer({
       if (e.key === " " || e.key === "k") { e.preventDefault(); toggle(); }
       else if (e.key === "ArrowRight") skip(10);
       else if (e.key === "ArrowLeft") skip(-10);
+      else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (muted || volume < 0.99) {
+          const nextVol = Math.min(1, Number(((muted ? 0 : volume) + 0.1).toFixed(2)));
+          setVolume(nextVol);
+          setMuted(false);
+          if (nextVol > 0) setAutoplayMuted(false);
+        } else if (!corsBlockedForOrigin) {
+          const idx = AUDIO_BOOST_LEVELS.indexOf(audioBoost);
+          const nextBoost = AUDIO_BOOST_LEVELS[Math.min(AUDIO_BOOST_LEVELS.length - 1, idx + 1)] ?? audioBoost;
+          if (nextBoost !== audioBoost || !canUseWebAudioBoost) {
+            handleSelectAudioBoost(canUseWebAudioBoost ? nextBoost : Math.max(1.5, audioBoost));
+          }
+        }
+      }
+      else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (audioBoost > 1 && canUseWebAudioBoost) {
+          const idx = AUDIO_BOOST_LEVELS.indexOf(audioBoost);
+          const prevBoost = AUDIO_BOOST_LEVELS[Math.max(0, idx - 1)] ?? 1;
+          handleSelectAudioBoost(prevBoost);
+        } else {
+          const nextVol = Math.max(0, Number((volume - 0.1).toFixed(2)));
+          setVolume(nextVol);
+          setMuted(nextVol === 0);
+        }
+      }
       else if (e.key === "f") void toggleFull();
       else if (e.key === "i") { e.preventDefault(); void handleEnterMiniPlayer(); }
       else if (e.key === "m") setMuted((m) => !m);
@@ -2349,7 +2528,7 @@ export function VideoPlayer({
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [isMini, locked, full, exitAllFullscreen, toggle, skip, toggleFull, handleEnterMiniPlayer, poke]);
+  }, [isMini, locked, full, exitAllFullscreen, toggle, skip, toggleFull, handleEnterMiniPlayer, poke, muted, volume, corsBlockedForOrigin, audioBoost, canUseWebAudioBoost, handleSelectAudioBoost]);
 
   // Touch-friendly video surface interaction:
   // - Touch: tapping reveals hidden controls (without pausing); tapping again hides them when playing.
@@ -2384,25 +2563,7 @@ export function VideoPlayer({
     }
   };
 
-  // Only set crossOrigin="anonymous" on <video> when an attached subtitle track is genuinely cross-origin.
-  // Same-origin /api/* VTT tracks do not require CORS on the video element, avoiding unnecessary CORS preflight/blocks on direct MP4 CDNs.
-  const requiresCrossOriginForSubtitles = useMemo(() => {
-    const urls = [subtitleUrl, ...(subtitleTracks ?? []).map((t) => t.src)].filter(
-      (u): u is string => typeof u === "string" && u.trim().length > 0,
-    );
-    if (urls.length === 0) return false;
-    const currentOrigin = typeof window !== "undefined" ? window.location.origin : "";
-    return urls.some((u) => {
-      const trimmed = u.trim();
-      if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return false;
-      try {
-        const parsed = new URL(trimmed, currentOrigin || "https://localhost");
-        return Boolean(currentOrigin) && parsed.origin !== currentOrigin;
-      } catch {
-        return false;
-      }
-    });
-  }, [subtitleUrl, subtitleTracks]);
+
 
   const triggerRangeReconnect = useCallback(() => {
     const v = video.current;
@@ -2486,7 +2647,7 @@ export function VideoPlayer({
         playsInline
         // Legacy iOS Safari inline playback attribute + no-referrer for direct CDN playback
         {...({ "webkit-playsinline": "true", referrerPolicy: "no-referrer" } as Record<string, string>)}
-        crossOrigin={requiresCrossOriginForSubtitles ? "anonymous" : undefined}
+        crossOrigin={videoCrossOrigin}
         className="h-full w-full object-contain"
         onPointerDown={handleVideoPointerDown}
         onClick={() => {
@@ -2539,6 +2700,9 @@ export function VideoPlayer({
           wantsToPlayRef.current = true;
           setPlaying(true);
           setEnded(false);
+          void syncVideoAudioBoost(e.currentTarget, audioBoost, {
+            canUseWebAudio: canUseWebAudioBoost,
+          });
           scheduleAutoHide();
         }}
         onPause={(e) => {
@@ -2875,6 +3039,20 @@ export function VideoPlayer({
             return;
           }
 
+          // If a CORS-enabled audio boost load failed before first frame, permanently disable CORS boost
+          // for this origin and seamlessly reload at the saved timestamp with normal 100% volume.
+          if (needsCorsForBoost && !requiresCrossOriginForSubtitles && !hasFirstFrameRef.current && sourceOriginKey) {
+            markCorsOriginBlocked(sourceOriginKey);
+            setCorsBlockTick((t) => t + 1);
+            if (boostCorsOptInOrigin === sourceOriginKey) {
+              setBoostCorsOptInOrigin(null);
+            }
+            setError(null);
+            setLoading(true);
+            toast.info("Audio boost isn't supported on this server — using normal volume.");
+            return;
+          }
+
           const mediaErr = e.currentTarget.error;
           const mediaErrCode = mediaErr?.code;
           const errCodeStr =
@@ -3159,6 +3337,7 @@ export function VideoPlayer({
                 mutedRef.current = false;
                 setMuted(false);
                 setAutoplayMuted(false);
+                void syncVideoAudioBoost(v, audioBoost, { canUseWebAudio: canUseWebAudioBoost });
                 attemptPlayWithAudio(v, "user_tap_play");
               }
             }}
@@ -3633,6 +3812,32 @@ export function VideoPlayer({
                 className="w-20"
               />
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                handleCycleAudioBoost();
+                poke();
+              }}
+              disabled={corsBlockedForOrigin}
+              aria-label={`Sound boost ${audioBoostActive ? formatAudioBoostPercent(audioBoost) : "off"}`}
+              title={
+                corsBlockedForOrigin
+                  ? "Sound boost unavailable on this server"
+                  : audioBoostActive
+                    ? `Sound boost ${formatAudioBoostPercent(audioBoost)} (click to change)`
+                    : "Boost quiet movie sound (up to 300%)"
+              }
+              className={cn(
+                "ml-0.5 inline-flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-semibold tabular-nums transition sm:h-7 sm:px-2",
+                corsBlockedForOrigin
+                  ? "cursor-not-allowed text-white/35"
+                  : audioBoostActive
+                    ? "bg-primary/20 text-primary hover:bg-primary/30"
+                    : "text-white/70 hover:bg-white/15 hover:text-white",
+              )}
+            >
+              {audioBoostActive ? formatAudioBoostPercent(audioBoost) : "Boost"}
+            </button>
           </div>
           <span className="ml-1 min-w-0 truncate text-xs tabular-nums text-white/80 md:text-sm">
             {isLive ? "LIVE" : `${fmt(time)} / ${fmt(duration)}`}
@@ -3793,6 +3998,32 @@ export function VideoPlayer({
                     </DropdownMenuRadioGroup>
                   </>
                 )}
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>
+                  Sound Boost{corsBlockedForOrigin ? " (Unavailable)" : ""}
+                </DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={audioBoostActive ? String(audioBoost) : "1"}
+                  onValueChange={(val) => {
+                    handleSelectAudioBoost(Number(val));
+                  }}
+                >
+                  {AUDIO_BOOST_LEVELS.map((lvl) => (
+                    <DropdownMenuRadioItem
+                      key={lvl}
+                      value={String(lvl)}
+                      disabled={corsBlockedForOrigin && lvl > 1}
+                    >
+                      {lvl === 1
+                        ? "Normal (100%)"
+                        : lvl === 1.5
+                          ? "150% (Dialogue Boost)"
+                          : lvl === 3
+                            ? "300% (Max Boost)"
+                            : `${Math.round(lvl * 100)}%`}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
                 <DropdownMenuSeparator />
                 <DropdownMenuLabel>Speed</DropdownMenuLabel>
                 <DropdownMenuRadioGroup value={isFreePreview && Number(rate) > 1 ? "1" : rate} onValueChange={setRate}>
