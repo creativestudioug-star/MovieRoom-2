@@ -52,6 +52,7 @@ export type RefreshDownloadUrlResult =
 export type RefreshDownloadUrlFn = (target: DownloadTargetRef) => Promise<RefreshDownloadUrlResult>;
 
 export const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks balance throughput & mobile resilience
+const MAX_UNKNOWN_SIZE_BUFFER_BYTES = 250 * 1024 * 1024; // Refuse buffering unbounded unknown-length files in browser memory/IDB
 const MAX_AUTO_RETRIES = 3;
 const AUTO_RETRY_BACKOFFS_MS = [2000, 5000, 10000] as const;
 
@@ -324,8 +325,11 @@ async function idbDeleteChunks(downloadId: string): Promise<void> {
 type Listener = (records: DownloadRecord[]) => void;
 
 type ActiveJobControl = {
+  token: symbol;
   controller: AbortController;
   reason: "none" | "pause" | "cancel" | "offline";
+  done: Promise<void>;
+  resolveDone: () => void;
 };
 
 function getControlReason(control: ActiveJobControl): ActiveJobControl["reason"] {
@@ -564,7 +568,14 @@ class ResumableDownloadManager {
   async resume(id: string): Promise<void> {
     this.clearRetryTimer(id);
     const rec = this.records.get(id);
-    if (!rec || rec.status === "downloading" || rec.status === "completed") return;
+    if (!rec || rec.status === "completed") return;
+    const prevJob = this.jobs.get(id);
+    if (prevJob) {
+      if (prevJob.reason === "none" && rec.status === "downloading") return;
+      await prevJob.done;
+    }
+    const latest = this.records.get(id);
+    if (!latest || latest.status === "completed" || latest.status === "cancelled") return;
     this.updateRecord(id, { status: "downloading", lastError: null, retryCount: 0 });
     void this.runJob(id);
   }
@@ -602,9 +613,16 @@ class ResumableDownloadManager {
     const initial = this.records.get(id);
     if (!initial) return;
 
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
     const control: ActiveJobControl = {
+      token: Symbol("download-job"),
       controller: new AbortController(),
       reason: "none",
+      done,
+      resolveDone,
     };
     this.jobs.set(id, control);
     this.clearRetryTimer(id);
@@ -742,66 +760,19 @@ class ResumableDownloadManager {
             ? contentLength
             : rec.totalBytes);
 
-        // Stream chunk body so live progress ticks smoothly and partial bytes survive mid-chunk drops!
+        // Stream body in bounded chunks so large 200 responses never blow up memory
         const reader = res.body?.getReader();
-        const parts: Uint8Array[] = [];
-        let chunkBytes = 0;
+        let pendingParts: Uint8Array[] = [];
+        let pendingBytes = 0;
+        let receivedBytes = 0;
         let lastUiFlushAt = Date.now();
 
-        if (reader) {
-          try {
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              if (value && value.byteLength > 0) {
-                parts.push(value);
-                chunkBytes += value.byteLength;
-                const now = Date.now();
-                if (now - lastUiFlushAt >= 250) {
-                  lastUiFlushAt = now;
-                  this.updateRecord(
-                    id,
-                    {
-                      downloadedBytes: baseBytes + chunkBytes,
-                      totalBytes,
-                      etag: responseEtag ?? rec.etag,
-                      contentType: responseCt,
-                    },
-                    false,
-                  );
-                }
-              }
-            }
-          } catch (streamErr) {
-            // Save whatever partial bytes arrived before the connection dropped!
-            if (chunkBytes > 0 && getControlReason(control) !== "cancel") {
-              const partialBuf = concatUint8Arrays(parts, chunkBytes);
-              await idbPutChunk({
-                key: `${id}:${chunkIndex}`,
-                downloadId: id,
-                index: chunkIndex,
-                data: partialBuf,
-              }).catch(() => {});
-              this.updateRecord(id, {
-                downloadedBytes: baseBytes + chunkBytes,
-                chunkCount: chunkIndex + 1,
-                totalBytes,
-                etag: responseEtag ?? rec.etag,
-                contentType: responseCt,
-              });
-            }
-            throw streamErr;
-          }
-        } else {
-          const buf = await res.arrayBuffer();
-          if (buf.byteLength > 0) {
-            parts.push(new Uint8Array(buf));
-            chunkBytes = buf.byteLength;
-          }
-        }
-
-        if (chunkBytes > 0) {
-          const merged = concatUint8Arrays(parts, chunkBytes);
+        const flushChunk = async () => {
+          if (pendingBytes <= 0 || getControlReason(control) === "cancel") return;
+          const merged = concatUint8Arrays(pendingParts, pendingBytes);
+          pendingParts = [];
+          const flushedSize = pendingBytes;
+          pendingBytes = 0;
           await idbPutChunk({
             key: `${id}:${chunkIndex}`,
             downloadId: id,
@@ -809,7 +780,77 @@ class ResumableDownloadManager {
             data: merged,
           });
           chunkIndex += 1;
-          baseBytes += chunkBytes;
+          baseBytes += flushedSize;
+        };
+
+        if (reader) {
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                if (totalBytes === null && baseBytes + pendingBytes + value.byteLength > MAX_UNKNOWN_SIZE_BUFFER_BYTES) {
+                  await reader.cancel().catch(() => {});
+                  throw new Error("File size is unknown and exceeds the safe browser download limit. Use your browser's direct download instead.");
+                }
+                pendingParts.push(value);
+                pendingBytes += value.byteLength;
+                receivedBytes += value.byteLength;
+                if (pendingBytes >= DOWNLOAD_CHUNK_BYTES) {
+                  await flushChunk();
+                }
+                const now = Date.now();
+                if (now - lastUiFlushAt >= 250) {
+                  lastUiFlushAt = now;
+                  if (this.jobs.get(id)?.token === control.token) {
+                    this.updateRecord(
+                      id,
+                      {
+                        downloadedBytes: baseBytes + pendingBytes,
+                        chunkCount: chunkIndex,
+                        totalBytes,
+                        etag: responseEtag ?? rec.etag,
+                        contentType: responseCt,
+                      },
+                      false,
+                    );
+                  }
+                }
+              }
+            }
+          } catch (streamErr) {
+            if (pendingBytes > 0 && getControlReason(control) !== "cancel") {
+              await flushChunk().catch(() => {});
+              if (this.jobs.get(id)?.token === control.token) {
+                this.updateRecord(id, {
+                  downloadedBytes: baseBytes,
+                  chunkCount: chunkIndex,
+                  totalBytes,
+                  etag: responseEtag ?? rec.etag,
+                  contentType: responseCt,
+                });
+              }
+            }
+            throw streamErr;
+          }
+        } else {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > 0) {
+            if (totalBytes === null && baseBytes + buf.byteLength > MAX_UNKNOWN_SIZE_BUFFER_BYTES) {
+              throw new Error("File size is unknown and exceeds the safe browser download limit. Use your browser's direct download instead.");
+            }
+            pendingParts.push(new Uint8Array(buf));
+            pendingBytes = buf.byteLength;
+            receivedBytes = buf.byteLength;
+          }
+        }
+
+        if (pendingBytes > 0) {
+          await flushChunk();
+        }
+
+        if (this.jobs.get(id)?.token !== control.token || control.reason !== "none") {
+          return;
         }
 
         const updated = this.updateRecord(id, {
@@ -821,13 +862,29 @@ class ResumableDownloadManager {
           retryCount: 0,
         });
 
-        // Done when we received a full 200 response, reached totalBytes, or received fewer bytes than requested
+        // Never treat an empty first response as a completed file
+        if (baseBytes === 0 && receivedBytes === 0) {
+          throw new Error("Server returned an empty file.");
+        }
+
+        // When totalBytes is known, complete ONLY when that many bytes are stored.
+        // If totalBytes is known and we got a short/empty chunk before totalBytes, treat as interrupted and retry.
         const expectedSpan = endByte - startByte + 1;
+        if (totalBytes !== null) {
+          if (baseBytes >= totalBytes) {
+            if (updated) await this.finalizeCompletedDownload(updated);
+            return;
+          }
+          if (receivedBytes === 0 || (res.status === 200 && baseBytes < totalBytes)) {
+            throw new Error("Download ended before the expected file size was received.");
+          }
+          continue;
+        }
+
         const reachedEnd =
           res.status === 200 ||
-          (totalBytes !== null && baseBytes >= totalBytes) ||
-          chunkBytes === 0 ||
-          chunkBytes < expectedSpan;
+          receivedBytes === 0 ||
+          receivedBytes < expectedSpan;
 
         if (reachedEnd && updated) {
           await this.finalizeCompletedDownload(updated);
@@ -835,6 +892,9 @@ class ResumableDownloadManager {
         }
       }
     } catch (err) {
+      if (this.jobs.get(id)?.token !== control.token) {
+        return;
+      }
       const cls = classifyDownloadError(err, {
         userCancelled: control.reason === "cancel",
         userPaused: control.reason === "pause",
@@ -869,7 +929,10 @@ class ResumableDownloadManager {
       }
       this.updateRecord(id, { status: "failed", lastError: cls.message });
     } finally {
-      this.jobs.delete(id);
+      if (this.jobs.get(id)?.token === control.token) {
+        this.jobs.delete(id);
+      }
+      control.resolveDone();
     }
   }
 
@@ -912,8 +975,30 @@ class ResumableDownloadManager {
   }
 
   private async finalizeCompletedDownload(rec: DownloadRecord): Promise<void> {
+    if (rec.downloadedBytes <= 0) {
+      this.updateRecord(rec.id, {
+        status: "failed",
+        lastError: "Download returned an empty file.",
+      });
+      await idbDeleteChunks(rec.id);
+      return;
+    }
+    if (rec.totalBytes !== null && rec.downloadedBytes < rec.totalBytes) {
+      this.updateRecord(rec.id, {
+        status: "paused",
+        lastError: "Download is incomplete — tap Resume to finish.",
+      });
+      return;
+    }
     const buffers = await idbReadAllChunks(rec.id);
-    if (buffers.length > 0 && typeof Blob !== "undefined" && typeof URL !== "undefined") {
+    if (buffers.length === 0) {
+      this.updateRecord(rec.id, {
+        status: "failed",
+        lastError: "Download data was lost before saving. Please retry.",
+      });
+      return;
+    }
+    if (typeof Blob !== "undefined" && typeof URL !== "undefined") {
       const blob = new Blob(buffers, { type: rec.contentType || "video/mp4" });
       const objectUrl = URL.createObjectURL(blob);
       triggerBrowserSave(objectUrl, rec.filename);

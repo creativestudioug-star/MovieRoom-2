@@ -91,14 +91,15 @@ function SportsMatchPage() {
 
   // Per official app: while a match is live and playing, re-fetch /api/sports/events/:id every 30s
   // to keep the 5-minute liveStream.url fresh.
+  const matchStatus = match?.status;
   useEffect(() => {
     if (!watchingLive || !user) return;
-    if (match && match.status !== "live") return;
+    if (matchStatus && matchStatus !== "live") return;
     const timer = window.setInterval(() => {
       setLiveRefreshNonce((n) => n + 1);
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [watchingLive, user, match?.status]);
+  }, [watchingLive, user, matchStatus]);
 
   // Fullscreen player mode when watching a Replay / Highlight clip
   if (activeClip) {

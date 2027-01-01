@@ -103,18 +103,18 @@ describe("Server environment configuration helpers", () => {
     expect(
       normalizeDatabaseUrl(
         '"postgresql://postgres:p@ss#word?1@aws-0-eu-west-2.pooler.supabase.com:6543/postgres"',
-        "cbeqcxecafbuzupjoppj",
+        "exampleprojref",
       ),
     ).toBe(
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:p%40ss%23word%3F1@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:p%40ss%23word%3F1@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
     );
 
     expect(
       getDatabaseUrl({
-        SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co",
+        SUPABASE_URL: "https://exampleprojref.supabase.co",
         DATABASE_URL: "copy postgresql://postgres:mysecret@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
       }),
-    ).toBe("postgresql://postgres.cbeqcxecafbuzupjoppj:mysecret@aws-0-eu-west-2.pooler.supabase.com:6543/postgres");
+    ).toBe("postgresql://postgres.exampleprojref:mysecret@aws-0-eu-west-2.pooler.supabase.com:6543/postgres");
   });
 
   it("formats actionable, secret-free Drizzle connection diagnostics", () => {
@@ -142,40 +142,40 @@ describe("Server environment configuration helpers", () => {
   });
 
   it("rewrites IPv6-only direct Supabase URIs to IPv4 Supavisor Transaction Pooler candidates and prioritizes pooler env vars", () => {
-    const direct = "postgresql://postgres:myPass%401@db.cbeqcxecafbuzupjoppj.supabase.co:5432/postgres";
+    const direct = "postgresql://postgres:myPass%401@db.exampleprojref.supabase.co:5432/postgres";
     expect(rewriteDirectUrlToPooler(direct, "eu-west-2", "aws-0")).toBe(
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
     );
 
     const batches = buildSupabasePoolerCandidateBatches(direct, "eu-west-1");
     expect(batches.length).toBeGreaterThanOrEqual(3);
     expect(batches[0]).toEqual([
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-1-eu-west-1.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-1-eu-west-1.pooler.supabase.com:6543/postgres",
     ]);
 
     // Prefers IPv4 pooler env var (e.g. POSTGRES_PRISMA_URL / DATABASE_POOLER_URL) over IPv6 direct DATABASE_URL
     expect(
       getDatabaseUrl({
-        SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co",
+        SUPABASE_URL: "https://exampleprojref.supabase.co",
         DATABASE_URL: direct,
         POSTGRES_PRISMA_URL:
-          "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+          "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
       }),
     ).toBe(
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
     );
 
     // Default batches include eu-central-2 (aws-0 and aws-1) in the very first batch
     const defaultBatches = buildSupabasePoolerCandidateBatches(direct);
     expect(defaultBatches[0]).toContain(
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-1-eu-central-2.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-1-eu-central-2.pooler.supabase.com:6543/postgres",
     );
 
     // Recognizes Supavisor's `(ENOTFOUND) tenant/user ... not found` message cleanly
     const tenantErr = formatDrizzleConnectionError(
-      new Error("(ENOTFOUND) tenant/user postgres.cbeqcxecafbuzupjoppj not found"),
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-central-2.pooler.supabase.com:6543/postgres",
+      new Error("(ENOTFOUND) tenant/user postgres.exampleprojref not found"),
+      "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-central-2.pooler.supabase.com:6543/postgres",
     );
     expect(tenantErr).toContain("Supabase pooler rejected user");
     expect(tenantErr).not.toContain("myPass");
@@ -183,12 +183,12 @@ describe("Server environment configuration helpers", () => {
     // Automatically rewrites direct URL when SUPABASE_DB_REGION is configured
     expect(
       getDatabaseUrl({
-        SUPABASE_URL: "https://cbeqcxecafbuzupjoppj.supabase.co",
+        SUPABASE_URL: "https://exampleprojref.supabase.co",
         DATABASE_URL: direct,
         SUPABASE_DB_REGION: "eu-west-2",
       }),
     ).toBe(
-      "postgresql://postgres.cbeqcxecafbuzupjoppj:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
+      "postgresql://postgres.exampleprojref:myPass%401@aws-0-eu-west-2.pooler.supabase.com:6543/postgres",
     );
   });
 });

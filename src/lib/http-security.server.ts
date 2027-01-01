@@ -78,8 +78,8 @@ function resolveRequestForwardedOrigin(request: Request): string | null {
 
 /**
  * Resolves the explicit set of allowed CORS / CSRF origins for this deployment.
- * Supports `CORS_ALLOWED_ORIGINS` (comma-separated), `PUBLIC_SITE_URL`, the request's own origin,
- * and the reverse-proxied `X-Forwarded-Host` / `Host` origin so preview/staging hosts behind a proxy
+ * Supports `PUBLIC_SITE_URL`, the request's own origin, and the reverse-proxied
+ * `X-Forwarded-Host` / `Host` origin so preview/staging hosts behind a proxy
  * remain valid same-origin targets without permitting cross-site origins.
  */
 export function resolveAllowedOrigins(
@@ -87,14 +87,6 @@ export function resolveAllowedOrigins(
   env: Record<string, string | undefined> = process.env,
 ): Set<string> {
   const allowed = new Set<string>();
-
-  const configuredList = getServerEnv("CORS_ALLOWED_ORIGINS", env);
-  if (configuredList) {
-    for (const part of configuredList.split(",")) {
-      const origin = normalizeOrigin(part);
-      if (origin) allowed.add(origin);
-    }
-  }
 
   const publicSite = normalizeOrigin(getServerEnv("PUBLIC_SITE_URL", env));
   if (publicSite) allowed.add(publicSite);

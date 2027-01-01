@@ -74,7 +74,12 @@ const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
             : msg === "Forbidden"
               ? 403
               : 500;
-      return new Response(msg, {
+      if (status >= 500) {
+        console.error("[ServerFn Error]", error);
+      }
+      const clientMessage =
+        status >= 500 ? "Something went wrong. Please try again." : msg;
+      return new Response(clientMessage, {
         status,
         headers: { "content-type": "text/plain; charset=utf-8" },
       });

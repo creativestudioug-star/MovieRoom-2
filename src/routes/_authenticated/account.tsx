@@ -33,6 +33,7 @@ import {
   type ContentPreference,
 } from "@/lib/content-preference";
 import { withAuthTimeout } from "@/lib/auth-guard";
+import { clearUserLocalWatchHistory } from "@/lib/watch-history";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -210,7 +211,12 @@ function Account() {
       const phone = form.phone ? normaliseUgPhone(form.phone) : "";
       if (phone === null) throw new Error("Enter a valid Ugandan phone number");
       const { error } = await supabase.from("profiles").update({ full_name: form.full_name.trim(), phone, updated_at: new Date().toISOString() }).eq("id", userId);
-      if (error) throw error;
+      if (error) {
+        if (error.code === "23505") {
+          throw new Error("This phone number is already linked to another account.");
+        }
+        throw error;
+      }
     },
     onSuccess: () => { toast.success("Profile updated"); qc.invalidateQueries({ queryKey: ["profile"] }); },
     onError: (e: Error) => toast.error(e.message),
@@ -313,6 +319,7 @@ function Account() {
       "my-referral-summary",
       ...PROVIDER_SCOPED_QUERY_KEYS,
     ]);
+    clearUserLocalWatchHistory(userId ?? null);
     qc.removeQueries({
       predicate: (q) => Array.isArray(q.queryKey) && typeof q.queryKey[0] === "string" && userKeys.has(q.queryKey[0]),
     });

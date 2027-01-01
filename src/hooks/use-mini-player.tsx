@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useLocation, useRouter } from "@tanstack/react-router";
+import { useAuth } from "@/hooks/use-auth";
 import type { PlaybackTelemetryContext } from "@/lib/playback-metrics";
 import type { StreamAudioSource } from "@/lib/stream.functions";
 import type { WatchHistoryItem } from "@/lib/watch-history";
@@ -122,6 +123,7 @@ const MiniPlayerContext = createContext<MiniPlayerContextValue>({
 export function MiniPlayerProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const location = useLocation();
+  const { user } = useAuth();
   const [session, setSession] = useState<PersistentPlayerSession | null>(null);
   const [mode, setMode] = useState<PlayerMode>("full");
 
@@ -131,6 +133,21 @@ export function MiniPlayerProvider({ children }: { children: ReactNode }) {
   modeRef.current = mode;
   const controllerRef = useRef<PlayerControllerHandle | null>(null);
   const explicitExitRef = useRef(false);
+  const prevAuthUserIdRef = useRef<string | null>(user?.id ?? null);
+
+  useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    const prevUserId = prevAuthUserIdRef.current;
+    prevAuthUserIdRef.current = nextUserId;
+    if (prevUserId && prevUserId !== nextUserId) {
+      explicitExitRef.current = true;
+      if (controllerRef.current?.isFullscreen()) {
+        void controllerRef.current.exitFullscreen();
+      }
+      setSession(null);
+      setMode("full");
+    }
+  }, [user?.id]);
 
   const registerController = useCallback((handle: PlayerControllerHandle | null) => {
     controllerRef.current = handle;

@@ -991,30 +991,55 @@ function parseSeasonAndEpisode(
   playingurl: string | null,
   fallbackSeason: number,
   fallbackEpisode: number,
+  providerSeason?: number | null,
+  providerEpisode?: number | null,
+  isInheritedSeriesTitle = false,
 ): { season: number; episode: number } {
-  const combined = `${title} ${playingurl ? decodeURIComponent(playingurl.split("/").pop() ?? "") : ""}`;
+  const hasProviderSeason = typeof providerSeason === "number" && Number.isFinite(providerSeason) && providerSeason >= 1;
+  const hasProviderEpisode = typeof providerEpisode === "number" && Number.isFinite(providerEpisode) && providerEpisode >= 1;
+
+  if (hasProviderSeason && hasProviderEpisode) {
+    return {
+      season: Math.floor(providerSeason),
+      episode: Math.floor(providerEpisode),
+    };
+  }
+
+  const filePart = playingurl ? decodeURIComponent(playingurl.split("/").pop() ?? "") : "";
+  const combined = isInheritedSeriesTitle ? filePart : `${title} ${filePart}`;
+
   const sxe = /\bS(\d{1,2})\s*E(\d{1,3})\b/i.exec(combined);
   if (sxe?.[1] && sxe[2]) {
     return {
-      season: Math.max(1, Number.parseInt(sxe[1], 10) || 1),
-      episode: Math.max(1, Number.parseInt(sxe[2], 10) || 1),
+      season: hasProviderSeason ? Math.floor(providerSeason!) : Math.max(1, Number.parseInt(sxe[1], 10) || 1),
+      episode: hasProviderEpisode ? Math.floor(providerEpisode!) : Math.max(1, Number.parseInt(sxe[2], 10) || 1),
     };
   }
-  const epMatch = /\b(?:episode|ep|part)\s*(\d{1,3})\b/i.exec(combined);
-  if (epMatch?.[1]) {
-    return {
-      season: fallbackSeason,
-      episode: Math.max(1, Number.parseInt(epMatch[1], 10) || fallbackEpisode),
-    };
-  }
-  const trailingNum = /\s(\d{1,3})$/.exec(title.trim());
-  if (trailingNum?.[1]) {
-    const num = Number.parseInt(trailingNum[1], 10);
-    if (num >= 1 && num <= 500) {
-      return { season: fallbackSeason, episode: num };
+  if (!hasProviderEpisode) {
+    const epMatch = /\b(?:episode|ep|part)\s*(\d{1,3})\b/i.exec(combined);
+    if (epMatch?.[1]) {
+      return {
+        season: hasProviderSeason ? Math.floor(providerSeason!) : fallbackSeason,
+        episode: Math.max(1, Number.parseInt(epMatch[1], 10) || fallbackEpisode),
+      };
+    }
+    if (!isInheritedSeriesTitle) {
+      const trailingNum = /\s(\d{1,3})$/.exec(title.trim());
+      if (trailingNum?.[1]) {
+        const num = Number.parseInt(trailingNum[1], 10);
+        if (num >= 1 && num <= 500) {
+          return {
+            season: hasProviderSeason ? Math.floor(providerSeason!) : fallbackSeason,
+            episode: num,
+          };
+        }
+      }
     }
   }
-  return { season: fallbackSeason, episode: fallbackEpisode };
+  return {
+    season: hasProviderSeason ? Math.floor(providerSeason!) : fallbackSeason,
+    episode: hasProviderEpisode ? Math.floor(providerEpisode!) : fallbackEpisode,
+  };
 }
 
 /**
@@ -1044,13 +1069,20 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
     async () => {
       const existingReg = reg.bySeriesAnchorId.get(anchorId) ?? regHit;
       const isKnownSeriesContainer = Boolean(existingReg?.seriesCode && existingReg.seriesCode === anchorId);
+      let seriesFetchFailed = false;
       const [anchorDetail, seriesRes] = await Promise.all([
         isKnownSeriesContainer
           ? Promise.resolve(null)
           : fetchMunowatchMovie(anchorId, { retries: 0, suppressErrorLog: true }).catch(() => null),
-        fetchMunowatchSeries(anchorId).catch(() => null),
+        fetchMunowatchSeries(anchorId).catch(() => {
+          seriesFetchFailed = true;
+          return null;
+        }),
       ]);
 
+      if (seriesFetchFailed && !seriesRes) {
+        throw new Error(`Temporary failure fetching series ${anchorId}`);
+      }
       if (!anchorDetail && !seriesRes && !existingReg) return null;
 
       const title = (
@@ -1175,11 +1207,19 @@ export async function fetchLiveMunowatchSeriesBySlugOrId(
       for (const item of rawEpList) {
         if (seenEpIds.has(item.id)) continue;
         seenEpIds.add(item.id);
+        const isInheritedTitle = Boolean(
+          item.title &&
+            title &&
+            item.title.trim().toLowerCase() === title.trim().toLowerCase(),
+        );
         const parsed = parseSeasonAndEpisode(
           item.title,
           item.playingurl ?? null,
           item.season ?? 1,
           item.episode ?? runningEpIdx,
+          item.season ?? null,
+          item.episode ?? null,
+          isInheritedTitle,
         );
         runningEpIdx++;
 
@@ -1347,8 +1387,9 @@ export async function fetchLiveMunowatchEpisodeById(episodeUuidOrId: string) {
     const parent = await fetchLiveMunowatchSeriesBySlugOrId(seriesAnchorId);
     if (parent) {
       const ep =
-        parent.episodes.find((e) => e.id === key || (epMunowatchId && e.munowatch_id === epMunowatchId)) ??
-        parent.episodes[0];
+        parent.episodes.find(
+          (e) => e.id === key || (epMunowatchId && e.munowatch_id === epMunowatchId),
+        ) ?? null;
       if (ep) {
         return {
           ...ep,

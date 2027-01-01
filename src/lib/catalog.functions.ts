@@ -123,11 +123,15 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
         import("./munowatch-live.server"),
       ]);
 
-      const loadDbMovies = async (): Promise<Movie[]> => {
+      const loadDbMovies = async (): Promise<{ movies: Movie[]; partial: boolean }> => {
         const all: Movie[] = [];
+        let partial = false;
         const dbDeadline = Date.now() + 1_200;
         for (let from = 0; from < CATALOG_MAX_MOVIES; from += CATALOG_PAGE_CHUNK) {
-          if (from > 0 && Date.now() >= dbDeadline) break;
+          if (from > 0 && Date.now() >= dbDeadline) {
+            partial = true;
+            break;
+          }
           const to = from + CATALOG_PAGE_CHUNK - 1;
           let query = supabaseAdmin
             .from("movies")
@@ -142,22 +146,25 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
           const { data, error } = await query
             .order("created_at", { ascending: false })
             .range(from, to);
-          if (error) break;
+          if (error) {
+            partial = true;
+            break;
+          }
           const rawBatch = data ?? [];
           const batch = rawBatch.filter(isVisiblePublicCatalogRecord).map(normaliseMovie);
           all.push(...batch);
           if (rawBatch.length < CATALOG_PAGE_CHUNK) break;
         }
-        return all;
+        return { movies: all, partial };
       };
 
-      const dbMoviesWithBudget = (async (): Promise<Movie[]> => {
+      const dbMoviesWithBudget = (async (): Promise<{ movies: Movie[]; partial: boolean }> => {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           return await Promise.race([
-            loadDbMovies().catch(() => [] as Movie[]),
-            new Promise<Movie[]>((resolve) => {
-              timer = setTimeout(() => resolve([]), 1_500);
+            loadDbMovies().catch(() => ({ movies: [] as Movie[], partial: true })),
+            new Promise<{ movies: Movie[]; partial: boolean }>((resolve) => {
+              timer = setTimeout(() => resolve({ movies: [], partial: true }), 1_500);
             }),
           ]);
         } finally {
@@ -165,10 +172,21 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
         }
       })();
 
-      const [liveCatalog, dbMovies] = await Promise.all([
+      const [liveCatalog, dbMoviesResult, unpublishedMod] = await Promise.all([
         loadLiveMunowatchCatalog().catch(() => ({ movies: [] as Movie[], series: [] })),
         dbMoviesWithBudget,
+        import("./unpublished-movies.server")
+          .then(async (m) => ({
+            snap: await m.getUnpublishedMoviesSnapshot(),
+            isLiveMovieUnpublished: m.isLiveMovieUnpublished,
+          }))
+          .catch(() => null),
       ]);
+
+      const dbMovies = dbMoviesResult.movies;
+      if (dbMoviesResult.partial && liveCatalog.movies.length === 0) {
+        throw new Error("Catalog DB load timed out or returned partial results");
+      }
 
       // Merge live Munowatch dashboard movies first, then any non-YoCinema DB movies without duplicating IDs/slugs
       const seenIds = new Set<string>();
@@ -176,8 +194,12 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
       const seenMunowatchIds = new Set<string>();
       const merged: Movie[] = [];
 
+      const isHidden = (m: Movie) =>
+        Boolean(unpublishedMod && unpublishedMod.isLiveMovieUnpublished(m, unpublishedMod.snap));
+
       for (const m of liveCatalog.movies) {
         if (!m.id || !m.slug || seenIds.has(m.id) || seenSlugs.has(m.slug)) continue;
+        if (isHidden(m)) continue;
         seenIds.add(m.id);
         seenSlugs.add(m.slug);
         if (m.munowatch_id) seenMunowatchIds.add(m.munowatch_id);
@@ -187,10 +209,15 @@ async function getCachedSlimMovies(): Promise<Movie[]> {
       for (const m of dbMovies) {
         if (!m.id || !m.slug || seenIds.has(m.id) || seenSlugs.has(m.slug)) continue;
         if (m.munowatch_id && seenMunowatchIds.has(m.munowatch_id)) continue;
+        if (isHidden(m)) continue;
         seenIds.add(m.id);
         seenSlugs.add(m.slug);
         if (m.munowatch_id) seenMunowatchIds.add(m.munowatch_id);
         merged.push(m);
+      }
+
+      if (dbMoviesResult.partial && merged.length === 0) {
+        throw new Error("Refusing to cache empty partial catalog result");
       }
 
       return merged;

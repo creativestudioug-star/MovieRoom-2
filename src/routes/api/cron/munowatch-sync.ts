@@ -79,11 +79,17 @@ async function handleCronSync(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const discoverViaSearch = url.searchParams.get("search") === "1";
     const includeSeriesDetails = url.searchParams.get("series") !== "0";
+    const rawMaxMovies = Number.parseInt(url.searchParams.get("maxMovies") ?? "", 10);
+    const rawMaxSeries = Number.parseInt(url.searchParams.get("maxSeries") ?? "", 10);
+    const maxMovies = Number.isFinite(rawMaxMovies) && rawMaxMovies > 0 ? Math.min(rawMaxMovies, 60) : 25;
+    const maxSeries = Number.isFinite(rawMaxSeries) && rawMaxSeries > 0 ? Math.min(rawMaxSeries, 25) : 10;
 
     const result = await syncMunowatchCatalog({
       triggerType: "scheduled",
       discoverViaSearch,
       includeSeriesDetails,
+      maxMovies,
+      maxSeries,
     });
 
     return jsonResponse({ ok: true, result }, 200);

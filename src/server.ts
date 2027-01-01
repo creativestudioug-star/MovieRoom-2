@@ -501,7 +501,22 @@ export default {
       !PLAYBACK_RATE_LIMIT_EXEMPT_PREFIXES.some((prefix) => pathname.startsWith(prefix))
     ) {
       const ip = getClientIpAddress(request);
-      const rl = await checkRateLimit("general_api", `${ip}:${pathname}`);
+      const KNOWN_API_PREFIXES = [
+        "/api/auth",
+        "/api/mobile/",
+        "/api/admin/",
+        "/api/movies/",
+        "/api/munowatch",
+        "/api/yocinema-axis/",
+        "/api/public/",
+        "/api/cron/",
+        "/api/download",
+        "/api/android-app",
+        "/api/local-db",
+        "/api/health",
+      ];
+      const bucketPath = KNOWN_API_PREFIXES.find((p) => pathname === p || pathname.startsWith(p)) ?? "__unknown__";
+      const rl = await checkRateLimit("general_api", `${ip}:${bucketPath}`);
       if (!rl.allowed) {
         logSecurityEvent({
           event: "api.rate_limited",

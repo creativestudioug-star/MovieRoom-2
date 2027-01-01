@@ -23,6 +23,7 @@ import { PremiumCrown, usePremium } from "./Premium";
 import { supabase } from "@/integrations/supabase/client";
 import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import { withAuthTimeout } from "@/lib/auth-guard";
+import { clearUserLocalWatchHistory } from "@/lib/watch-history";
 import {
   CATALOGUE_PROVIDERS,
   PROVIDER_SCOPED_QUERY_KEYS,
@@ -281,6 +282,7 @@ export function SiteHeader() {
       "my-referral-summary",
       ...PROVIDER_SCOPED_QUERY_KEYS,
     ]);
+    clearUserLocalWatchHistory(user?.id ?? null);
     qc.removeQueries({
       predicate: (q) =>
         Array.isArray(q.queryKey) && typeof q.queryKey[0] === "string" && userKeys.has(q.queryKey[0]),

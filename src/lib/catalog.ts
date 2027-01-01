@@ -132,7 +132,7 @@ export function isVisiblePublicCatalogRecord(
 
 /** Full projection used on movie detail pages (includes cast_details, crew, stills, trailer). */
 export const MOVIE_SELECT =
-  "*, movie_genres(genres(id,name,slug)), movie_categories(categories(id,name,slug))";
+  "id,slug,title,description,release_year,duration_minutes,age_rating,rating,imdb_rating_count,country,vj_name,cast_members,cast_details,crew,director,poster_url,backdrop_url,stills_url,trailer_url,qualities,is_featured,view_count,published,yocinema_id,yocinema_synced_at,munowatch_id,munowatch_series_code,created_at,updated_at,movie_genres(genres(id,name,slug)),movie_categories(categories(id,name,slug))";
 
 /** Slim card projection used for homepage rows, browse grids, and search results (~75% smaller payload). */
 export const MOVIE_CARD_SELECT =

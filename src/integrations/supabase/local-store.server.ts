@@ -953,7 +953,10 @@ export function executeLocalRpc(
   if (fn === "has_role") {
     const targetUserId = String(args["_user_id"] ?? "");
     const targetRole = String(args["_role"] ?? "");
-    if (callerUserId && targetUserId !== callerUserId) {
+    if (!callerUserId) {
+      return { data: false, error: null };
+    }
+    if (targetUserId !== callerUserId) {
       const callerIsAdmin = state.user_roles.some(
         (r) => r["user_id"] === callerUserId && r["role"] === "admin",
       );
@@ -1018,7 +1021,7 @@ export function executeLocalAuth(action: string, payload: Record<string, unknown
       updated_at: now,
     });
     state.user_roles.push({ id: uuid(), user_id: id, role: "user" });
-    if (!state.user_roles.some((r) => r["role"] === "admin")) {
+    if (process.env["NODE_ENV"] !== "production" && !state.user_roles.some((r) => r["role"] === "admin")) {
       state.user_roles.push({ id: uuid(), user_id: id, role: "admin" });
     }
     saveState(state);

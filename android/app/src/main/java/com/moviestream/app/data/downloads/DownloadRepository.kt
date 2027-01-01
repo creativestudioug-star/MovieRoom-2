@@ -193,8 +193,11 @@ class DownloadRepository(
                 setAllowedOverMetered(!wifiOnly)
                 setAllowedOverRoaming(true)
                 addRequestHeader("User-Agent", ApiClient.USER_AGENT)
-                // Signed /api/download?ticket=... links are self-authenticating; attach Bearer only otherwise
-                if (!resolvedUrl.contains("ticket=")) {
+                // Signed /api/download?ticket=... links are self-authenticating; attach Bearer only for our own API host
+                val apiHost = runCatching { Uri.parse(BuildConfig.API_BASE_URL).host?.lowercase() }.getOrNull()
+                val downloadHost = runCatching { Uri.parse(resolvedUrl).host?.lowercase() }.getOrNull()
+                val isOwnApiHost = !apiHost.isNullOrBlank() && apiHost == downloadHost
+                if (isOwnApiHost && !resolvedUrl.contains("ticket=")) {
                     tokenStore.accessToken?.let { token ->
                         addRequestHeader("Authorization", "Bearer $token")
                     }
@@ -288,16 +291,18 @@ class DownloadRepository(
         }
 
         val resolver = appContext.contentResolver
+        var createdDocUri: Uri? = null
         return runCatching {
             val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
             val mimeType = mimeTypeForFilename(item.filename)
-            val createdDocUri = DocumentsContract.createDocument(
+            val docUri = DocumentsContract.createDocument(
                 resolver,
                 parentDocUri,
                 mimeType,
                 item.filename
             ) ?: throw IllegalStateException("Could not create file in selected folder")
+            createdDocUri = docUri
 
             val stagingFile = stagingFileFor(item.filename)
             val inputStream = when {
@@ -310,7 +315,7 @@ class DownloadRepository(
 
             var bytesCopied = 0L
             inputStream.use { input ->
-                val out = resolver.openOutputStream(createdDocUri, "w")
+                val out = resolver.openOutputStream(docUri, "w")
                     ?: throw IllegalStateException("Could not write to selected device folder")
                 out.use { output ->
                     val buffer = ByteArray(64 * 1024)
@@ -325,7 +330,6 @@ class DownloadRepository(
             }
 
             if (bytesCopied <= 0L) {
-                runCatching { DocumentsContract.deleteDocument(resolver, createdDocUri) }
                 throw IllegalStateException("Exported file was empty")
             }
 
@@ -341,18 +345,26 @@ class DownloadRepository(
                 status = "completed",
                 progressPercent = 100,
                 totalBytes = if (bytesCopied > 0L) bytesCopied else item.totalBytes,
-                localUri = createdDocUri.toString(),
+                localUri = docUri.toString(),
                 downloadManagerId = -1L,
                 exportedToCustomFolder = true,
+                exportRetryCount = 0,
                 failureReason = null
             )
-        }.getOrElse {
-            // Keep the completed file readable even if the external folder became temporarily unavailable
+        }.getOrElse { err ->
+            // Remove any partial destination file created before the copy failed
+            createdDocUri?.let { partialUri ->
+                runCatching { DocumentsContract.deleteDocument(resolver, partialUri) }
+            }
+            val nextRetries = item.exportRetryCount + 1
             item.copy(
-                status = "completed",
+                status = "failed",
                 progressPercent = 100,
                 localUri = dmLocalUri ?: item.localUri,
-                exportedToCustomFolder = false
+                exportedToCustomFolder = false,
+                exportRetryCount = nextRetries,
+                failureReason = err.message
+                    ?: "Could not save download to selected folder — tap Retry"
             )
         }
     }
@@ -422,7 +434,15 @@ class DownloadRepository(
                         !updatedItem.exportedToCustomFolder &&
                         !updatedItem.customFolderTreeUri.isNullOrBlank()
                     ) {
-                        exportStagingFileToCustomFolder(updatedItem, resolvedLocalUri)
+                        if (updatedItem.exportRetryCount < MAX_EXPORT_RETRIES) {
+                            exportStagingFileToCustomFolder(updatedItem, resolvedLocalUri)
+                        } else {
+                            updatedItem.copy(
+                                status = "failed",
+                                failureReason = updatedItem.failureReason
+                                    ?: "Could not export download after $MAX_EXPORT_RETRIES attempts — tap Retry"
+                            )
+                        }
                     } else {
                         updatedItem
                     }
@@ -539,6 +559,7 @@ class DownloadRepository(
      * before handing a local URI to ExoPlayer for offline playback.
      */
     fun findCompletedLocalUri(contentId: String): String? {
+        if (tokenStore.currentUserId.isNullOrBlank()) return null
         val match = refreshDownloads().firstOrNull {
             it.contentId == contentId && it.status == "completed"
         } ?: return null
@@ -575,5 +596,6 @@ class DownloadRepository(
         private const val LEGACY_PUBLIC_SUBDIR = "MovieRoom"
         private const val STAGING_SUBDIR = "staging"
         private const val APP_FALLBACK_LABEL = "App Movies folder"
+        private const val MAX_EXPORT_RETRIES = 3
     }
 }

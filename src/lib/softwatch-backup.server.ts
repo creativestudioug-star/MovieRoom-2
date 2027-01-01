@@ -869,7 +869,7 @@ function mapSoftwatchSeriesToDetail(
       const playUrl = normalizeBackupMediaUrl(ep.playingurl ?? ep.videoUrl, validateUrl);
       const mappedEp: MunowatchSeriesEpisode = {
         id: epId,
-        title: (ep.title ?? series.title ?? `Episode ${ep.episodeNumber ?? 1}`).trim(),
+        title: (ep.title && ep.title.trim() ? ep.title : `Episode ${ep.episodeNumber ?? mappedEps.length + 1}`).trim(),
         season: sNum,
         season_number: sNum,
         episode: Number(ep.episodeNumber ?? mappedEps.length + 1) || mappedEps.length + 1,
@@ -1623,9 +1623,15 @@ function normalizeVjForBackupMatch(raw: string | null | undefined): string {
     .trim();
 }
 
+function extractReleaseYearFromTitle(raw: string | null | undefined): string | null {
+  const m = /\b((?:19|20)\d{2})\b/.exec(raw ?? "");
+  return m?.[1] ?? null;
+}
+
 /**
  * Strict title-based rescue against SoftWatch when a database movie/episode holds a legacy MunoWatch ID
- * that is absent on SoftWatch by numeric ID. Requires an exact normalized title match to avoid mismatches.
+ * that is absent on SoftWatch by numeric ID. Requires an exact normalized title match (and matching year
+ * when both titles specify one) to avoid mismatches.
  */
 export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   title: string;
@@ -1641,6 +1647,7 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   matchedId: string;
 } | null> {
   const cleanTitle = params.title.trim();
+  const targetYear = extractReleaseYearFromTitle(cleanTitle);
   const searchQuery = cleanTitle
     .replace(/\s*[([]\s*(?:19|20)\d{2}\s*[)\]]\s*/g, " ")
     .replace(/\b(?:vj|deejay|dj)\s+[a-z0-9._-]+\b/gi, " ")
@@ -1653,8 +1660,13 @@ export async function resolveSoftwatchBackupPlayUrlByTitle(params: {
   const normTargetVj = normalizeVjForBackupMatch(params.vjName);
   const mediaType = params.mediaType ?? "movie";
 
-  const pickBestMovie = (candidates: Array<{ id: string; title: string; vj?: string | null; playingurl?: string | null; quality?: string | null }>) => {
-    const exact = candidates.filter((c) => normalizeTitleForBackupMatch(c.title) === normTarget);
+  const pickBestMovie = (candidates: Array<{ id: string; title: string; vj?: string | null; playingurl?: string | null; quality?: string | null; year?: string | number | null }>) => {
+    const exact = candidates.filter((c) => {
+      if (normalizeTitleForBackupMatch(c.title) !== normTarget) return false;
+      const candYear = c.year ? String(c.year).trim() : extractReleaseYearFromTitle(c.title);
+      if (targetYear && candYear && targetYear !== candYear) return false;
+      return true;
+    });
     if (exact.length === 0) return null;
     const isHealthy = (c: { playingurl?: string | null }) => {
       const normalized = normalizeBackupMediaUrl(c.playingurl, params.validateUrl);

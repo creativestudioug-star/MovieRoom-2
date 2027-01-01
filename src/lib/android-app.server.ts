@@ -28,6 +28,7 @@ import {
 import { catalogCache } from "./cache.server";
 import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
 import { getServerEnv } from "./env.server";
+import { getClientIpAddress } from "./rate-limit.server";
 
 const SUPABASE_APK_BUCKET = "android-apks";
 const LATEST_RELEASE_CACHE_KEY = "public:android-app:latest";
@@ -1208,11 +1209,8 @@ export async function resolvePublishedApkDownloadUrl(
 }
 
 function hashClientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  const cfIp = request.headers.get("cf-connecting-ip")?.trim();
-  const rawIp = cfIp || forwarded || realIp || "";
-  if (!rawIp) return "";
+  const rawIp = getClientIpAddress(request);
+  if (!rawIp || rawIp === "unknown") return "";
   const salt = getServerEnv("SUPABASE_PROJECT_ID") || "moviestream-apk-dl";
   return crypto.createHash("sha256").update(`${salt}:${rawIp}`).digest("hex").slice(0, 24);
 }

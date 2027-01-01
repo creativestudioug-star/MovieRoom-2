@@ -308,14 +308,28 @@ export async function verifyMobileDeviceHeader(
   userId: string,
 ): Promise<Response | null> {
   const deviceId = request.headers.get("x-device-id")?.trim();
-  if (!deviceId) return null;
+  if (!deviceId) {
+    return mobileJson(
+      {
+        error: "A registered device ID is required. Please sign in again.",
+        code: "DEVICE_REQUIRED",
+      },
+      403,
+      request,
+    );
+  }
   const { verifyActiveDeviceSessionServer } = await import("@/lib/devices.server");
   const check = await verifyActiveDeviceSessionServer({ userId, deviceId });
   if (check.valid) return null;
   return mobileJson(
     {
       error: check.message ?? "This device session was revoked. Please sign in again.",
-      code: check.reason === "blocked" ? "DEVICE_BLOCKED" : "DEVICE_REVOKED",
+      code:
+        check.reason === "blocked"
+          ? "DEVICE_BLOCKED"
+          : check.reason === "unregistered"
+            ? "DEVICE_UNREGISTERED"
+            : "DEVICE_REVOKED",
     },
     403,
     request,

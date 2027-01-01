@@ -180,8 +180,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       isAxisSportsPath,
     } = await import("./yocinema-axis.server");
     const origFetch = globalThis.fetch;
-    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
-    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-test-key";
+    const origKey = process.env["YOCINEMA_API_KEY"];
+    process.env["YOCINEMA_API_KEY"] = "axis-test-key";
 
     try {
       expect(isAxisSportsPath("/api/sports/leagues")).toBe(true);
@@ -330,7 +330,7 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       const dash = await getAxisAdminDashboard({ freshProbe: true });
       expect(dash.connection.configured).toBe(true);
       expect(dash.connection.authenticated).toBe(true);
-      expect(dash.connection.keySource).toBe("YOCINEMA_AXIS_API_KEY");
+      expect(dash.connection.keySource).toBe("YOCINEMA_API_KEY");
       expect(dash.endpoints).toHaveLength(5);
       expect(dash.endpoints.every((e) => e.ok)).toBe(true);
       expect(dash.counts.originalsItems).toBe(1);
@@ -344,8 +344,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       expect(afterClear.stream.entries).toBe(0);
     } finally {
       globalThis.fetch = origFetch;
-      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
-      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+      if (origKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = origKey;
     }
   });
 
@@ -497,8 +497,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     } = await import("./mobile-axis-catalog.server");
 
     const origFetch = globalThis.fetch;
-    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
-    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-test-key";
+    const origKey = process.env["YOCINEMA_API_KEY"];
+    process.env["YOCINEMA_API_KEY"] = "axis-test-key";
 
     const calledUrls: string[] = [];
     try {
@@ -645,8 +645,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       expect(movieCapCall).not.toContain("episode=");
     } finally {
       globalThis.fetch = origFetch;
-      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
-      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+      if (origKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = origKey;
     }
   });
 
@@ -661,8 +661,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
     expect(normalizeSearchCacheKey("  The   Avengers  ")).toBe("the avengers");
 
     const origFetch = globalThis.fetch;
-    const origKey = process.env["YOCINEMA_AXIS_API_KEY"];
-    process.env["YOCINEMA_AXIS_API_KEY"] = "axis-perf-key";
+    const origKey = process.env["YOCINEMA_API_KEY"];
+    process.env["YOCINEMA_API_KEY"] = "axis-perf-key";
 
     let fetchCount = 0;
     let seenKeepAlive = false;
@@ -720,8 +720,8 @@ describe("YoCinema Non-Translated, Nigerian & Sports (Axis) API helpers", () => 
       expect(telemetry.dedupedRequests).toBeGreaterThanOrEqual(2);
     } finally {
       globalThis.fetch = origFetch;
-      if (origKey === undefined) delete process.env["YOCINEMA_AXIS_API_KEY"];
-      else process.env["YOCINEMA_AXIS_API_KEY"] = origKey;
+      if (origKey === undefined) delete process.env["YOCINEMA_API_KEY"];
+      else process.env["YOCINEMA_API_KEY"] = origKey;
     }
   });
 });

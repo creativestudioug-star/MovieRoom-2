@@ -84,7 +84,10 @@ object Routes {
         nextEpId: String = "_",
         nextEpTitle: String = "_"
     ): String {
-        return "player/${Uri.encode(contentId)}/$isEpisode/${Uri.encode(title)}/$startSec/${Uri.encode(nextEpId)}/${Uri.encode(nextEpTitle)}"
+        val safeTitle = title.ifBlank { "_" }
+        val safeNextId = nextEpId.ifBlank { "_" }
+        val safeNextTitle = nextEpTitle.ifBlank { "_" }
+        return "player/${Uri.encode(contentId)}/$isEpisode/${Uri.encode(safeTitle)}/$startSec/${Uri.encode(safeNextId)}/${Uri.encode(safeNextTitle)}"
     }
 }
 
@@ -492,12 +495,13 @@ fun MovieStreamNavHost(viewModel: AppViewModel) {
                             navArgument("nextEpTitle") { type = NavType.StringType }
                         )
                     ) { entry ->
-                        val contentId = Uri.decode(entry.arguments?.getString("contentId").orEmpty())
+                        val contentId = entry.arguments?.getString("contentId").orEmpty()
                         val isEpisode = entry.arguments?.getBoolean("isEpisode") ?: false
-                        val title = Uri.decode(entry.arguments?.getString("title").orEmpty())
+                        val rawTitle = entry.arguments?.getString("title").orEmpty()
+                        val title = if (rawTitle == "_") "" else rawTitle
                         val startSec = entry.arguments?.getInt("startSec") ?: 0
-                        val rawNextId = Uri.decode(entry.arguments?.getString("nextEpId").orEmpty())
-                        val rawNextTitle = Uri.decode(entry.arguments?.getString("nextEpTitle").orEmpty())
+                        val rawNextId = entry.arguments?.getString("nextEpId").orEmpty()
+                        val rawNextTitle = entry.arguments?.getString("nextEpTitle").orEmpty()
 
                         VideoPlayerScreen(
                             contentId = contentId,

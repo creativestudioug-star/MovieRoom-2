@@ -368,12 +368,7 @@ export const checkAdminUpstreamStatusFn = createServerFn({ method: "POST" })
           checkedAt,
         };
       }
-      const key = (
-        getServerEnv("YOCINEMA_SPORTS_API_KEY") ||
-        getServerEnv("YOCINEMA_AXIS_API_KEY") ||
-        getServerEnv("YOCINEMA_API_KEY") ||
-        ""
-      )
+      const key = (getServerEnv("YOCINEMA_API_KEY") || "")
         .replace(/^copy\s+/i, "")
         .trim();
       if (!key) {
@@ -435,12 +430,7 @@ export const checkAdminUpstreamStatusFn = createServerFn({ method: "POST" })
           checkedAt,
         };
       }
-      const key = (
-        getServerEnv("YOCINEMA_SPORTS_API_KEY") ||
-        getServerEnv("YOCINEMA_AXIS_API_KEY") ||
-        getServerEnv("YOCINEMA_API_KEY") ||
-        ""
-      )
+      const key = (getServerEnv("YOCINEMA_API_KEY") || "")
         .replace(/^copy\s+/i, "")
         .trim();
       if (!key) {

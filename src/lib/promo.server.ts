@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS public.promo_code_redemptions (
   redeemed_at timestamptz NOT NULL DEFAULT now(),
   access_start_at timestamptz NOT NULL DEFAULT now(),
   access_expires_at timestamptz NOT NULL,
-  redemption_status text NOT NULL DEFAULT 'active' CHECK (redemption_status IN ('active', 'expired', 'revoked', 'applied')),
+  redemption_status text NOT NULL DEFAULT 'active' CHECK (redemption_status IN ('active', 'reserved', 'expired', 'revoked', 'applied')),
+  reserved_payment_id uuid NULL,
   subscription_id uuid NULL,
   revoked_at timestamptz NULL,
   revoked_by uuid NULL,
@@ -136,6 +137,7 @@ ALTER TABLE public.promo_code_redemptions ADD COLUMN IF NOT EXISTS subscription_
 ALTER TABLE public.promo_code_redemptions ADD COLUMN IF NOT EXISTS revoked_at timestamptz NULL;
 ALTER TABLE public.promo_code_redemptions ADD COLUMN IF NOT EXISTS revoked_by uuid NULL;
 ALTER TABLE public.promo_code_redemptions ADD COLUMN IF NOT EXISTS notes text NULL;
+ALTER TABLE public.promo_code_redemptions ADD COLUMN IF NOT EXISTS reserved_payment_id uuid NULL;
 
 CREATE INDEX IF NOT EXISTS idx_promo_redemptions_user ON public.promo_code_redemptions (user_id, redeemed_at DESC);
 CREATE INDEX IF NOT EXISTS idx_promo_redemptions_code ON public.promo_code_redemptions (promo_code_id, redeemed_at DESC);
@@ -945,20 +947,124 @@ export async function redeemPromoCodeServer(params: {
 
     const validPromo = promo!;
 
-    // 3. Re-verify max_redemptions atomically right before creating redemption
-    if (validPromo.max_redemptions !== null) {
-      const { data: freshPromo } = await admin
+    // 3. Atomically claim a redemption_count slot in the database enforcing max_redemptions
+    let claimedViaRpc = false;
+    let claimedSlot = false;
+
+    const releaseClaimedSlot = async () => {
+      if (!claimedSlot) return;
+      claimedSlot = false;
+      if (claimedViaRpc) {
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          await (admin as any).rpc("decrement_promo_redemption_count", {
+            p_promo_code_id: validPromo.id,
+            p_now: new Date().toISOString(),
+          });
+        } catch {
+          // Best-effort rollback
+        }
+        return;
+      }
+      const { data: latestRow } = await admin
         .from("promo_codes")
-        .select("redemption_count, max_redemptions, is_active, deleted_at")
+        .select("redemption_count")
         .eq("id", validPromo.id)
-        .single();
-      if (
-        !freshPromo ||
-        freshPromo.deleted_at ||
-        !freshPromo.is_active ||
-        (freshPromo.max_redemptions !== null &&
-          freshPromo.redemption_count >= freshPromo.max_redemptions)
-      ) {
+        .maybeSingle();
+      if (latestRow && typeof latestRow.redemption_count === "number" && latestRow.redemption_count > 0) {
+        await admin
+          .from("promo_codes")
+          .update({
+            redemption_count: latestRow.redemption_count - 1,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", validPromo.id)
+          .eq("redemption_count", latestRow.redemption_count);
+      }
+    };
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: rpcCount, error: rpcErr } = await (admin as any).rpc(
+        "increment_promo_redemption_count",
+        {
+          p_promo_code_id: validPromo.id,
+          p_now: now.toISOString(),
+        },
+      );
+      if (!rpcErr) {
+        claimedViaRpc = true;
+        if (typeof rpcCount === "number" && rpcCount > 0) {
+          claimedSlot = true;
+        } else {
+          await recordAttempt({
+            userId: params.userId,
+            promoCodeId: validPromo.id,
+            attemptedCode: normalizedCode,
+            outcome: "limit_reached",
+            errorMessage: PROMO_MESSAGES.LIMIT_REACHED,
+            now,
+          });
+          return {
+            ok: false,
+            outcome: "limit_reached",
+            message: PROMO_MESSAGES.LIMIT_REACHED,
+          };
+        }
+      } else if (rpcErr.code && rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+        throw rpcErr;
+      }
+    } catch (rpcException) {
+      const code = (rpcException as { code?: string } | null)?.code;
+      if (code && code !== "42883" && code !== "PGRST202") {
+        throw rpcException;
+      }
+    }
+
+    if (!claimedViaRpc) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const { data: freshPromo } = await admin
+          .from("promo_codes")
+          .select("redemption_count, max_redemptions, is_active, deleted_at")
+          .eq("id", validPromo.id)
+          .single();
+        if (
+          !freshPromo ||
+          freshPromo.deleted_at ||
+          !freshPromo.is_active ||
+          (freshPromo.max_redemptions !== null &&
+            freshPromo.redemption_count >= freshPromo.max_redemptions)
+        ) {
+          await recordAttempt({
+            userId: params.userId,
+            promoCodeId: validPromo.id,
+            attemptedCode: normalizedCode,
+            outcome: "limit_reached",
+            errorMessage: PROMO_MESSAGES.LIMIT_REACHED,
+            now,
+          });
+          return {
+            ok: false,
+            outcome: "limit_reached",
+            message: PROMO_MESSAGES.LIMIT_REACHED,
+          };
+        }
+        const { data: casUpdated } = await admin
+          .from("promo_codes")
+          .update({
+            redemption_count: freshPromo.redemption_count + 1,
+            updated_at: now.toISOString(),
+          })
+          .eq("id", validPromo.id)
+          .eq("redemption_count", freshPromo.redemption_count)
+          .select("id")
+          .maybeSingle();
+        if (casUpdated?.id) {
+          claimedSlot = true;
+          break;
+        }
+      }
+      if (!claimedSlot) {
         await recordAttempt({
           userId: params.userId,
           promoCodeId: validPromo.id,
@@ -1008,6 +1114,7 @@ export async function redeemPromoCodeServer(params: {
       .single();
 
     if (insertErr) {
+      await releaseClaimedSlot();
       if (insertErr.code === "23505") {
         await recordAttempt({
           userId: params.userId,
@@ -1026,15 +1133,7 @@ export async function redeemPromoCodeServer(params: {
       throw new Error(insertErr.message || "Could not redeem promo code. Please try again.");
     }
 
-    // 6. Increment promo_codes.redemption_count cleanly
-    const nextCount = (validPromo.redemption_count ?? 0) + 1;
-    await admin
-      .from("promo_codes")
-      .update({
-        redemption_count: nextCount,
-        updated_at: now.toISOString(),
-      })
-      .eq("id", validPromo.id);
+    // 6. redemption_count was already incremented atomically in step 3
 
     // 7. Create a promotional subscription record in `public.subscriptions` when benefit grants premium access.
     //    NEVER overwrites or cancels any existing active paid subscription!
@@ -1186,16 +1285,67 @@ export async function getActiveUserDiscountPromoServer(
   return null;
 }
 
-/** Marks a redeemed subscription_discount promo as applied once MarzPay confirms the discounted payment. */
-export async function markDiscountPromoAppliedServer(redemptionId: string): Promise<void> {
+/**
+ * Atomically reserves an active subscription_discount redemption for a single checkout payment.
+ * Returns false if another concurrent checkout already reserved or applied the redemption.
+ */
+export async function reserveDiscountPromoForPaymentServer(
+  redemptionId: string,
+  paymentId: string,
+): Promise<boolean> {
+  const ready = await ensurePromoSchema();
+  if (!ready) return false;
+  const admin = await getAdminClient();
+  const { data, error } = await admin
+    .from("promo_code_redemptions")
+    .update({
+      redemption_status: "reserved",
+      reserved_payment_id: paymentId,
+    })
+    .eq("id", redemptionId)
+    .eq("redemption_status", "active")
+    .select("id")
+    .maybeSingle();
+  if (error) return false;
+  return Boolean(data?.id);
+}
+
+/** Releases a reserved subscription_discount redemption back to active if its tied payment fails. */
+export async function releaseReservedDiscountPromoServer(
+  redemptionId: string,
+  paymentId: string,
+): Promise<void> {
   const ready = await ensurePromoSchema();
   if (!ready) return;
   const admin = await getAdminClient();
   await admin
     .from("promo_code_redemptions")
-    .update({ redemption_status: "applied" })
+    .update({
+      redemption_status: "active",
+      reserved_payment_id: null,
+    })
     .eq("id", redemptionId)
-    .eq("redemption_status", "active");
+    .eq("redemption_status", "reserved")
+    .eq("reserved_payment_id", paymentId);
+}
+
+/** Marks a redeemed subscription_discount promo as applied once MarzPay confirms the discounted payment. */
+export async function markDiscountPromoAppliedServer(
+  redemptionId: string,
+  paymentId?: string,
+): Promise<void> {
+  const ready = await ensurePromoSchema();
+  if (!ready) return;
+  const admin = await getAdminClient();
+  let query = admin
+    .from("promo_code_redemptions")
+    .update({ redemption_status: "applied", reserved_payment_id: null })
+    .eq("id", redemptionId)
+    .in("redemption_status", ["active", "reserved"]);
+  if (paymentId) {
+    query = query.or(`reserved_payment_id.is.null,reserved_payment_id.eq.${paymentId}`);
+  }
+  await query;
 }
 
 // ---------------------------------------------------------------------------

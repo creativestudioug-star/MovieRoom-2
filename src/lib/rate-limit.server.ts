@@ -94,10 +94,20 @@ const MAX_LOCKOUT_ESCALATION_MS = 60 * 60_000; // cap escalated IP cooldown at 1
 
 const globalRl = globalThis as unknown as {
   __msRateLimitBuckets?: Map<string, MemoryBucket>;
+  __msAuthRateLimitBuckets?: Map<string, MemoryBucket>;
   __msIpStrikeBuckets?: Map<string, IpStrikeEntry>;
 };
 const memoryBuckets: Map<string, MemoryBucket> = (globalRl.__msRateLimitBuckets ??= new Map());
+const authMemoryBuckets: Map<string, MemoryBucket> = (globalRl.__msAuthRateLimitBuckets ??= new Map());
 const ipStrikeBuckets: Map<string, IpStrikeEntry> = (globalRl.__msIpStrikeBuckets ??= new Map());
+
+function isAuthScope(scope: RateLimitScope): boolean {
+  return scope.startsWith("auth_");
+}
+
+function getBucketStore(scope: RateLimitScope): Map<string, MemoryBucket> {
+  return isAuthScope(scope) ? authMemoryBuckets : memoryBuckets;
+}
 
 export function hashKeySegment(raw: string): string {
   const clean = raw.trim().toLowerCase();
@@ -197,31 +207,33 @@ end
 return {1, count, ttl}
 `;
 
-function pruneMemoryBuckets(nowMs: number): void {
-  if (memoryBuckets.size < MAX_MEMORY_BUCKETS) return;
+function pruneMemoryBuckets(store: Map<string, MemoryBucket>, nowMs: number): void {
+  if (store.size < MAX_MEMORY_BUCKETS) return;
   let removed = 0;
-  for (const [k, b] of memoryBuckets.entries()) {
+  for (const [k, b] of store.entries()) {
     if (b.windowEndsAtMs <= nowMs && b.blockedUntilMs <= nowMs) {
-      memoryBuckets.delete(k);
+      store.delete(k);
       removed++;
       if (removed >= 1500) break;
     }
   }
-  while (memoryBuckets.size >= MAX_MEMORY_BUCKETS) {
-    const oldest = memoryBuckets.keys().next().value;
+  while (store.size >= MAX_MEMORY_BUCKETS) {
+    const oldest = store.keys().next().value;
     if (oldest === undefined) break;
-    memoryBuckets.delete(oldest);
+    store.delete(oldest);
   }
 }
 
 function checkMemoryRateLimit(
+  scope: RateLimitScope,
   key: string,
   policy: RateLimitPolicy,
   consume: boolean,
   nowMs: number,
 ): RateLimitResult {
-  pruneMemoryBuckets(nowMs);
-  let bucket = memoryBuckets.get(key);
+  const store = getBucketStore(scope);
+  pruneMemoryBuckets(store, nowMs);
+  let bucket = store.get(key);
 
   if (bucket && bucket.blockedUntilMs > nowMs) {
     const retryAfterSeconds = Math.max(1, Math.ceil((bucket.blockedUntilMs - nowMs) / 1000));
@@ -241,7 +253,7 @@ function checkMemoryRateLimit(
       windowEndsAtMs: nowMs + policy.windowMs,
       blockedUntilMs: 0,
     };
-    memoryBuckets.set(key, bucket);
+    store.set(key, bucket);
   }
 
   if (consume) {
@@ -388,7 +400,7 @@ export async function checkRateLimit(
     }
   }
 
-  return checkMemoryRateLimit(key, policy, consume, nowMs);
+  return checkMemoryRateLimit(scope, key, policy, consume, nowMs);
 }
 
 /**
@@ -529,7 +541,7 @@ export async function checkAdaptiveIpRateLimit(
 export async function resetRateLimit(scope: RateLimitScope, subject: string): Promise<void> {
   const key = buildCompositeKey(scope, subject);
   const lockKey = `${key}:lock`;
-  memoryBuckets.delete(key);
+  getBucketStore(scope).delete(key);
 
   const upstash = resolveUpstashConfig();
   if (upstash) {
@@ -579,14 +591,6 @@ export function parseValidIpAddress(raw: string | null | undefined): string | nu
   return null;
 }
 
-function resolveTrustedProxyCount(env: Record<string, string | undefined> = process.env): number {
-  const raw = getServerEnv("TRUSTED_PROXY_COUNT", env);
-  if (!raw) return 1;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 1) return 1;
-  return Math.min(parsed, 5);
-}
-
 /**
  * Extracts a trusted, validated client IP address for Vercel & Cloudflare deployments.
  * SECURITY: Never trusts spoofable leftmost `X-Forwarded-For` hops injected by clients.
@@ -594,35 +598,53 @@ function resolveTrustedProxyCount(env: Record<string, string | undefined> = proc
  *   1. `x-vercel-forwarded-for` (authoritative Vercel Edge header; rightmost valid IP)
  *   2. `cf-connecting-ip` (authoritative Cloudflare Edge header)
  *   3. `x-real-ip` (single validated edge IP when no Vercel/Cloudflare header exists)
- *   4. `x-forwarded-for` (rightmost trusted hop using TRUSTED_PROXY_COUNT, default 1)
+ *   4. `x-forwarded-for` (rightmost hop)
  */
+function detectHostingPlatform(env: Record<string, string | undefined>): "vercel" | "cloudflare" | "generic" {
+  if (env["VERCEL"] || env["VERCEL_ENV"] || env["VERCEL_REGION"]) {
+    return "vercel";
+  }
+  if (
+    (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") ||
+    env["CF_PAGES"] ||
+    env["CF_WORKERS"]
+  ) {
+    return "cloudflare";
+  }
+  return "generic";
+}
+
 export function getClientIpAddress(
   request?: Request | null,
   env: Record<string, string | undefined> = process.env,
 ): string {
   if (!request) return "unknown";
 
-  // 1. Vercel authoritative edge header (cannot be forged by end clients on Vercel)
-  const vercelForwarded = request.headers.get("x-vercel-forwarded-for");
-  if (vercelForwarded) {
-    const hops = vercelForwarded
-      .split(",")
-      .map((s) => parseValidIpAddress(s))
-      .filter((ip): ip is string => Boolean(ip));
-    if (hops.length > 0) {
-      return hops[hops.length - 1]!;
+  const platform = detectHostingPlatform(env);
+
+  if (platform === "vercel") {
+    const vercelForwarded = request.headers.get("x-vercel-forwarded-for");
+    if (vercelForwarded) {
+      const hops = vercelForwarded
+        .split(",")
+        .map((s) => parseValidIpAddress(s))
+        .filter((ip): ip is string => Boolean(ip));
+      if (hops.length > 0) {
+        return hops[hops.length - 1]!;
+      }
     }
+    return "unknown";
   }
 
-  // 2. Cloudflare authoritative edge header
-  const cfIp = parseValidIpAddress(request.headers.get("cf-connecting-ip"));
-  if (cfIp) return cfIp;
+  if (platform === "cloudflare") {
+    const cfIp = parseValidIpAddress(request.headers.get("cf-connecting-ip"));
+    return cfIp ?? "unknown";
+  }
 
-  // 3. Trusted reverse-proxy X-Real-IP
+  // Generic reverse-proxy/local Node fallback: ignore Vercel/Cloudflare-only spoofable headers
   const realIp = parseValidIpAddress(request.headers.get("x-real-ip"));
   if (realIp) return realIp;
 
-  // 4. Rightmost trusted hop from X-Forwarded-For (prevents client-prepended IP spoofing)
   const forwarded = request.headers.get("x-forwarded-for");
   if (forwarded) {
     const hops = forwarded
@@ -630,9 +652,7 @@ export function getClientIpAddress(
       .map((s) => parseValidIpAddress(s))
       .filter((ip): ip is string => Boolean(ip));
     if (hops.length > 0) {
-      const trustedCount = resolveTrustedProxyCount(env);
-      const idx = Math.max(0, hops.length - trustedCount);
-      return hops[idx]!;
+      return hops[hops.length - 1]!;
     }
   }
 
@@ -717,5 +737,6 @@ export async function assertServerFnRateLimit(
 /** Test-only helper to clear in-memory rate limit and IP strike buckets between tests. */
 export function _resetMemoryRateLimitsForTests(): void {
   memoryBuckets.clear();
+  authMemoryBuckets.clear();
   ipStrikeBuckets.clear();
 }

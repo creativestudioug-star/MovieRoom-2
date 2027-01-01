@@ -296,9 +296,8 @@ function AdminNonTranslatedApi() {
 
         {endpoints.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            Configure <code className="font-mono">YOCINEMA_AXIS_API_KEY</code> or{" "}
-            <code className="font-mono">YOCINEMA_API_KEY</code> in server environment secrets to test
-            endpoints.
+            Configure <code className="font-mono">YOCINEMA_API_KEY</code> in server environment
+            secrets to test endpoints.
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -382,9 +381,8 @@ function AdminNonTranslatedApi() {
             <li className="flex items-start gap-2">
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" />
               <span>
-                <strong className="text-foreground">Optional Dedicated Key:</strong> Set{" "}
-                <code className="font-mono">YOCINEMA_AXIS_API_KEY</code> to use a separate key from{" "}
-                <code className="font-mono">YOCINEMA_API_KEY</code>, or share the same key.
+                <strong className="text-foreground">Shared Server Key:</strong> Authenticated
+                server-side via <code className="font-mono">YOCINEMA_API_KEY</code>.
               </span>
             </li>
             <li className="flex items-start gap-2">

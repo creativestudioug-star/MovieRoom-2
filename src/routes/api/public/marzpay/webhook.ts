@@ -138,6 +138,34 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
 
         const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
+        // Durable cross-instance replay check against payment_webhook_events
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const { data: existingEvent } = await (supabaseAdmin as any)
+            .from("payment_webhook_events")
+            .select("event_key")
+            .eq("provider", "marzpay")
+            .eq("event_key", eventKey)
+            .maybeSingle();
+          if (existingEvent) {
+            recordMemoryReplay(eventKey);
+            logSecurityEvent({
+              event: "payment.webhook_replay",
+              severity: "warn",
+              request,
+              statusCode: 200,
+              reason: "Duplicate finalized webhook event ignored by DB replay guard",
+              details: { reference: validRef, providerUuid: validUuid },
+            });
+            return new Response(JSON.stringify({ ok: true, duplicate: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+        } catch {
+          // Table may not exist on older unmigrated deployments
+        }
+
         let payment: { id: string; status: string; provider_uuid: string | null } | null = null;
         if (validRef) {
           const { data } = await supabaseAdmin

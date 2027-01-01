@@ -206,7 +206,7 @@ function NollywoodPage() {
   });
 
   const filterOptions = filtersQuery.data?.ok ? filtersQuery.data.data : null;
-  const browsePages = browseQuery.data?.pages ?? [];
+  const browsePages = useMemo(() => browseQuery.data?.pages ?? [], [browseQuery.data?.pages]);
   const browseItems = useMemo(
     () => browsePages.flatMap((p) => (p.ok ? p.data.results : [])),
     [browsePages],

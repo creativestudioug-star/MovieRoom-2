@@ -119,7 +119,7 @@ async function fetchAllRowsPaginated<T>(
   return out;
 }
 
-async function deleteAllTableRowsInBatches(
+async function deleteYocinemaRowsInBatches(
   supabaseAdmin: SupabaseClient<Database>,
   table: "movies" | "series",
 ): Promise<number> {
@@ -128,7 +128,12 @@ async function deleteAllTableRowsInBatches(
   const deleteChunkSize = 200;
 
   while (true) {
-    const { data, error } = await supabaseAdmin.from(table).select("id").limit(selectBatchSize);
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .select("id")
+      .not("yocinema_id", "is", null)
+      .neq("yocinema_id", "")
+      .limit(selectBatchSize);
     if (error) {
       throw new Error(`Failed to read ${table} for deletion: ${error.message}`);
     }
@@ -137,7 +142,12 @@ async function deleteAllTableRowsInBatches(
 
     for (let i = 0; i < ids.length; i += deleteChunkSize) {
       const chunk = ids.slice(i, i + deleteChunkSize);
-      const { error: delErr } = await supabaseAdmin.from(table).delete().in("id", chunk);
+      const { error: delErr } = await supabaseAdmin
+        .from(table)
+        .delete()
+        .in("id", chunk)
+        .not("yocinema_id", "is", null)
+        .neq("yocinema_id", "");
       if (delErr) {
         throw new Error(`Failed to delete ${table} batch: ${delErr.message}`);
       }
@@ -1259,11 +1269,11 @@ export async function purgeAllMoviesAndResync(opts: {
       };
     }
 
-    // Delete all movies (ON DELETE CASCADE cleans movie_genres, movie_categories, movie media_sources, watch_history, watchlist)
-    const deletedMovies = await deleteAllTableRowsInBatches(supabaseAdmin, "movies");
+    // Delete only YOCINEMA-owned movies (ON DELETE CASCADE cleans related rows)
+    const deletedMovies = await deleteYocinemaRowsInBatches(supabaseAdmin, "movies");
     let deletedSeries = 0;
     if (includeSeries) {
-      deletedSeries = await deleteAllTableRowsInBatches(supabaseAdmin, "series");
+      deletedSeries = await deleteYocinemaRowsInBatches(supabaseAdmin, "series");
     }
 
     invalidateCatalogCache();

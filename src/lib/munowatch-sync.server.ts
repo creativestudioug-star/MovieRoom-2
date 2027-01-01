@@ -228,6 +228,29 @@ export async function ensureMunowatchBaseUrlLoaded(
   return munowatchBaseUrl();
 }
 
+async function fetchAllRowsPaginated<T>(
+  fetchPage: (
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: T[] | null; error: { message?: string } | null }>,
+  pageSize = 1000,
+  maxPages = 50,
+): Promise<{ data: T[]; error: { message?: string } | null }> {
+  const rows: T[] = [];
+  for (let page = 0; page < maxPages; page++) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const res = await fetchPage(from, to);
+    if (res.error) {
+      return { data: rows, error: res.error };
+    }
+    const batch = Array.isArray(res.data) ? res.data : [];
+    rows.push(...batch);
+    if (batch.length < pageSize) break;
+  }
+  return { data: rows, error: null };
+}
+
 /**
  * Validates and persists a custom HTTPS Munowatch proxy base URL (or resets to env/default when null).
  * Clears error/unavailable caches and resets offline backoff so syncs resume immediately.
@@ -693,7 +716,6 @@ async function upsertSeriesFromDetail(params: {
     vj_name: vjName,
     poster_url: posterUrl,
     backdrop_url: posterUrl,
-    published: true,
     updated_at: nowIso,
     ...(hasMunowatchCols
       ? {
@@ -707,12 +729,13 @@ async function upsertSeriesFromDetail(params: {
   let seriesId = existing?.id;
   let newlyAdded = false;
   if (seriesId) {
-    await admin.from("series").update(baseFields).eq("id", seriesId);
+    const { error: updErr } = await admin.from("series").update(baseFields).eq("id", seriesId);
+    if (updErr) throw updErr;
   } else {
     const slug = `${baseSlug}-mw-${munowatchSeriesId}`;
     const { data: ins, error: insErr } = await admin
       .from("series")
-      .insert({ ...baseFields, slug, is_featured: false })
+      .insert({ ...baseFields, published: true, slug, is_featured: false })
       .select("id, slug")
       .single();
     if (insErr || !ins) {
@@ -720,7 +743,7 @@ async function upsertSeriesFromDetail(params: {
       const retrySlug = `${baseSlug}-mw-${crypto.randomUUID().slice(0, 6)}`;
       const { data: retryIns, error: retryErr } = await admin
         .from("series")
-        .insert({ ...baseFields, slug: retrySlug, is_featured: false })
+        .insert({ ...baseFields, published: true, slug: retrySlug, is_featured: false })
         .select("id, slug")
         .single();
       if (retryErr || !retryIns) {
@@ -782,28 +805,78 @@ async function upsertSeriesFromDetail(params: {
     }
   }
 
+  // Preload existing episodes & media_sources for this series to skip unchanged writes (Item #28)
+  const existingEpisodeSelect = hasMunowatchCols
+    ? "id, season_id, season_number, episode_number, title, description, duration_minutes, thumbnail_url, munowatch_episode_id, munowatch_series_code, munowatch_size"
+    : "id, season_id, season_number, episode_number, title, description, duration_minutes, thumbnail_url";
+  const { data: existingEpRows } = await admin
+    .from("episodes")
+    .select(existingEpisodeSelect)
+    .eq("series_id", seriesId);
+
+  type ExistingEpRow = {
+    id: string;
+    season_id: string | null;
+    season_number: number;
+    episode_number: number;
+    title: string | null;
+    description: string | null;
+    duration_minutes: number | null;
+    thumbnail_url: string | null;
+    munowatch_episode_id?: string | null;
+    munowatch_series_code?: string | null;
+    munowatch_size?: string | null;
+  };
+  const existingEpByKey = new Map<string, ExistingEpRow>();
+  for (const row of (existingEpRows ?? []) as unknown as ExistingEpRow[]) {
+    existingEpByKey.set(`${row.season_number}:${row.episode_number}`, row);
+  }
+
+  const existingEpIds = [...existingEpByKey.values()].map((r) => r.id);
+  const existingSrcSelect = hasMunowatchCols
+    ? "id, episode_id, bunny_video_id, video_url, munowatch_movie_id, munowatch_series_code"
+    : "id, episode_id, bunny_video_id, video_url";
+  type ExistingSrcRow = {
+    id: string;
+    episode_id: string | null;
+    bunny_video_id: string | null;
+    video_url: string | null;
+    munowatch_movie_id?: string | null;
+    munowatch_series_code?: string | null;
+  };
+  const existingSrcByEpId = new Map<string, ExistingSrcRow>();
+  if (existingEpIds.length > 0) {
+    for (let i = 0; i < existingEpIds.length; i += 200) {
+      const { data: srcRows } = await admin
+        .from("media_sources")
+        .select(existingSrcSelect)
+        .in("episode_id", existingEpIds.slice(i, i + 200));
+      for (const sRow of (srcRows ?? []) as unknown as ExistingSrcRow[]) {
+        if (sRow.episode_id) existingSrcByEpId.set(sRow.episode_id, sRow);
+      }
+    }
+  }
+
   let episodesSynced = 0;
   for (const ep of rawEpisodes) {
     const epExternalId = ep.id ? String(ep.id).trim() : "";
     const epSeriesCode = ep.series_code ? String(ep.series_code).trim() : seriesCode;
     const epDuration = parseMunowatchDurationMinutes(ep.duration) || 45;
     const epThumb = sanitizeMunowatchImageUrl(ep.image) || posterUrl;
+    const desiredSeasonId = seasonIdByNumber.get(ep.parsedSeason) ?? null;
+    const desiredTitle = ep.title?.trim() || `Season ${ep.parsedSeason} Episode ${ep.parsedEpisode}`;
+    const desiredDesc = ep.description?.trim() || "";
+    const desiredSize = ep.size?.trim() || "";
 
-    const { data: existingEp } = await admin
-      .from("episodes")
-      .select("id")
-      .eq("series_id", seriesId)
-      .eq("season_number", ep.parsedSeason)
-      .eq("episode_number", ep.parsedEpisode)
-      .maybeSingle();
+    const existingEp = existingEpByKey.get(`${ep.parsedSeason}:${ep.parsedEpisode}`);
 
     const epFields = {
       series_id: seriesId,
-      season_id: seasonIdByNumber.get(ep.parsedSeason) ?? null,
+      season_id: desiredSeasonId,
       season_number: ep.parsedSeason,
       episode_number: ep.parsedEpisode,
-      title: ep.title?.trim() || `Season ${ep.parsedSeason} Episode ${ep.parsedEpisode}`,
-      description: ep.description?.trim() || "",
+      title: desiredTitle,
+      description: desiredDesc,
       duration_minutes: epDuration,
       thumbnail_url: epThumb,
       updated_at: nowIso,
@@ -811,26 +884,42 @@ async function upsertSeriesFromDetail(params: {
         ? {
             munowatch_episode_id: epExternalId || null,
             munowatch_series_code: epSeriesCode,
-            munowatch_size: ep.size?.trim() || "",
+            munowatch_size: desiredSize,
             munowatch_synced_at: nowIso,
           }
         : {}),
     };
 
     let epId = existingEp?.id;
-    if (epId) {
-      await admin.from("episodes").update(epFields).eq("id", epId);
+    if (existingEp && epId) {
+      const epChanged =
+        (existingEp.season_id ?? null) !== desiredSeasonId ||
+        (existingEp.title ?? "") !== desiredTitle ||
+        (existingEp.description ?? "") !== desiredDesc ||
+        (existingEp.duration_minutes ?? null) !== epDuration ||
+        (existingEp.thumbnail_url ?? "") !== epThumb ||
+        (hasMunowatchCols &&
+          ((existingEp.munowatch_episode_id ?? null) !== (epExternalId || null) ||
+            (existingEp.munowatch_series_code ?? "") !== epSeriesCode ||
+            (existingEp.munowatch_size ?? "") !== desiredSize));
+      if (epChanged) {
+        const { error: epUpdErr } = await admin.from("episodes").update(epFields).eq("id", epId);
+        if (epUpdErr) throw epUpdErr;
+      }
     } else {
-      const { data: insEp } = await admin.from("episodes").insert(epFields).select("id").single();
-      epId = insEp?.id;
+      const { data: insEp, error: epInsErr } = await admin
+        .from("episodes")
+        .insert(epFields)
+        .select("id")
+        .single();
+      if (epInsErr || !insEp) {
+        throw epInsErr ?? new Error(`Failed inserting episode S${ep.parsedSeason}E${ep.parsedEpisode} for ${title}`);
+      }
+      epId = insEp.id;
     }
 
     if (epId && epExternalId) {
-      const { data: existingSrc } = await admin
-        .from("media_sources")
-        .select("id, bunny_video_id, video_url")
-        .eq("episode_id", epId)
-        .maybeSingle();
+      const existingSrc = existingSrcByEpId.get(epId);
 
       const hasBunny = Boolean(
         existingSrc?.bunny_video_id ||
@@ -854,9 +943,23 @@ async function upsertSeriesFromDetail(params: {
             : {}),
         };
         if (existingSrc) {
-          await admin.from("media_sources").update(srcPayload).eq("id", existingSrc.id);
+          const srcChanged =
+            (existingSrc.video_url ?? "") !== videoRef ||
+            (hasMunowatchCols &&
+              ((existingSrc.munowatch_movie_id ?? null) !== epExternalId ||
+                (existingSrc.munowatch_series_code ?? "") !== epSeriesCode));
+          if (srcChanged) {
+            const { error: srcUpdErr } = await admin
+              .from("media_sources")
+              .update(srcPayload)
+              .eq("id", existingSrc.id);
+            if (srcUpdErr) throw srcUpdErr;
+          }
         } else {
-          await admin.from("media_sources").insert({ episode_id: epId, ...srcPayload });
+          const { error: srcInsErr } = await admin
+            .from("media_sources")
+            .insert({ episode_id: epId, ...srcPayload });
+          if (srcInsErr) throw srcInsErr;
         }
       }
       episodesSynced++;
@@ -872,6 +975,8 @@ export async function syncMunowatchCatalog(
     discoverViaSearch?: boolean;
     includeSeriesDetails?: boolean;
     searchQueries?: string[];
+    maxMovies?: number;
+    maxSeries?: number;
   } = {},
 ): Promise<MunowatchSyncResult> {
   if (MUNOWATCH_API_DISCONNECTED) {
@@ -896,12 +1001,53 @@ export async function syncMunowatchCatalog(
     const triggerType: MunowatchSyncTrigger = opts.triggerType ?? "manual";
     const includeSeriesDetails = opts.includeSeriesDetails ?? true;
     const discoverViaSearch = opts.discoverViaSearch ?? triggerType === "boot";
+    const maxMovies =
+      typeof opts.maxMovies === "number" && Number.isFinite(opts.maxMovies) && opts.maxMovies > 0
+        ? Math.floor(opts.maxMovies)
+        : null;
+    const maxSeries =
+      typeof opts.maxSeries === "number" && Number.isFinite(opts.maxSeries) && opts.maxSeries > 0
+        ? Math.floor(opts.maxSeries)
+        : null;
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { invalidateCatalogCache } = await import("./cache.server");
 
     await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
     resetBackoffIfApiKeyChanged();
 
+    // Acquire cross-instance DB lease lock when migration is applied (Item #28)
+    const lockName = "munowatch_catalog";
+    const lockOwner = crypto.randomUUID();
+    let dbLockAcquired = false;
+    try {
+      const { data: lockOk, error: lockErr } = await supabaseAdmin.rpc(
+        "acquire_sync_lock" as never,
+        { p_lock_name: lockName, p_owner_token: lockOwner, p_ttl_seconds: 600 } as never,
+      );
+      if (!lockErr) {
+        if (lockOk === false) {
+          return {
+            logId: crypto.randomUUID(),
+            status: "skipped" as MunowatchSyncResult["status"],
+            triggerType,
+            moviesSynced: 0,
+            seriesSynced: 0,
+            seasonsSynced: 0,
+            episodesSynced: 0,
+            channelsSynced: 0,
+            newlyAdded: 0,
+            newTitles: [],
+            latestUpstreamTimestamp: null,
+            errors: ["Another instance is currently running the Munowatch catalog sync."],
+          };
+        }
+        dbLockAcquired = Boolean(lockOk);
+      }
+    } catch {
+      // Fallback to in-process lock when migration isn't applied yet
+    }
+
+    try {
     // Back off automatic background/boot syncs when upstream is persistently offline or awaiting an API key
     if (
       (triggerType === "scheduled" || triggerType === "boot") &&
@@ -1022,42 +1168,59 @@ export async function syncMunowatchCatalog(
         Promise.resolve([] as MunowatchChannel[]),
         supabaseAdmin.from("genres").select("id, name, slug"),
         supabaseAdmin.from("categories").select("id, name, slug"),
-        supabaseAdmin
-          .from("movies")
-          .select(movieSelectCols)
-          .order("created_at", { ascending: false })
-          .limit(5000),
-        supabaseAdmin
-          .from("movies")
-          .select(movieSelectCols)
-          .ilike("slug", "%-mw-%")
-          .limit(5000),
-        supabaseAdmin
-          .from("movies")
-          .select(movieSelectCols)
-          .eq("published", true)
-          .ilike("title", "Media #%")
-          .limit(1000),
-        supabaseAdmin
-          .from("movies")
-          .select(movieSelectCols)
-          .eq("published", true)
-          .ilike("description", "%Available for instant high-speed streaming%")
-          .limit(1000),
-        supabaseAdmin
-          .from("movies")
-          .select(movieSelectCols)
-          .eq("published", true)
-          .in("vj_name", ["Luganda", "VJ Luganda"])
-          .limit(1000),
-        supabaseAdmin
-          .from("series")
-          .select(
-            schemaSupport.hasColumns
-              ? "id, slug, title, release_year, munowatch_id, munowatch_series_code, munowatch_synced_at"
-              : "id, slug, title, release_year",
-          )
-          .limit(5000),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("movies")
+            .select(movieSelectCols)
+            .order("created_at", { ascending: false })
+            .range(from, to),
+        ),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("movies")
+            .select(movieSelectCols)
+            .ilike("slug", "%-mw-%")
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("movies")
+            .select(movieSelectCols)
+            .eq("published", true)
+            .ilike("title", "Media #%")
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("movies")
+            .select(movieSelectCols)
+            .eq("published", true)
+            .ilike("description", "%Available for instant high-speed streaming%")
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("movies")
+            .select(movieSelectCols)
+            .eq("published", true)
+            .in("vj_name", ["Luganda", "VJ Luganda"])
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
+        fetchAllRowsPaginated((from, to) =>
+          supabaseAdmin
+            .from("series")
+            .select(
+              schemaSupport.hasColumns
+                ? "id, slug, title, release_year, munowatch_id, munowatch_series_code, munowatch_synced_at"
+                : "id, slug, title, release_year",
+            )
+            .order("id", { ascending: true })
+            .range(from, to),
+        ),
       ]);
 
       channelsSynced = channelsRes.length;
@@ -1425,7 +1588,8 @@ export async function syncMunowatchCatalog(
 
       // 4. Upsert all verified movies + genres + categories + media_sources (never import poster-only stubs)
       const nowIso = new Date().toISOString();
-      await runPool(movieItems, 6, async (it) => {
+      const boundedMovieItems = maxMovies ? movieItems.slice(0, maxMovies) : movieItems;
+      await runPool(boundedMovieItems, 6, async (it) => {
         try {
           const detail = detailById.get(it.id);
           const candidateTitle = (
@@ -1537,7 +1701,6 @@ export async function syncMunowatchCatalog(
             ...(poster ? { poster_url: poster, backdrop_url: poster } : {}),
             qualities,
             is_featured: isFeatured,
-            published: true,
             updated_at: nowIso,
             ...(schemaSupport.hasColumns
               ? {
@@ -1579,6 +1742,7 @@ export async function syncMunowatchCatalog(
               .from("movies")
               .insert({
                 ...moviePayload,
+                published: true,
                 poster_url: poster,
                 backdrop_url: poster,
                 slug: desiredSlug,
@@ -1707,7 +1871,11 @@ export async function syncMunowatchCatalog(
         }
       }
 
-      await runPool([...discoveredSeriesDetails.values()], 6, async (sr) => {
+      const allDiscoveredSeries = [...discoveredSeriesDetails.values()];
+      const boundedDiscoveredSeries = maxSeries
+        ? allDiscoveredSeries.slice(0, maxSeries)
+        : allDiscoveredSeries;
+      await runPool(boundedDiscoveredSeries, 6, async (sr) => {
         try {
           const res = await upsertSeriesFromDetail({
             admin: supabaseAdmin,
@@ -1748,7 +1916,8 @@ export async function syncMunowatchCatalog(
           dedupedSeriesSeeds.push(seed);
         }
 
-        const seriesToFetch = dedupedSeriesSeeds.slice(0, 60);
+        const seriesSeedLimit = maxSeries ? Math.min(60, maxSeries) : 60;
+        const seriesToFetch = dedupedSeriesSeeds.slice(0, seriesSeedLimit);
         await runPool(seriesToFetch, 4, async (seed) => {
           try {
             // Always try seed episode/movie ID first, then slugified real title (never raw series_code first)
@@ -1904,6 +2073,18 @@ export async function syncMunowatchCatalog(
         errors,
       };
     }
+    } finally {
+      if (dbLockAcquired) {
+        try {
+          await supabaseAdmin.rpc(
+            "release_sync_lock" as never,
+            { p_lock_name: lockName, p_owner_token: lockOwner } as never,
+          );
+        } catch {
+          // TTL will reclaim lock if release fails
+        }
+      }
+    }
   })().finally(() => {
     activeMunowatchSync = null;
   });
@@ -1924,13 +2105,17 @@ export async function importSingleMunowatchSeries(codeOrSlug: string): Promise<{
     await ensureMunowatchBaseUrlLoaded(supabaseAdmin);
     const schemaSupport = await detectMunowatchSchemaSupport(supabaseAdmin);
     const detail = await fetchMunowatchSeries(codeOrSlug);
-    const existingSeriesRes = await supabaseAdmin
-      .from("series")
-      .select(
-        schemaSupport.hasColumns
-          ? "id, slug, title, release_year, munowatch_id, munowatch_series_code"
-          : "id, slug, title, release_year",
-      );
+    const existingSeriesRes = await fetchAllRowsPaginated((from, to) =>
+      supabaseAdmin
+        .from("series")
+        .select(
+          schemaSupport.hasColumns
+            ? "id, slug, title, release_year, munowatch_id, munowatch_series_code"
+            : "id, slug, title, release_year",
+        )
+        .order("id", { ascending: true })
+        .range(from, to),
+    );
 
     const existingByMuno = new Map<
       string,
@@ -1999,7 +2184,7 @@ const checkedYearRepairMovieIds = new Map<string, number>();
 const checkedYearRepairSeriesIds = new Map<string, number>();
 let activeYearBackfill: Promise<MunowatchYearBackfillResult> | null = null;
 
-async function fetchAllRowsPaginated<T>(
+async function fetchTableRowsPaginated<T>(
   admin: SupabaseClient<Database>,
   table: "movies" | "series",
   selectCols: string,
@@ -2065,14 +2250,14 @@ export async function backfillMunowatchReleaseYears(
     };
 
     const [allMovies, allSeries] = await Promise.all([
-      fetchAllRowsPaginated<MovieRow>(
+      fetchTableRowsPaginated<MovieRow>(
         db,
         "movies",
         schemaSupport.hasColumns
           ? "id, slug, title, release_year, published, munowatch_id"
           : "id, slug, title, release_year, published",
       ),
-      fetchAllRowsPaginated<SeriesRow>(
+      fetchTableRowsPaginated<SeriesRow>(
         db,
         "series",
         schemaSupport.hasColumns
@@ -2220,32 +2405,78 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
   const intervalMinutes = getMunowatchSyncIntervalMinutes();
   const schemaSupport = await detectMunowatchSchemaSupport(supabaseAdmin);
 
-  const [moviesRes, seriesRes, episodesRes, catsRes, channelsRes, logsRes] = await Promise.all([
-    supabaseAdmin
-      .from("movies")
-      .select(
-        schemaSupport.hasColumns
-          ? "id, slug, title, vj_name, poster_url, created_at, updated_at, munowatch_id, munowatch_section, munowatch_size, munowatch_synced_at"
-          : "id, slug, title, vj_name, poster_url, created_at, updated_at",
-      )
-      .eq("published", true)
-      .order("created_at", { ascending: false }),
-    supabaseAdmin
-      .from("series")
-      .select(
-        schemaSupport.hasColumns
-          ? "id, slug, title, vj_name, poster_url, created_at, updated_at, munowatch_id, munowatch_synced_at"
-          : "id, slug, title, vj_name, poster_url, created_at, updated_at",
-      )
-      .eq("published", true)
-      .order("created_at", { ascending: false }),
-    supabaseAdmin
-      .from("episodes")
-      .select(
-        schemaSupport.hasColumns
-          ? "id, created_at, updated_at, munowatch_episode_id, munowatch_size"
-          : "id, created_at, updated_at",
-      ),
+  const [
+    moviesRes,
+    seriesRes,
+    episodesRes,
+    moviesCountRes,
+    seriesCountRes,
+    episodesCountRes,
+    mwMoviesCountRes,
+    mwSeriesCountRes,
+    mwEpisodesCountRes,
+    catsRes,
+    channelsRes,
+    logsRes,
+  ] = await Promise.all([
+    fetchAllRowsPaginated((from, to) =>
+      supabaseAdmin
+        .from("movies")
+        .select(
+          schemaSupport.hasColumns
+            ? "id, slug, title, vj_name, poster_url, created_at, updated_at, munowatch_id, munowatch_section, munowatch_size, munowatch_synced_at"
+            : "id, slug, title, vj_name, poster_url, created_at, updated_at",
+        )
+        .eq("published", true)
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRowsPaginated((from, to) =>
+      supabaseAdmin
+        .from("series")
+        .select(
+          schemaSupport.hasColumns
+            ? "id, slug, title, vj_name, poster_url, created_at, updated_at, munowatch_id, munowatch_synced_at"
+            : "id, slug, title, vj_name, poster_url, created_at, updated_at",
+        )
+        .eq("published", true)
+        .order("created_at", { ascending: false })
+        .range(from, to),
+    ),
+    fetchAllRowsPaginated((from, to) =>
+      supabaseAdmin
+        .from("episodes")
+        .select(
+          schemaSupport.hasColumns
+            ? "id, created_at, updated_at, munowatch_episode_id, munowatch_size"
+            : "id, created_at, updated_at",
+        )
+        .order("id", { ascending: true })
+        .range(from, to),
+    ),
+    supabaseAdmin.from("movies").select("id", { count: "exact", head: true }).eq("published", true),
+    supabaseAdmin.from("series").select("id", { count: "exact", head: true }).eq("published", true),
+    supabaseAdmin.from("episodes").select("id", { count: "exact", head: true }),
+    schemaSupport.hasColumns
+      ? supabaseAdmin
+          .from("movies")
+          .select("id", { count: "exact", head: true })
+          .eq("published", true)
+          .not("munowatch_id", "is", null)
+      : Promise.resolve({ count: null as number | null }),
+    schemaSupport.hasColumns
+      ? supabaseAdmin
+          .from("series")
+          .select("id", { count: "exact", head: true })
+          .eq("published", true)
+          .not("munowatch_id", "is", null)
+      : Promise.resolve({ count: null as number | null }),
+    schemaSupport.hasColumns
+      ? supabaseAdmin
+          .from("episodes")
+          .select("id", { count: "exact", head: true })
+          .not("munowatch_episode_id", "is", null)
+      : Promise.resolve({ count: null as number | null }),
     supabaseAdmin.from("categories").select("id, name, slug"),
     Promise.resolve({ data: [] as MunowatchAnalytics["channels"] }),
     schemaSupport.hasLogsTable
@@ -2474,12 +2705,18 @@ async function computeMunowatchAnalytics(): Promise<MunowatchAnalytics> {
       newTitlesToday,
     },
     totals: {
-      totalMovies: movieRows.length,
-      munowatchMovies: munowatchMovies.length,
-      totalSeries: seriesRows.length,
-      munowatchSeries: munowatchSeries.length,
-      totalEpisodes: episodeRows.length,
-      munowatchEpisodes: munowatchEpisodes.length,
+      totalMovies: typeof moviesCountRes.count === "number" ? moviesCountRes.count : movieRows.length,
+      munowatchMovies:
+        typeof mwMoviesCountRes.count === "number" ? mwMoviesCountRes.count : munowatchMovies.length,
+      totalSeries: typeof seriesCountRes.count === "number" ? seriesCountRes.count : seriesRows.length,
+      munowatchSeries:
+        typeof mwSeriesCountRes.count === "number" ? mwSeriesCountRes.count : munowatchSeries.length,
+      totalEpisodes:
+        typeof episodesCountRes.count === "number" ? episodesCountRes.count : episodeRows.length,
+      munowatchEpisodes:
+        typeof mwEpisodesCountRes.count === "number"
+          ? mwEpisodesCountRes.count
+          : munowatchEpisodes.length,
       liveChannelsCount: channels.length,
       totalLiveViewers,
       uniqueVjsCount: vjs.length,

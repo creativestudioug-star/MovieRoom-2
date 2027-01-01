@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import {
   clearDirtyWatchHistoryKeys,
+  clearGuestWatchHistory,
   computeContinueWatching,
   computeRecentlyWatched,
   getBestLocalResumeSeconds,
@@ -9,10 +10,12 @@ import {
   hasMergedGuestHistoryForUser,
   markGuestHistoryMergedForUser,
   mergeWatchHistoryItems,
+  readGuestWatchHistory,
   readLocalWatchHistory,
   recordLocalWatchProgress,
   removeLocalWatchHistoryItem,
   resetLocalMovieProgress,
+  setWatchHistoryStorageUser,
   subscribeWatchHistory,
   writeLocalWatchHistory,
   type WatchCatalogKind,
@@ -29,6 +32,7 @@ let activeUserId: string | null = null;
 export function setWatchHistoryAuthContext(userId: string | null, accessToken: string | null): void {
   activeUserId = userId;
   activeAccessToken = accessToken;
+  setWatchHistoryStorageUser(userId);
 }
 
 async function postWatchHistoryApi(
@@ -192,10 +196,12 @@ export function WatchHistorySyncBridge() {
     let cancelled = false;
 
     const syncWithServer = async () => {
-      const localItems = readLocalWatchHistory();
-      const dirtyItems = getDirtyWatchHistoryItems();
-      const needsGuestMerge = !hasMergedGuestHistoryForUser(userId) && localItems.length > 0;
-      const itemsToPush = needsGuestMerge ? localItems : dirtyItems;
+      const guestItems = readGuestWatchHistory();
+      const dirtyItems = getDirtyWatchHistoryItems(userId);
+      const needsGuestMerge = !hasMergedGuestHistoryForUser(userId) && guestItems.length > 0;
+      const itemsToPush = needsGuestMerge
+        ? mergeWatchHistoryItems(guestItems, dirtyItems)
+        : dirtyItems;
 
       let serverItems: WatchHistoryItem[] | null = null;
       if (itemsToPush.length > 0) {
@@ -204,8 +210,11 @@ export function WatchHistorySyncBridge() {
           items: itemsToPush,
         });
         if (!cancelled && serverItems) {
-          clearDirtyWatchHistoryKeys(itemsToPush.map((i) => i.itemKey));
-          if (needsGuestMerge) markGuestHistoryMergedForUser(userId);
+          clearDirtyWatchHistoryKeys(itemsToPush.map((i) => i.itemKey), userId);
+          if (needsGuestMerge) {
+            markGuestHistoryMergedForUser(userId);
+            clearGuestWatchHistory();
+          }
         }
       } else {
         serverItems = await fetchRemoteWatchHistory(accessToken);
@@ -215,8 +224,8 @@ export function WatchHistorySyncBridge() {
       }
 
       if (!cancelled && serverItems) {
-        const merged = mergeWatchHistoryItems(readLocalWatchHistory(), serverItems);
-        writeLocalWatchHistory(merged);
+        const merged = mergeWatchHistoryItems(readLocalWatchHistory(userId), serverItems);
+        writeLocalWatchHistory(merged, userId);
       }
     };
 
@@ -271,17 +280,18 @@ export function WatchHistorySyncBridge() {
 }
 
 export function useWatchHistory(options?: { catalog?: WatchCatalogKind | "all" }) {
-  const { session } = useAuth();
+  const { user, session } = useAuth();
+  const userId = user?.id ?? null;
   const token = session?.access_token ?? null;
   const catalog = options?.catalog ?? "all";
   const [items, setItems] = useState<WatchHistoryItem[]>([]);
 
   useEffect(() => {
-    setItems(readLocalWatchHistory());
+    setItems(readLocalWatchHistory(userId));
     return subscribeWatchHistory(() => {
-      setItems(readLocalWatchHistory());
+      setItems(readLocalWatchHistory(userId));
     });
-  }, []);
+  }, [userId]);
 
   const continueWatching = useMemo(
     () => computeContinueWatching(items, { catalog }),

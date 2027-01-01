@@ -65,6 +65,7 @@ function sanitizeMetadata(meta?: Record<string, unknown>): Record<string, unknow
 type CachedAdminAuthRecord = {
   isAdmin: boolean;
   hasVerifiedMfa: boolean;
+  mfaLookupFailed?: boolean;
   expiresAt: number;
 };
 
@@ -113,25 +114,32 @@ async function resolveAdminRoleAndMfa(
 
     const isAdmin = !roleErr && isAdminFlag === true;
     let hasVerifiedMfa = false;
+    let mfaLookupFailed = false;
     if (isAdmin && mfaSupported && typeof supabaseAdmin.auth?.admin?.getUserById === "function") {
       try {
         const userRes = await supabaseAdmin.auth.admin.getUserById(userId);
-        const factors = userRes.data?.user?.factors ?? [];
-        hasVerifiedMfa = factors.some((f) => f.status === "verified");
+        if (userRes.error) {
+          mfaLookupFailed = true;
+        } else {
+          const factors = userRes.data?.user?.factors ?? [];
+          hasVerifiedMfa = factors.some((f) => f.status === "verified");
+        }
       } catch {
-        // If MFA factor lookup fails transiently, do not crash; enforce AAL2 if policy demands it
+        // Fail closed when MFA factor lookup fails: require AAL2 rather than silently allowing AAL1
         hasVerifiedMfa = false;
+        mfaLookupFailed = true;
       }
     }
 
     const record: CachedAdminAuthRecord = {
       isAdmin,
       hasVerifiedMfa,
+      mfaLookupFailed,
       expiresAt: Date.now() + ADMIN_AUTH_CACHE_TTL_MS,
     };
 
-    // Only cache positive lookups (or confirmed non-admin when no transient RPC error occurred)
-    if (!roleErr) {
+    // Only cache positive lookups when neither role RPC nor MFA factor lookup errored
+    if (!roleErr && !mfaLookupFailed) {
       if (adminAuthStateCache.size >= ADMIN_AUTH_CACHE_MAX_ENTRIES) {
         const oldestKey = adminAuthStateCache.keys().next().value;
         if (oldestKey !== undefined) adminAuthStateCache.delete(oldestKey);
@@ -161,7 +169,7 @@ export async function inspectAdminSession(
   const mfaSupported = Boolean(cfg.url && cfg.publishableKey);
   const mfaPolicyEnforced = isAdminMfaPolicyEnforced();
 
-  const { isAdmin, hasVerifiedMfa } = await resolveAdminRoleAndMfa(
+  const { isAdmin, hasVerifiedMfa, mfaLookupFailed } = await resolveAdminRoleAndMfa(
     ctx.userId,
     mfaSupported,
     options?.bypassCache ?? false,
@@ -171,7 +179,7 @@ export async function inspectAdminSession(
     isAdmin &&
     mfaSupported &&
     aal !== "aal2" &&
-    (hasVerifiedMfa || mfaPolicyEnforced);
+    (hasVerifiedMfa || mfaPolicyEnforced || Boolean(mfaLookupFailed));
 
   return {
     isAdmin,
@@ -267,10 +275,9 @@ export async function logAdminAction(input: AdminAuditInput): Promise<void> {
   let userAgent = "";
   try {
     const req = getRequest();
-    const rawIp =
-      req?.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req?.headers.get("x-real-ip")?.trim() ||
-      "";
+    const { getClientIpAddress } = await import("./rate-limit.server");
+    const ip = getClientIpAddress(req);
+    const rawIp = ip === "unknown" ? "" : ip;
     ipHint = maskIpHint(rawIp);
     userAgent = (req?.headers.get("user-agent") ?? "").slice(0, 240);
   } catch {
@@ -393,7 +400,6 @@ let ephemeralPanelCookieSecret: string | null = null;
 
 function getAdminPanelCookieSigningSecret(): string {
   const configured =
-    getServerEnv("PLAYBACK_TICKET_SECRET") ||
     getServerEnv("CRON_SECRET") ||
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
   if (configured) {

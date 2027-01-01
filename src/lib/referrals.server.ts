@@ -1078,6 +1078,47 @@ export async function requestReferralWithdrawalServer(params: {
       throw new Error(validation.error);
     }
 
+    // Primary path: atomic Postgres RPC with per-user advisory lock + balance verification
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: rpcRows, error: rpcErr } = await (admin as any).rpc(
+        "request_referral_withdrawal_atomic",
+        {
+          p_user_id: params.userId,
+          p_amount: validation.amount,
+          p_payment_network: validation.network,
+          p_phone_number: validation.phone,
+        },
+      );
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]?.id) {
+        const rpcRow = rpcRows[0] as { id: string; available_balance_after: number };
+        const created: ReferralWithdrawalRow = {
+          id: rpcRow.id,
+          user_id: params.userId,
+          amount: validation.amount,
+          payment_network: validation.network,
+          phone_number: validation.phone,
+          status: "pending",
+          transaction_reference: null,
+          admin_notes: null,
+          created_at: new Date().toISOString(),
+          processed_at: null,
+        };
+        return {
+          withdrawal: created,
+          availableBalanceAfter: Number(rpcRow.available_balance_after ?? 0),
+        };
+      }
+      if (rpcErr && rpcErr.code && rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+        throw new Error(rpcErr.message || "Could not submit withdrawal request");
+      }
+    } catch (rpcException) {
+      const code = (rpcException as { code?: string } | null)?.code;
+      if (code !== "42883" && code !== "PGRST202") {
+        throw rpcException;
+      }
+    }
+
     const row: ReferralWithdrawalRow = {
       id: crypto.randomUUID(),
       user_id: params.userId,
@@ -1093,6 +1134,9 @@ export async function requestReferralWithdrawalServer(params: {
 
     const { error } = await admin.from("referral_withdrawals").insert(row);
     if (error) {
+      if (error.code === "23505") {
+        throw new Error("You already have an active withdrawal request pending review.");
+      }
       throw new Error(error.message || "Could not submit withdrawal request");
     }
 
@@ -1641,6 +1685,31 @@ export async function adminUpdateWithdrawalServer(params: {
     throw new Error("Enter a rejection reason so the user knows why it was declined.");
   }
 
+  // Re-verify the user still has enough confirmed reward balance (excluding this withdrawal itself)
+  // before approving or paying out, preventing overdraft if rewards were revoked or duplicated.
+  if (params.status === "paid" || params.status === "approved" || params.status === "processing") {
+    const [rewardsRes, withdrawalsRes] = await Promise.all([
+      admin
+        .from("referral_rewards")
+        .select("amount, status")
+        .eq("referrer_user_id", existing.user_id),
+      admin
+        .from("referral_withdrawals")
+        .select("id, amount, status")
+        .eq("user_id", existing.user_id),
+    ]);
+    const otherWithdrawals = ((withdrawalsRes.data ?? []) as Array<
+      Pick<ReferralWithdrawalRow, "id" | "amount" | "status">
+    >).filter((w) => w.id !== params.withdrawalId);
+    const rewards = (rewardsRes.data ?? []) as Array<Pick<ReferralRewardRow, "amount" | "status">>;
+    const currentBalances = computeReferralBalances(rewards, otherWithdrawals);
+    if (existing.amount > currentBalances.availableBalance) {
+      throw new Error(
+        `Insufficient available balance (UGX ${currentBalances.availableBalance.toLocaleString("en-US")} available, withdrawal is UGX ${existing.amount.toLocaleString("en-US")}).`,
+      );
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const updatePayload = {
     status: params.status,
@@ -1652,7 +1721,8 @@ export async function adminUpdateWithdrawalServer(params: {
   const { error: updErr } = await admin
     .from("referral_withdrawals")
     .update(updatePayload)
-    .eq("id", params.withdrawalId);
+    .eq("id", params.withdrawalId)
+    .eq("status", existing.status);
 
   if (updErr) throw new Error(updErr.message || "Could not update withdrawal");
 

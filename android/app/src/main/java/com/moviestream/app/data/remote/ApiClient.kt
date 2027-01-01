@@ -30,7 +30,8 @@ class ApiClient(
     context: Context,
     private val tokenStore: TokenStore,
     private val deviceIdentityProvider: DeviceIdentityProvider,
-    private val onDeviceRevoked: (String) -> Unit = {}
+    private val onDeviceRevoked: (String) -> Unit = {},
+    private val onSessionExpired: (String) -> Unit = onDeviceRevoked
 ) {
     private val appContext = context.applicationContext
     private val gson by lazy { Gson() }
@@ -278,8 +279,9 @@ class ApiClient(
 
             refreshClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) {
-                    if (res.code == 401 || res.code == 403) {
+                    if (res.code == 401) {
                         tokenStore.clearSession()
+                        onSessionExpired("Your session expired. Please sign in again.")
                     }
                     return null
                 }

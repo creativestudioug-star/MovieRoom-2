@@ -37,21 +37,67 @@ async function handleSubtitleRequest(request: Request, headOnly: boolean): Promi
     });
   }
 
-  try {
-    const upstream = await fetch(rawTarget, {
-      method: "GET",
-      headers: { Accept: "text/plain, text/vtt, application/x-subrip, */*" },
-      signal: AbortSignal.timeout(15_000),
-    });
+  const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024;
+  const MAX_REDIRECTS = 3;
 
-    if (!upstream.ok) {
+  try {
+    let currentUrl = rawTarget;
+    let upstream: Response | null = null;
+
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const res = await fetch(currentUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: { Accept: "text/plain, text/vtt, application/x-subrip, */*" },
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location")?.trim();
+        if (!location || hop === MAX_REDIRECTS) {
+          return new Response("Invalid subtitle redirect", {
+            status: 502,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+          });
+        }
+        const resolved = new URL(location, currentUrl).toString();
+        if (!isAllowedAxisMediaUrl(resolved)) {
+          return new Response("Disallowed subtitle redirect target", {
+            status: 400,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+          });
+        }
+        currentUrl = resolved;
+        continue;
+      }
+
+      upstream = res;
+      break;
+    }
+
+    if (!upstream || !upstream.ok) {
       return new Response("Subtitle unavailable", {
-        status: upstream.status === 410 ? 410 : 502,
+        status: upstream?.status === 410 ? 410 : 502,
         headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
       });
     }
 
-    const rawText = await upstream.text();
+    const declaredLen = Number.parseInt(upstream.headers.get("content-length") ?? "", 10);
+    if (Number.isFinite(declaredLen) && declaredLen > MAX_SUBTITLE_BYTES) {
+      return new Response("Subtitle file too large", {
+        status: 413,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+
+    const buf = new Uint8Array(await upstream.arrayBuffer());
+    if (buf.byteLength > MAX_SUBTITLE_BYTES) {
+      return new Response("Subtitle file too large", {
+        status: 413,
+        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    const rawText = new TextDecoder("utf-8").decode(buf);
     const body = rawText.trimStart().startsWith("WEBVTT") ? rawText : srtToVtt(rawText);
 
     return new Response(body, {

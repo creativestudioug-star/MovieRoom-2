@@ -15,6 +15,7 @@ import { getServerEnv, sanitizeServerError } from "./env.server";
 import { normaliseUgPhone } from "./subscription-rules";
 
 export const DEFAULT_REAWAP_API_BASE_URL = "https://reawap.com/api/v1" as const;
+const ALLOWED_REAWAP_HOSTS = new Set(["reawap.com", "api.reawap.com", "www.reawap.com"]);
 export const DEFAULT_WHATSAPP_WELCOME_MESSAGE =
   "Welcome to MovieStream! Do you need any help?" as const;
 
@@ -135,8 +136,9 @@ export function validateReawapBaseUrl(raw: unknown): string | null {
     if (parsed.protocol !== "https:") return null;
     if (parsed.username || parsed.password) return null;
     if (parsed.search || parsed.hash) return null;
-    if (!parsed.hostname || !parsed.hostname.includes(".")) return null;
-    if (isPrivateOrLocalHostname(parsed.hostname)) return null;
+    const hostname = parsed.hostname.toLowerCase();
+    if (!hostname || !ALLOWED_REAWAP_HOSTS.has(hostname)) return null;
+    if (isPrivateOrLocalHostname(hostname)) return null;
     const cleanPath = parsed.pathname.replace(/\/+$/, "");
     return `${parsed.origin}${cleanPath}`;
   } catch {
@@ -605,7 +607,7 @@ export async function sendReawapWhatsAppMessage(params: {
     return {
       ok: false,
       code: "INVALID_BASE_URL",
-      error: "Configured Reawap API base URL is not a valid public HTTPS URL.",
+      error: "Configured Reawap API base URL must be an official Reawap HTTPS host.",
       httpStatus: 400,
       latencyMs: 0,
     };

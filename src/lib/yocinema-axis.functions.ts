@@ -294,6 +294,14 @@ export const fetchAxisSearchFn = createServerFn({ method: "POST" })
       }
       try {
         await assertNonTranslatedAccess("fetchAxisSearchFn");
+        const { checkRateLimit, getClientIpAddress } = await import("./rate-limit.server");
+        const { getRequest } = await import("@tanstack/react-start/server");
+        const req = getRequest();
+        const ip = getClientIpAddress(req);
+        const rl = await checkRateLimit("search", `axis_search:${ip}`);
+        if (!rl.allowed) {
+          return { ok: false, error: "Too many search requests. Please wait a moment.", status: 429 };
+        }
         const [axis, { filterPublishedAxisSubjects, getUnpublishedMoviesSnapshot }] =
           await Promise.all([
             import("./yocinema-axis.server"),
@@ -325,6 +333,14 @@ export const fetchAxisSuggestFn = createServerFn({ method: "POST" })
     if (HIDE_AXIS_MOVIES) return { ok: true, suggestions: [] };
     try {
       await assertNonTranslatedAccess("fetchAxisSuggestFn");
+      const { checkRateLimit, getClientIpAddress } = await import("./rate-limit.server");
+      const { getRequest } = await import("@tanstack/react-start/server");
+      const req = getRequest();
+      const ip = getClientIpAddress(req);
+      const rl = await checkRateLimit("search", `axis_suggest:${ip}`);
+      if (!rl.allowed) {
+        return { ok: true, suggestions: [] };
+      }
       const axis = await import("./yocinema-axis.server");
       const suggestions = await axis.suggestAxis(data.q, data.limit ?? 10);
       return { ok: true, suggestions };
@@ -436,11 +452,24 @@ const warmAxisInput = z
  * (never exposes playable URLs or starts free-preview timers).
  */
 export const warmAxisStreamFn = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => warmAxisInput.parse(d))
-  .handler(async ({ data }): Promise<{ ok: boolean; preconnectOrigin: string | null }> => {
+  .handler(async ({ data, context }): Promise<{ ok: boolean; preconnectOrigin: string | null }> => {
     if (HIDE_AXIS_MOVIES) return { ok: false, preconnectOrigin: null };
     try {
       await assertNonTranslatedAccess("warmAxisStreamFn");
+      const { checkRateLimit, getClientIpAddress } = await import("./rate-limit.server");
+      const { getRequest } = await import("@tanstack/react-start/server");
+      const req = getRequest();
+      const ip = getClientIpAddress(req);
+      const rl = await checkRateLimit("general_api", `axis_warm:${context.userId}:${ip}`);
+      if (!rl.allowed) {
+        return { ok: false, preconnectOrigin: null };
+      }
+      const safeSeason =
+        typeof data.season === "number" ? Math.min(100, Math.max(1, Math.floor(data.season))) : undefined;
+      const safeEpisode =
+        typeof data.episode === "number" ? Math.min(1000, Math.max(1, Math.floor(data.episode))) : undefined;
       const [axis, { getUnpublishedMoviesSnapshot, isAxisTitleUnpublished }] = await Promise.all([
         import("./yocinema-axis.server"),
         import("./unpublished-movies.server"),
@@ -452,8 +481,8 @@ export const warmAxisStreamFn = createServerFn({ method: "POST" })
       const stream = await axis.getAxisStream({
         detailPath: data.detailPath,
         type: data.type,
-        season: data.season,
-        episode: data.episode,
+        season: safeSeason,
+        episode: safeEpisode,
       });
       const { best } = axis.pickPlayableQualities(stream);
       let preconnectOrigin: string | null = null;
@@ -574,7 +603,7 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
     }
 
     const isPremium = verification.hasUnlimitedAccess;
-    const previewRemaining = isPremium ? null : rawPreviewRemaining;
+    let previewRemaining = isPremium ? null : rawPreviewRemaining;
 
     if (!isPremium && verification.reason === "promo-expired") {
       return {
@@ -590,6 +619,18 @@ export const getAxisPlaybackStreamFn = createServerFn({ method: "POST" })
         reason: "preview-used",
         message: "Your free preview has ended. Subscribe for unlimited streaming.",
       };
+    }
+
+    if (!isPremium) {
+      const { recordPreviewStreamIssued } = await import("./access.server");
+      previewRemaining = await recordPreviewStreamIssued(supabaseAdmin, context.userId);
+      if (previewRemaining <= 0) {
+        return {
+          ok: false,
+          reason: "preview-used",
+          message: "Your free preview has ended. Subscribe for unlimited streaming.",
+        };
+      }
     }
 
     if (!streamOutcome.ok) {

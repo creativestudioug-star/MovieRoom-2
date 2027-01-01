@@ -354,24 +354,11 @@ function recordAxisError(endpoint: string, status: number, message: string, code
 }
 
 export function yocinemaAxisBaseUrl(): string {
-  const raw = getServerEnv("YOCINEMA_AXIS_API_BASE_URL") || "";
-  const match = raw.match(/https?:\/\/[^\s"'<>]+/i);
-  const candidate = (match ? match[0] : raw || DEFAULT_AXIS_BASE_URL).replace(/\/+$/, "");
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== "https:") return DEFAULT_AXIS_BASE_URL;
-    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
-  } catch {
-    return DEFAULT_AXIS_BASE_URL;
-  }
+  return DEFAULT_AXIS_BASE_URL;
 }
 
 export function getYocinemaAxisApiKey(): string | null {
-  const raw =
-    getServerEnv("YOCINEMA_SPORTS_API_KEY") ||
-    getServerEnv("YOCINEMA_AXIS_API_KEY") ||
-    getServerEnv("YOCINEMA_API_KEY") ||
-    "";
+  const raw = getServerEnv("YOCINEMA_API_KEY") || "";
   const cleaned = raw.replace(/^copy\s+/i, "").trim();
   return cleaned || null;
 }
@@ -532,7 +519,9 @@ async function axisFetchJson<T>(
 
   // Guide: retry 502/504/500 up to 2–3 times with exponential backoff (1s, 2s, 4s),
   // respect Retry-After on 503, never retry 4xx, use ~30s read timeout.
-  const { retries = 3, timeoutMs = 30_000 } = options;
+  const { retries = 2, timeoutMs = 12_000 } = options;
+  const maxTotalBudgetMs = 25_000;
+  const requestStartMs = Date.now();
   const url = `${yocinemaAxisBaseUrl()}${normalizedPath}`;
   const isWorkersRuntime =
     typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
@@ -575,8 +564,8 @@ async function axisFetchJson<T>(
           }
         }
       } catch (err) {
-        if (attempt <= retries) {
-          const backoff = Math.min(4_000, 1_000 * Math.pow(2, attempt - 1));
+        if (attempt <= retries && Date.now() - requestStartMs < maxTotalBudgetMs) {
+          const backoff = Math.min(2_500, 750 * Math.pow(2, attempt - 1));
           await new Promise((r) => setTimeout(r, backoff));
           continue;
         }
@@ -587,6 +576,10 @@ async function axisFetchJson<T>(
       }
 
       if (res.ok) {
+        if (body === null || typeof body !== "object") {
+          recordAxisError(path, 502, "Empty or invalid JSON response from catalog service", "INVALID_RESPONSE");
+          throw new YocinemaAxisError("Catalog service returned an empty or invalid response.", 502, "INVALID_RESPONSE");
+        }
         recordAxisSuccess(Date.now() - startedAt);
         return body as T;
       }
@@ -1282,14 +1275,15 @@ export async function browseAxis(params: {
     `browse:v1:${queryStr}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/browse?${queryStr}`);
-      const normalized = extractRawList(raw)
+      const rawList = extractRawList(raw);
+      const normalized = rawList
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
       const items = await rewriteSubjectsWithStablePosters(normalized);
       const rawHasMore =
         typeof raw["hasMore"] === "boolean"
           ? raw["hasMore"]
-          : items.length >= limit;
+          : rawList.length >= limit;
       const nextPage =
         typeof raw["nextPage"] === "number"
           ? raw["nextPage"]
@@ -1300,7 +1294,7 @@ export async function browseAxis(params: {
         ...(asString(raw["title"]) ? { title: asString(raw["title"]) } : {}),
         ...(asString(raw["rankingId"]) ? { rankingId: asString(raw["rankingId"]) } : {}),
         page: asNumber(raw["page"], page),
-        rawCount: items.length,
+        rawCount: rawList.length,
         hasMore: rawHasMore,
         ...(nextPage !== undefined ? { nextPage } : {}),
         items,
@@ -1353,11 +1347,13 @@ export async function getAxisCatalog(params: {
     `catalog:v1:${qs}`,
     async () => {
       const raw = await axisFetchJson<Record<string, unknown>>(`/api/catalog?${qs}`);
-      const normalized = extractRawList(raw)
+      const rawList = extractRawList(raw);
+      const normalized = rawList
         .map(normalizeAxisSubject)
         .filter((x): x is AxisSubject => Boolean(x));
       const items = await rewriteSubjectsWithStablePosters(normalized);
-      const hasMore = items.length >= limit;
+      const hasMore =
+        typeof raw["hasMore"] === "boolean" ? raw["hasMore"] : rawList.length >= limit;
       return {
         page: asNumber(raw["page"], page),
         hasMore,
@@ -1755,7 +1751,9 @@ export async function getAxisSportsLiveAll(
       let cursor: string | null = null;
       let pages = 0;
 
-      while (pages < 10) {
+      const seenCursors = new Set<string>();
+      const MAX_SPORTS_MATCHES = 500;
+      while (pages < 10 && all.length < MAX_SPORTS_MATCHES) {
         pages++;
         const qs = new URLSearchParams({ limit: "50" });
         if (leagueId) qs.set("leagueId", leagueId);
@@ -1768,7 +1766,8 @@ export async function getAxisSportsLiveAll(
         all.push(...batch);
         const hasMore = raw["hasMore"] === true;
         const nextCursor = asString(raw["nextCursor"]) || null;
-        if (!hasMore || !nextCursor) break;
+        if (!hasMore || !nextCursor || seenCursors.has(nextCursor) || batch.length === 0) break;
+        seenCursors.add(nextCursor);
         cursor = nextCursor;
       }
 
@@ -1883,7 +1882,7 @@ export type AxisAdminDashboardData = {
     reachable: boolean;
     authenticated: boolean;
     baseUrl: string;
-    keySource: "YOCINEMA_AXIS_API_KEY" | "YOCINEMA_API_KEY" | "none";
+    keySource: "YOCINEMA_API_KEY" | "none";
     message: string;
     checkedAt: string;
     latencyMs: number | null;
@@ -1994,16 +1993,10 @@ export async function getAxisAdminDashboard(
   options: { freshProbe?: boolean } = {},
 ): Promise<AxisAdminDashboardData> {
   const baseUrl = yocinemaAxisBaseUrl();
-  const hasSportsKey = Boolean(getServerEnv("YOCINEMA_SPORTS_API_KEY")?.trim());
-  const hasDedicatedKey = Boolean(getServerEnv("YOCINEMA_AXIS_API_KEY")?.trim());
   const hasSharedKey = Boolean(getServerEnv("YOCINEMA_API_KEY")?.trim());
-  const keySource: AxisAdminDashboardData["connection"]["keySource"] = hasSportsKey
-    ? "YOCINEMA_AXIS_API_KEY"
-    : hasDedicatedKey
-      ? "YOCINEMA_AXIS_API_KEY"
-      : hasSharedKey
-        ? "YOCINEMA_API_KEY"
-        : "none";
+  const keySource: AxisAdminDashboardData["connection"]["keySource"] = hasSharedKey
+    ? "YOCINEMA_API_KEY"
+    : "none";
   const configured = isYocinemaAxisConfigured();
   const checkedAt = new Date().toISOString();
 
@@ -2015,8 +2008,7 @@ export async function getAxisAdminDashboard(
         authenticated: false,
         baseUrl,
         keySource,
-        message:
-          "YOCINEMA_SPORTS_API_KEY, YOCINEMA_AXIS_API_KEY, or YOCINEMA_API_KEY is not configured in server secrets.",
+        message: "YOCINEMA_API_KEY is not configured in server secrets.",
         checkedAt,
         latencyMs: null,
       },

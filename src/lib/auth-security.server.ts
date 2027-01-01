@@ -28,6 +28,7 @@ import {
 } from "./security-log.server";
 
 export const MAX_CONSECUTIVE_FAILED_LOGINS = 5;
+export const GLOBAL_MAX_CONSECUTIVE_FAILED_LOGINS = 25;
 export const BASE_LOCKOUT_SECONDS = 15 * 60; // 15 minutes
 export const PROGRESSIVE_LOCKOUT_SECONDS = [15 * 60, 30 * 60, 60 * 60] as const; // 15m -> 30m -> 1h
 const HISTORY_DECAY_MS = 24 * 60 * 60_000; // Reset progressive lockout escalation after 24h quiet
@@ -110,22 +111,12 @@ export function normalizeEmailForSecurity(raw: string | null | undefined): strin
     .toLowerCase();
 }
 
-export function resolveMaxFailedLoginAttempts(
-  env: Record<string, string | undefined> = process.env,
-): number {
-  const raw = getServerEnv("AUTH_LOCKOUT_MAX_ATTEMPTS", env);
-  if (!raw) return MAX_CONSECUTIVE_FAILED_LOGINS;
-  const n = Number.parseInt(raw, 10);
-  return Number.isFinite(n) && n >= 3 && n <= 20 ? n : MAX_CONSECUTIVE_FAILED_LOGINS;
+export function resolveMaxFailedLoginAttempts(): number {
+  return MAX_CONSECUTIVE_FAILED_LOGINS;
 }
 
-export function resolveBaseLockoutSeconds(
-  env: Record<string, string | undefined> = process.env,
-): number {
-  const raw = getServerEnv("AUTH_LOCKOUT_BASE_MINUTES", env);
-  if (!raw) return BASE_LOCKOUT_SECONDS;
-  const mins = Number.parseInt(raw, 10);
-  return Number.isFinite(mins) && mins >= 1 && mins <= 120 ? mins * 60 : BASE_LOCKOUT_SECONDS;
+export function resolveBaseLockoutSeconds(): number {
+  return BASE_LOCKOUT_SECONDS;
 }
 
 export function computeProgressiveLockoutSeconds(
@@ -177,8 +168,19 @@ async function withAccountMutex<T>(emailNormalized: string, work: () => Promise<
   }
 }
 
-function buildRedisLockoutKey(emailNormalized: string): string {
-  return `ms:lockout:v1:${hashKeySegment(emailNormalized)}`;
+function buildRedisLockoutKey(lockoutKey: string): string {
+  return `ms:lockout:v1:${hashKeySegment(lockoutKey)}`;
+}
+
+function buildAccountIpLockoutKey(emailNormalized: string, rawIp?: string | null): string | null {
+  const cleanIp = (rawIp ?? "").trim();
+  if (!cleanIp || cleanIp === "unknown") return null;
+  return `${emailNormalized}|ip:${hashKeySegment(cleanIp)}`;
+}
+
+function stripIpScopeFromKey(lockoutKey: string): string {
+  const idx = lockoutKey.indexOf("|ip:");
+  return idx >= 0 ? lockoutKey.slice(0, idx) : lockoutKey;
 }
 
 /**
@@ -300,28 +302,10 @@ async function trySupabaseRpc<T>(
   }
 }
 
-/**
- * Checks whether an account (normalized email) is currently under an active temporary lockout.
- * Automatically treats expired lockouts as unlocked (never permanent).
- */
-export async function checkAccountLockout(params: {
-  email: string;
-  nowMs?: number;
-}): Promise<AccountLockoutState> {
-  const emailNormalized = normalizeEmailForSecurity(params.email);
-  const nowMs = params.nowMs ?? Date.now();
-  if (!emailNormalized) {
-    return {
-      isLocked: false,
-      newlyLocked: false,
-      failedAttempts: 0,
-      lockoutLevel: 0,
-      lockedUntil: null,
-      remainingSeconds: 0,
-      backend: "memory",
-    };
-  }
-
+async function checkLockoutByKey(
+  lockoutKey: string,
+  nowMs: number,
+): Promise<AccountLockoutState> {
   // 1. Primary: Atomic Supabase PostgreSQL RPC
   const rpc = await trySupabaseRpc<
     Array<{
@@ -332,7 +316,7 @@ export async function checkAccountLockout(params: {
       remaining_seconds: number;
     }>
   >("check_account_lockout", {
-    p_email: emailNormalized,
+    p_email: lockoutKey,
     p_now: new Date(nowMs).toISOString(),
   });
   if (rpc.ok) {
@@ -353,7 +337,7 @@ export async function checkAccountLockout(params: {
   // 2. Distributed Fallback: Upstash Redis
   const upstash = resolveUpstashConfig();
   if (upstash) {
-    const key = buildRedisLockoutKey(emailNormalized);
+    const key = buildRedisLockoutKey(lockoutKey);
     const pipe = await upstashPipeline(upstash, [
       ["HMGET", key, "attempts", "level", "lockedUntil", "lastFailed"],
     ]);
@@ -388,8 +372,8 @@ export async function checkAccountLockout(params: {
   }
 
   // 3. In-memory serialized fallback
-  return withAccountMutex(emailNormalized, async () => {
-    const rec = memoryLockouts.get(emailNormalized);
+  return withAccountMutex(lockoutKey, async () => {
+    const rec = memoryLockouts.get(lockoutKey);
     if (!rec) {
       return {
         isLocked: false,
@@ -426,9 +410,239 @@ export async function checkAccountLockout(params: {
 }
 
 /**
- * Atomically records a consecutive failed login attempt for an account.
- * After 5 consecutive failures, locks the account progressively: 15m -> 30m -> 1h.
- * Concurrency-safe across simultaneous requests.
+ * Checks whether an account (normalized email + optional client IP) is currently under an active
+ * temporary lockout. Enforces both per-(account, IP) lockouts and the slower global account cap.
+ * Automatically treats expired lockouts as unlocked (never permanent).
+ */
+export async function checkAccountLockout(params: {
+  email: string;
+  ip?: string | null;
+  nowMs?: number;
+}): Promise<AccountLockoutState> {
+  const emailNormalized = normalizeEmailForSecurity(params.email);
+  const nowMs = params.nowMs ?? Date.now();
+  if (!emailNormalized) {
+    return {
+      isLocked: false,
+      newlyLocked: false,
+      failedAttempts: 0,
+      lockoutLevel: 0,
+      lockedUntil: null,
+      remainingSeconds: 0,
+      backend: "memory",
+    };
+  }
+
+  const ipScopedKey = buildAccountIpLockoutKey(emailNormalized, params.ip);
+  if (!ipScopedKey) {
+    return checkLockoutByKey(emailNormalized, nowMs);
+  }
+
+  const [globalState, scopedState] = await Promise.all([
+    checkLockoutByKey(emailNormalized, nowMs),
+    checkLockoutByKey(ipScopedKey, nowMs),
+  ]);
+
+  if (globalState.isLocked && scopedState.isLocked) {
+    return scopedState.remainingSeconds >= globalState.remainingSeconds ? scopedState : globalState;
+  }
+  if (globalState.isLocked) return globalState;
+  if (scopedState.isLocked) return scopedState;
+  return scopedState;
+}
+
+async function recordFailedAttemptByKey(params: {
+  lockoutKey: string;
+  userId?: string | null;
+  ipHint: string;
+  userAgent: string;
+  nowMs: number;
+  maxAttempts: number;
+  baseLockoutSeconds: number;
+}): Promise<AccountLockoutState> {
+  const { lockoutKey, userId, ipHint, userAgent, nowMs, maxAttempts, baseLockoutSeconds } = params;
+  let state: AccountLockoutState | null = null;
+
+  // 1. Primary: Atomic Supabase PostgreSQL row-locked RPC
+  const rpc = await trySupabaseRpc<
+    Array<{
+      is_locked: boolean;
+      newly_locked: boolean;
+      failed_attempts: number;
+      lockout_level: number;
+      locked_until: string | null;
+      remaining_seconds: number;
+    }>
+  >("record_failed_login_attempt", {
+    p_email: lockoutKey,
+    p_user_id: userId ?? null,
+    p_ip_hint: ipHint,
+    p_user_agent: userAgent,
+    p_now: new Date(nowMs).toISOString(),
+    p_max_attempts: maxAttempts,
+    p_base_lockout_seconds: baseLockoutSeconds,
+  });
+
+  if (rpc.ok) {
+    const row = Array.isArray(rpc.data) ? rpc.data[0] : undefined;
+    if (row) {
+      state = {
+        isLocked: Boolean(row.is_locked),
+        newlyLocked: Boolean(row.newly_locked),
+        failedAttempts: Number(row.failed_attempts ?? 0),
+        lockoutLevel: Number(row.lockout_level ?? 0),
+        lockedUntil: row.locked_until ?? null,
+        remainingSeconds: Math.max(0, Number(row.remaining_seconds ?? 0)),
+        backend: "supabase_rpc",
+      };
+    }
+  }
+
+  // 2. Distributed Fallback: Atomic Upstash Redis Lua script
+  if (!state) {
+    const upstash = resolveUpstashConfig();
+    if (upstash) {
+      const key = buildRedisLockoutKey(lockoutKey);
+      const evalPipe = await upstashPipeline(upstash, [
+        [
+          "EVAL",
+          ATOMIC_REDIS_RECORD_FAILURE_LUA,
+          1,
+          key,
+          nowMs,
+          maxAttempts,
+          baseLockoutSeconds * 1000,
+          HISTORY_DECAY_MS,
+        ],
+      ]);
+      const raw = evalPipe?.[0]?.result;
+      if (Array.isArray(raw) && raw.length === 5) {
+        const isLocked = Number(raw[0]) === 1;
+        const newlyLocked = Number(raw[1]) === 1;
+        const failedAttempts = Number(raw[2] ?? 0);
+        const lockoutLevel = Number(raw[3] ?? 0);
+        const lockedUntilMs = Number(raw[4] ?? 0);
+        state = {
+          isLocked,
+          newlyLocked,
+          failedAttempts,
+          lockoutLevel,
+          lockedUntil: lockedUntilMs > 0 ? new Date(lockedUntilMs).toISOString() : null,
+          remainingSeconds:
+            isLocked && lockedUntilMs > nowMs
+              ? Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000))
+              : 0,
+          backend: "upstash",
+        };
+      }
+    }
+  }
+
+  // 3. Atomic in-memory serialized mutex fallback
+  if (!state) {
+    state = await withAccountMutex(lockoutKey, async () => {
+      pruneMemoryLockouts(nowMs);
+      let rec = memoryLockouts.get(lockoutKey);
+      if (!rec) {
+        rec = {
+          emailNormalized: lockoutKey,
+          userId: userId ?? null,
+          failedAttempts: 0,
+          lockoutLevel: 0,
+          lockedUntilMs: null,
+          lastFailedAtMs: null,
+          lastLockedAtMs: null,
+          lastIpHint: ipHint,
+          lastUserAgent: userAgent,
+          updatedAtMs: nowMs,
+        };
+        memoryLockouts.set(lockoutKey, rec);
+      }
+
+      if (rec.lockedUntilMs && rec.lockedUntilMs > nowMs) {
+        rec.userId = userId ?? rec.userId;
+        rec.lastFailedAtMs = nowMs;
+        rec.lastIpHint = ipHint;
+        rec.lastUserAgent = userAgent;
+        rec.updatedAtMs = nowMs;
+        return {
+          isLocked: true,
+          newlyLocked: false,
+          failedAttempts: rec.failedAttempts,
+          lockoutLevel: rec.lockoutLevel,
+          lockedUntil: new Date(rec.lockedUntilMs).toISOString(),
+          remainingSeconds: Math.max(1, Math.ceil((rec.lockedUntilMs - nowMs) / 1000)),
+          backend: "memory" as const,
+        };
+      }
+
+      if (rec.lastFailedAtMs !== null && nowMs - rec.lastFailedAtMs > HISTORY_DECAY_MS) {
+        rec.failedAttempts = 0;
+        rec.lockoutLevel = 0;
+        rec.lockedUntilMs = null;
+      } else if (rec.lockedUntilMs !== null && rec.lockedUntilMs <= nowMs) {
+        rec.failedAttempts = 0;
+        rec.lockedUntilMs = null;
+      }
+
+      rec.failedAttempts += 1;
+      let newlyLocked = false;
+      if (rec.failedAttempts >= maxAttempts) {
+        rec.lockoutLevel = Math.min(rec.lockoutLevel + 1, 3);
+        const durationSeconds = computeProgressiveLockoutSeconds(
+          rec.lockoutLevel,
+          baseLockoutSeconds,
+        );
+        rec.lockedUntilMs = nowMs + durationSeconds * 1000;
+        rec.lastLockedAtMs = nowMs;
+        newlyLocked = true;
+      }
+
+      rec.userId = userId ?? rec.userId;
+      rec.lastFailedAtMs = nowMs;
+      rec.lastIpHint = ipHint;
+      rec.lastUserAgent = userAgent;
+      rec.updatedAtMs = nowMs;
+
+      const isLocked = Boolean(rec.lockedUntilMs && rec.lockedUntilMs > nowMs);
+      return {
+        isLocked,
+        newlyLocked,
+        failedAttempts: rec.failedAttempts,
+        lockoutLevel: rec.lockoutLevel,
+        lockedUntil: rec.lockedUntilMs ? new Date(rec.lockedUntilMs).toISOString() : null,
+        remainingSeconds:
+          isLocked && rec.lockedUntilMs
+            ? Math.max(1, Math.ceil((rec.lockedUntilMs - nowMs) / 1000))
+            : 0,
+        backend: "memory" as const,
+      };
+    });
+  } else {
+    memoryLockouts.set(lockoutKey, {
+      emailNormalized: lockoutKey,
+      userId: userId ?? null,
+      failedAttempts: state.failedAttempts,
+      lockoutLevel: state.lockoutLevel,
+      lockedUntilMs: state.lockedUntil ? Date.parse(state.lockedUntil) : null,
+      lastFailedAtMs: nowMs,
+      lastLockedAtMs: state.newlyLocked
+        ? nowMs
+        : (memoryLockouts.get(lockoutKey)?.lastLockedAtMs ?? null),
+      lastIpHint: ipHint,
+      lastUserAgent: userAgent,
+      updatedAtMs: nowMs,
+    });
+  }
+
+  return state;
+}
+
+/**
+ * Atomically records a consecutive failed login attempt.
+ * Locks per (account + IP) after 5 consecutive failures so one attacker IP cannot lock out the
+ * legitimate user, while also enforcing a slower global per-account cap (25 failures) to stop
+ * distributed brute-force attacks.
  */
 export async function recordFailedLoginAttempt(params: {
   email: string;
@@ -480,177 +694,48 @@ export async function recordFailedLoginAttempt(params: {
     });
   }
 
-  let state: AccountLockoutState | null = null;
+  const ipScopedKey = buildAccountIpLockoutKey(emailNormalized, rawIp);
+  let state: AccountLockoutState;
+  let lockoutScope: "ip_and_account" | "global_account" = "global_account";
 
-  // 1. Primary: Atomic Supabase PostgreSQL row-locked RPC
-  const rpc = await trySupabaseRpc<
-    Array<{
-      is_locked: boolean;
-      newly_locked: boolean;
-      failed_attempts: number;
-      lockout_level: number;
-      locked_until: string | null;
-      remaining_seconds: number;
-    }>
-  >("record_failed_login_attempt", {
-    p_email: emailNormalized,
-    p_user_id: params.userId ?? null,
-    p_ip_hint: ipHint,
-    p_user_agent: userAgent,
-    p_now: new Date(nowMs).toISOString(),
-    p_max_attempts: maxAttempts,
-    p_base_lockout_seconds: baseLockoutSeconds,
-  });
+  if (ipScopedKey) {
+    const [scopedState, globalState] = await Promise.all([
+      recordFailedAttemptByKey({
+        lockoutKey: ipScopedKey,
+        userId: params.userId ?? null,
+        ipHint,
+        userAgent,
+        nowMs,
+        maxAttempts,
+        baseLockoutSeconds,
+      }),
+      recordFailedAttemptByKey({
+        lockoutKey: emailNormalized,
+        userId: params.userId ?? null,
+        ipHint,
+        userAgent,
+        nowMs,
+        maxAttempts: GLOBAL_MAX_CONSECUTIVE_FAILED_LOGINS,
+        baseLockoutSeconds,
+      }),
+    ]);
 
-  if (rpc.ok) {
-    const row = Array.isArray(rpc.data) ? rpc.data[0] : undefined;
-    if (row) {
-      state = {
-        isLocked: Boolean(row.is_locked),
-        newlyLocked: Boolean(row.newly_locked),
-        failedAttempts: Number(row.failed_attempts ?? 0),
-        lockoutLevel: Number(row.lockout_level ?? 0),
-        lockedUntil: row.locked_until ?? null,
-        remainingSeconds: Math.max(0, Number(row.remaining_seconds ?? 0)),
-        backend: "supabase_rpc",
-      };
+    if (globalState.isLocked && (!scopedState.isLocked || globalState.remainingSeconds > scopedState.remainingSeconds)) {
+      state = globalState;
+      lockoutScope = "global_account";
+    } else {
+      state = scopedState;
+      lockoutScope = "ip_and_account";
     }
-  }
-
-  // 2. Distributed Fallback: Atomic Upstash Redis Lua script
-  if (!state) {
-    const upstash = resolveUpstashConfig();
-    if (upstash) {
-      const key = buildRedisLockoutKey(emailNormalized);
-      const evalPipe = await upstashPipeline(upstash, [
-        [
-          "EVAL",
-          ATOMIC_REDIS_RECORD_FAILURE_LUA,
-          1,
-          key,
-          nowMs,
-          maxAttempts,
-          baseLockoutSeconds * 1000,
-          HISTORY_DECAY_MS,
-        ],
-      ]);
-      const raw = evalPipe?.[0]?.result;
-      if (Array.isArray(raw) && raw.length === 5) {
-        const isLocked = Number(raw[0]) === 1;
-        const newlyLocked = Number(raw[1]) === 1;
-        const failedAttempts = Number(raw[2] ?? 0);
-        const lockoutLevel = Number(raw[3] ?? 0);
-        const lockedUntilMs = Number(raw[4] ?? 0);
-        state = {
-          isLocked,
-          newlyLocked,
-          failedAttempts,
-          lockoutLevel,
-          lockedUntil: lockedUntilMs > 0 ? new Date(lockedUntilMs).toISOString() : null,
-          remainingSeconds:
-            isLocked && lockedUntilMs > nowMs
-              ? Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 1000))
-              : 0,
-          backend: "upstash",
-        };
-      }
-    }
-  }
-
-  // 3. Atomic in-memory serialized mutex fallback
-  if (!state) {
-    state = await withAccountMutex(emailNormalized, async () => {
-      pruneMemoryLockouts(nowMs);
-      let rec = memoryLockouts.get(emailNormalized);
-      if (!rec) {
-        rec = {
-          emailNormalized,
-          userId: params.userId ?? null,
-          failedAttempts: 0,
-          lockoutLevel: 0,
-          lockedUntilMs: null,
-          lastFailedAtMs: null,
-          lastLockedAtMs: null,
-          lastIpHint: ipHint,
-          lastUserAgent: userAgent,
-          updatedAtMs: nowMs,
-        };
-        memoryLockouts.set(emailNormalized, rec);
-      }
-
-      if (rec.lockedUntilMs && rec.lockedUntilMs > nowMs) {
-        rec.userId = params.userId ?? rec.userId;
-        rec.lastFailedAtMs = nowMs;
-        rec.lastIpHint = ipHint;
-        rec.lastUserAgent = userAgent;
-        rec.updatedAtMs = nowMs;
-        return {
-          isLocked: true,
-          newlyLocked: false,
-          failedAttempts: rec.failedAttempts,
-          lockoutLevel: rec.lockoutLevel,
-          lockedUntil: new Date(rec.lockedUntilMs).toISOString(),
-          remainingSeconds: Math.max(1, Math.ceil((rec.lockedUntilMs - nowMs) / 1000)),
-          backend: "memory" as const,
-        };
-      }
-
-      if (rec.lastFailedAtMs !== null && nowMs - rec.lastFailedAtMs > HISTORY_DECAY_MS) {
-        rec.failedAttempts = 0;
-        rec.lockoutLevel = 0;
-        rec.lockedUntilMs = null;
-      } else if (rec.lockedUntilMs !== null && rec.lockedUntilMs <= nowMs) {
-        // Previous lockout expired within 24h: reset consecutive attempt count, retain escalation tier
-        rec.failedAttempts = 0;
-        rec.lockedUntilMs = null;
-      }
-
-      rec.failedAttempts += 1;
-      let newlyLocked = false;
-      if (rec.failedAttempts >= maxAttempts) {
-        rec.lockoutLevel = Math.min(rec.lockoutLevel + 1, 3);
-        const durationSeconds = computeProgressiveLockoutSeconds(
-          rec.lockoutLevel,
-          baseLockoutSeconds,
-        );
-        rec.lockedUntilMs = nowMs + durationSeconds * 1000;
-        rec.lastLockedAtMs = nowMs;
-        newlyLocked = true;
-      }
-
-      rec.userId = params.userId ?? rec.userId;
-      rec.lastFailedAtMs = nowMs;
-      rec.lastIpHint = ipHint;
-      rec.lastUserAgent = userAgent;
-      rec.updatedAtMs = nowMs;
-
-      const isLocked = Boolean(rec.lockedUntilMs && rec.lockedUntilMs > nowMs);
-      return {
-        isLocked,
-        newlyLocked,
-        failedAttempts: rec.failedAttempts,
-        lockoutLevel: rec.lockoutLevel,
-        lockedUntil: rec.lockedUntilMs ? new Date(rec.lockedUntilMs).toISOString() : null,
-        remainingSeconds:
-          isLocked && rec.lockedUntilMs
-            ? Math.max(1, Math.ceil((rec.lockedUntilMs - nowMs) / 1000))
-            : 0,
-        backend: "memory" as const,
-      };
-    });
   } else {
-    // Mirror into memory cache so admin dashboard fallback stays consistent in dev
-    memoryLockouts.set(emailNormalized, {
-      emailNormalized,
+    state = await recordFailedAttemptByKey({
+      lockoutKey: emailNormalized,
       userId: params.userId ?? null,
-      failedAttempts: state.failedAttempts,
-      lockoutLevel: state.lockoutLevel,
-      lockedUntilMs: state.lockedUntil ? Date.parse(state.lockedUntil) : null,
-      lastFailedAtMs: nowMs,
-      lastLockedAtMs: state.newlyLocked ? nowMs : (memoryLockouts.get(emailNormalized)?.lastLockedAtMs ?? null),
-      lastIpHint: ipHint,
-      lastUserAgent: userAgent,
-      updatedAtMs: nowMs,
+      ipHint,
+      userAgent,
+      nowMs,
+      maxAttempts,
+      baseLockoutSeconds,
     });
   }
 
@@ -680,6 +765,7 @@ export async function recordFailedLoginAttempt(params: {
       remainingSeconds: state.remainingSeconds,
       newlyLocked: state.newlyLocked,
       isAdminTarget: isAdmin,
+      lockoutScope,
     },
   });
 
@@ -690,30 +776,38 @@ export async function recordFailedLoginAttempt(params: {
   return state;
 }
 
-/**
- * Atomically resets an account's failed-attempt counter and lockout state after a successful login
- * or an explicit admin unlock.
- */
-export async function resetAccountLockout(params: {
-  email: string;
-  userId?: string | null;
-}): Promise<void> {
-  const emailNormalized = normalizeEmailForSecurity(params.email);
-  if (!emailNormalized) return;
-
+async function resetLockoutByKey(lockoutKey: string, userId?: string | null): Promise<void> {
   await trySupabaseRpc("reset_account_lockout", {
-    p_email: emailNormalized,
-    p_user_id: params.userId ?? null,
+    p_email: lockoutKey,
+    p_user_id: userId ?? null,
   });
 
   const upstash = resolveUpstashConfig();
   if (upstash) {
-    await upstashPipeline(upstash, [["DEL", buildRedisLockoutKey(emailNormalized)]]).catch(() => {});
+    await upstashPipeline(upstash, [["DEL", buildRedisLockoutKey(lockoutKey)]]).catch(() => {});
   }
 
-  await withAccountMutex(emailNormalized, async () => {
-    memoryLockouts.delete(emailNormalized);
+  await withAccountMutex(lockoutKey, async () => {
+    memoryLockouts.delete(lockoutKey);
   });
+}
+
+/**
+ * Atomically resets an account's failed-attempt counter and lockout state after a successful login
+ * or an explicit admin unlock. When an IP is provided, resets both the (account + IP) key and the
+ * global account counter.
+ */
+export async function resetAccountLockout(params: {
+  email: string;
+  userId?: string | null;
+  ip?: string | null;
+}): Promise<void> {
+  const emailNormalized = normalizeEmailForSecurity(params.email);
+  if (!emailNormalized) return;
+
+  const ipScopedKey = buildAccountIpLockoutKey(emailNormalized, params.ip);
+  const keys = ipScopedKey ? [emailNormalized, ipScopedKey] : [emailNormalized];
+  await Promise.all(keys.map((key) => resetLockoutByKey(key, params.userId ?? null)));
 }
 
 /**
@@ -794,7 +888,7 @@ export async function lookupUserSecurityMetaByEmail(
         const { data: profile } = await supabaseAdmin
           .from("profiles")
           .select("id")
-          .ilike("email", emailNormalized)
+          .eq("email", emailNormalized)
           .limit(1)
           .maybeSingle();
 
@@ -1172,7 +1266,7 @@ export async function listAccountLockoutsForAdmin(
           const isCurrentlyLocked = untilMs > nowMs;
           return {
             emailNormalized: row.email_normalized,
-            identifierHint: maskIdentifierForLog(row.email_normalized) ?? "***",
+            identifierHint: maskIdentifierForLog(stripIpScopeFromKey(row.email_normalized)) ?? "***",
             userId: row.user_id ?? null,
             failedAttempts: Number(row.failed_attempts ?? 0),
             lockoutLevel: Number(row.lockout_level ?? 0),
@@ -1198,7 +1292,7 @@ export async function listAccountLockoutsForAdmin(
       const isCurrentlyLocked = Boolean(rec.lockedUntilMs && rec.lockedUntilMs > nowMs);
       return {
         emailNormalized: rec.emailNormalized,
-        identifierHint: maskIdentifierForLog(rec.emailNormalized) ?? "***",
+        identifierHint: maskIdentifierForLog(stripIpScopeFromKey(rec.emailNormalized)) ?? "***",
         userId: rec.userId,
         failedAttempts: rec.failedAttempts,
         lockoutLevel: rec.lockoutLevel,

@@ -9,6 +9,7 @@ import {
 import { resolveServerSupabaseConfig } from "@/lib/supabase-url.server";
 
 function isLocalMode() {
+  if (process.env["NODE_ENV"] === "production") return false;
   const cfg = resolveServerSupabaseConfig();
   return !cfg.url || !cfg.publishableKey;
 }
@@ -151,10 +152,18 @@ export const Route = createFileRoute("/api/local-db")({
     handlers: {
       POST: async ({ request }) => {
         if (!isLocalMode()) {
-          return new Response(JSON.stringify({ error: "Local DB disabled when Supabase is configured" }), {
-            status: 404,
-            headers: { "content-type": "application/json" },
-          });
+          const isProd = process.env["NODE_ENV"] === "production";
+          return new Response(
+            JSON.stringify({
+              error: isProd
+                ? "Local DB fallback is disabled in production."
+                : "Local DB disabled when Supabase is configured",
+            }),
+            {
+              status: isProd ? 503 : 404,
+              headers: { "content-type": "application/json" },
+            },
+          );
         }
         const body = (await request.json().catch(() => ({}))) as {
           kind?: "query" | "rpc" | "auth";

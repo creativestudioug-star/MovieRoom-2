@@ -154,35 +154,59 @@ async function main() {
     }
   };
 
-  for (const seedFile of [OUT_PATH, SNAPSHOT_PATH]) {
-    if (!fs.existsSync(seedFile)) continue;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(seedFile, "utf8"));
-      if (Array.isArray(parsed.movies)) parsed.movies.forEach(ingestMovie);
-      if (Array.isArray(parsed.series)) parsed.series.forEach(ingestSeries);
-      for (const k of [
-        "featured",
-        "latestUploads",
-        "popularMovies",
-        "actionMovies",
-        "sciFiMovies",
-        "romanceDrama",
-        "horrorThriller",
-        "vjTranslated",
-      ]) {
-        for (const m of parsed[k] || []) ingestMovie(m);
-      }
-      for (const s of parsed.popularSeries || []) ingestSeries(s);
-    } catch {
-      // ignore invalid seed
+  const fetchPagedList = async (basePath, key) => {
+    const collected = [];
+    const pageLimit = 200;
+    let succeeded = false;
+    for (let page = 1; page <= 50; page++) {
+      const offset = (page - 1) * pageLimit;
+      const res = await fetchJson(`${basePath}?limit=${pageLimit}&offset=${offset}&page=${page}`);
+      const batch = Array.isArray(res?.[key]) ? res[key] : Array.isArray(res?.data) ? res.data : [];
+      if (res && typeof res === "object") succeeded = true;
+      if (batch.length === 0) break;
+      collected.push(...batch);
+      const hasMore = res?.hasMore === true || (typeof res?.total === "number" ? collected.length < res.total : batch.length >= pageLimit);
+      if (!hasMore) break;
     }
-  }
+    return { items: collected, succeeded };
+  };
 
   const [dashboard, moviesApi, seriesApi] = await Promise.all([
     fetchJson("/api/dashboard"),
-    fetchJson("/api/movies?limit=1000"),
-    fetchJson("/api/series?limit=1000"),
+    fetchPagedList("/api/movies", "movies"),
+    fetchPagedList("/api/series", "series"),
   ]);
+
+  const liveFetchSucceeded = Boolean(
+    (dashboard && typeof dashboard === "object") || moviesApi.succeeded || seriesApi.succeeded,
+  );
+
+  // Only fall back to existing seed files if every live upstream request failed
+  if (!liveFetchSucceeded) {
+    for (const seedFile of [OUT_PATH, SNAPSHOT_PATH]) {
+      if (!fs.existsSync(seedFile)) continue;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(seedFile, "utf8"));
+        if (Array.isArray(parsed.movies)) parsed.movies.forEach(ingestMovie);
+        if (Array.isArray(parsed.series)) parsed.series.forEach(ingestSeries);
+        for (const k of [
+          "featured",
+          "latestUploads",
+          "popularMovies",
+          "actionMovies",
+          "sciFiMovies",
+          "romanceDrama",
+          "horrorThriller",
+          "vjTranslated",
+        ]) {
+          for (const m of parsed[k] || []) ingestMovie(m);
+        }
+        for (const s of parsed.popularSeries || []) ingestSeries(s);
+      } catch {
+        // ignore invalid seed
+      }
+    }
+  }
 
   if (dashboard && typeof dashboard === "object") {
     for (const k of [
@@ -199,8 +223,8 @@ async function main() {
     }
     for (const s of dashboard.popularSeries || []) ingestSeries(s);
   }
-  for (const m of moviesApi?.movies || []) ingestMovie(m);
-  for (const s of seriesApi?.series || []) ingestSeries(s);
+  for (const m of moviesApi.items) ingestMovie(m);
+  for (const s of seriesApi.items) ingestSeries(s);
 
   // High-yield prefix & keyword list designed to bypass SoftWatch's ~8 series / ~136 movie cap in ~40s
   const highYieldQueries = Array.from(

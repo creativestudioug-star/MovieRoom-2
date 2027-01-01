@@ -922,19 +922,19 @@ describe("munowatch parsers & validators", () => {
     }
   });
 
-  it("enforces deterministic MUNOWATCH_TICKET_SECRET validation, detailed ticket reasons, and never treats MUNOWATCH_TICKET_SECRET as an outbound API key", () => {
+  it("enforces deterministic ticket signing validation, detailed ticket reasons, and never treats signing secrets as an outbound API key", () => {
     const prevKey = process.env["MUNOWATCH_API_KEY"];
-    const prevTicketSecret = process.env["MUNOWATCH_TICKET_SECRET"];
+    const prevServiceKey = process.env["SUPABASE_SERVICE_ROLE_KEY"];
     try {
       delete process.env["MUNOWATCH_API_KEY"];
-      process.env["MUNOWATCH_TICKET_SECRET"] = "super-strong-vercel-ticket-secret-2026";
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] = "super-strong-service-role-key-2026";
 
-      // MUNOWATCH_TICKET_SECRET must NEVER be picked up as an outbound MunoWatch API key
+      // SUPABASE_SERVICE_ROLE_KEY must NEVER be picked up as an outbound MunoWatch API key
       expect(munowatchApiKey()).toBeNull();
 
       const status = getMunowatchTicketSecretStatus();
       expect(status.configuredExplicitly).toBe(true);
-      expect(status.source).toBe("MUNOWATCH_TICKET_SECRET");
+      expect(status.source).toBe("SUPABASE_SERVICE_ROLE_KEY");
       expect(status.deterministic).toBe(true);
 
       const ticket = signMunowatchTicket({
@@ -957,7 +957,7 @@ describe("munowatch parsers & validators", () => {
       }
 
       // Changing secret simulates mismatched serverless containers -> explicit invalid_signature
-      process.env["MUNOWATCH_TICKET_SECRET"] = "different-secret-on-other-container";
+      process.env["SUPABASE_SERVICE_ROLE_KEY"] = "different-secret-on-other-container";
       expect(verifyMunowatchTicketDetailed(ticket)).toEqual({
         ok: false,
         reason: "invalid_signature",
@@ -983,8 +983,8 @@ describe("munowatch parsers & validators", () => {
     } finally {
       if (prevKey === undefined) delete process.env["MUNOWATCH_API_KEY"];
       else process.env["MUNOWATCH_API_KEY"] = prevKey;
-      if (prevTicketSecret === undefined) delete process.env["MUNOWATCH_TICKET_SECRET"];
-      else process.env["MUNOWATCH_TICKET_SECRET"] = prevTicketSecret;
+      if (prevServiceKey === undefined) delete process.env["SUPABASE_SERVICE_ROLE_KEY"];
+      else process.env["SUPABASE_SERVICE_ROLE_KEY"] = prevServiceKey;
     }
   });
 

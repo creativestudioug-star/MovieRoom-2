@@ -144,64 +144,235 @@ function invalidateBillingCaches(userId: string): void {
  * applied discount promo as used, triggers referral rewards, and invalidates user/admin caches.
  * Safe to call repeatedly — if a subscription already exists for `payment.id`, it does nothing.
  */
+const localUserSubLocks = new Map<string, Promise<unknown>>();
+async function withLocalUserSubLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = localUserSubLocks.get(userId) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  localUserSubLocks.set(userId, next);
+  try {
+    return await next;
+  } finally {
+    if (localUserSubLocks.get(userId) === next) {
+      localUserSubLocks.delete(userId);
+    }
+  }
+}
+
+function isNonPromotionalSubscriptionRow(row: {
+  payment_id?: string | null;
+  subscription_type?: string | null;
+  subscription_status?: string | null;
+  promo_code_id?: string | null;
+  payment_reference?: string | null;
+}): boolean {
+  if (row.subscription_status === "revoked" || row.subscription_status === "expired") {
+    return false;
+  }
+  if (row.payment_id) return true;
+  if (row.subscription_type === "promotional") return false;
+  if (row.promo_code_id) return false;
+  if (row.payment_reference && row.payment_reference.startsWith("PROMO:")) return false;
+  return true;
+}
+
+async function releasePaymentPromoReservationIfAny(payment: { id: string; raw?: unknown }): Promise<void> {
+  const rawMeta = payment.raw as Record<string, unknown> | null;
+  const redemptionId =
+    rawMeta && typeof rawMeta["appliedPromoRedemptionId"] === "string"
+      ? rawMeta["appliedPromoRedemptionId"]
+      : null;
+  if (!redemptionId) return;
+  try {
+    const { releaseReservedDiscountPromoServer } = await import("./promo.server");
+    await releaseReservedDiscountPromoServer(redemptionId, payment.id);
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function insertStackedSubscriptionAtomic(params: {
+  userId: string;
+  planId: string | null;
+  paymentId: string | null;
+  planName: string;
+  priceUgx: number;
+  durationDays: number;
+}): Promise<{ created: boolean; subscriptionId: string | null; startsAt: string; expiresAt: string }> {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const days = Math.max(1, params.durationDays);
+
+  // Primary path: atomic Postgres function with per-user advisory lock
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: rpcData, error: rpcErr } = await (supabaseAdmin as any).rpc(
+      "activate_subscription_for_user",
+      {
+        p_user_id: params.userId,
+        p_plan_id: params.planId,
+        p_payment_id: params.paymentId,
+        p_plan_name: params.planName,
+        p_price_ugx: params.priceUgx,
+        p_duration_days: days,
+      },
+    );
+    if (!rpcErr && Array.isArray(rpcData) && rpcData[0]?.subscription_id) {
+      const row = rpcData[0] as {
+        subscription_id: string;
+        created?: boolean;
+        starts_at: string;
+        expires_at: string;
+      };
+      return {
+        created: Boolean(row.created),
+        subscriptionId: row.subscription_id,
+        startsAt: row.starts_at,
+        expiresAt: row.expires_at,
+      };
+    }
+    if (rpcErr && rpcErr.code && rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+      throw rpcErr;
+    }
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code && code !== "42883" && code !== "PGRST202") {
+      throw err;
+    }
+  }
+
+  // Fallback for unmigrated/in-memory DB: serialize per user within the process and count manual grants
+  return withLocalUserSubLock(params.userId, async () => {
+    if (params.paymentId) {
+      const { data: alreadyLinked } = await supabaseAdmin
+        .from("subscriptions")
+        .select("id, starts_at, expires_at")
+        .eq("payment_id", params.paymentId)
+        .maybeSingle();
+      if (alreadyLinked?.id) {
+        return {
+          created: false,
+          subscriptionId: alreadyLinked.id,
+          startsAt: alreadyLinked.starts_at,
+          expiresAt: alreadyLinked.expires_at,
+        };
+      }
+    }
+
+    let existingSubs: Array<{
+      expires_at: string;
+      payment_id?: string | null;
+      subscription_type?: string | null;
+      subscription_status?: string | null;
+      promo_code_id?: string | null;
+      payment_reference?: string | null;
+    }> = [];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const extRes = await (supabaseAdmin as any)
+      .from("subscriptions")
+      .select("expires_at, payment_id, subscription_type, subscription_status, promo_code_id, payment_reference")
+      .eq("user_id", params.userId)
+      .order("expires_at", { ascending: false })
+      .limit(20);
+    if (!extRes.error && Array.isArray(extRes.data)) {
+      existingSubs = extRes.data;
+    } else {
+      const baseRes = await supabaseAdmin
+        .from("subscriptions")
+        .select("expires_at, payment_id")
+        .eq("user_id", params.userId)
+        .order("expires_at", { ascending: false })
+        .limit(20);
+      existingSubs = (baseRes.data ?? []) as typeof existingSubs;
+    }
+
+    const latestStackable =
+      existingSubs.find((s) => isNonPromotionalSubscriptionRow(s)) ?? null;
+    const { startsAt, expiresAt } = computeSubscriptionPeriod(
+      latestStackable ? new Date(latestStackable.expires_at) : null,
+      new Date(),
+      days,
+    );
+
+    const { data: insertedSub, error: subError } = await supabaseAdmin
+      .from("subscriptions")
+      .insert({
+        user_id: params.userId,
+        plan_id: (params.planId ?? null) as string,
+        payment_id: params.paymentId,
+        plan_name: params.planName,
+        price_ugx: params.priceUgx,
+        duration_days: days,
+        starts_at: startsAt.toISOString(),
+        expires_at: expiresAt.toISOString(),
+      })
+      .select("id")
+      .maybeSingle();
+
+    if (subError) {
+      if (subError.code === "23505") {
+        return {
+          created: false,
+          subscriptionId: null,
+          startsAt: startsAt.toISOString(),
+          expiresAt: expiresAt.toISOString(),
+        };
+      }
+      throw subError;
+    }
+
+    return {
+      created: Boolean(insertedSub?.id),
+      subscriptionId: insertedSub?.id ?? null,
+      startsAt: startsAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+    };
+  });
+}
+
 export async function ensureSubscriptionForConfirmedPayment(
   payment: PaymentWithPlan,
 ): Promise<{ created: boolean; subscriptionId: string | null }> {
-  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-
-  // 1. Check if this payment already has a linked subscription (idempotency guard)
-  const { data: alreadyLinked } = await supabaseAdmin
-    .from("subscriptions")
-    .select("id")
-    .eq("payment_id", payment.id)
-    .maybeSingle();
-
-  if (alreadyLinked?.id) {
-    return { created: false, subscriptionId: alreadyLinked.id };
-  }
-
-  // 2. Stack only onto prior paid subscriptions so promotional access never shifts paid dates
-  const { data: existingSubs } = await supabaseAdmin
-    .from("subscriptions")
-    .select("expires_at, payment_id")
-    .eq("user_id", payment.user_id)
-    .order("expires_at", { ascending: false })
-    .limit(10);
-
-  const latestPaid = (existingSubs ?? []).find((s) => Boolean(s.payment_id)) ?? null;
   const planRow = payment.subscription_plans;
   const days = Math.max(1, Number(planRow?.duration_days ?? 30));
-  const { startsAt, expiresAt } = computeSubscriptionPeriod(
-    latestPaid ? new Date(latestPaid.expires_at) : null,
-    new Date(),
-    days,
-  );
 
-  const { data: insertedSub, error: subError } = await supabaseAdmin
-    .from("subscriptions")
-    .insert({
-      user_id: payment.user_id,
-      plan_id: payment.plan_id,
-      payment_id: payment.id,
-      plan_name: planRow?.name ?? "",
-      price_ugx: payment.amount_ugx,
-      duration_days: days,
-      starts_at: startsAt.toISOString(),
-      expires_at: expiresAt.toISOString(),
-    })
-    .select("id")
-    .maybeSingle();
-
-  if (subError) {
-    if (subError.code === "23505") {
-      // Unique constraint conflict means another concurrent worker already inserted it
-      return { created: false, subscriptionId: null };
-    }
+  let stacked: { created: boolean; subscriptionId: string | null };
+  try {
+    stacked = await insertStackedSubscriptionAtomic({
+      userId: payment.user_id,
+      planId: payment.plan_id,
+      paymentId: payment.id,
+      planName: planRow?.name ?? "",
+      priceUgx: payment.amount_ugx,
+      durationDays: days,
+    });
+  } catch (subError) {
     console.error("[MarzPay] Failed to activate subscription after confirmed payment", {
       paymentId: payment.id,
-      code: subError.code ?? null,
+      code: (subError as { code?: string } | null)?.code ?? null,
     });
     throw new Error("Payment confirmed but subscription activation failed; retrying.");
+  }
+
+  if (!stacked.created) {
+    // Still retry idempotent referral reward issuance in case an earlier call failed
+    if (stacked.subscriptionId) {
+      try {
+        const { processReferralRewardForSubscription } = await import("./referrals.server");
+        await processReferralRewardForSubscription({
+          referredUserId: payment.user_id,
+          subscriptionId: stacked.subscriptionId,
+          paymentId: payment.id,
+          planId: payment.plan_id,
+          planCode: planRow?.code ?? null,
+          paymentStatus: "successful",
+        });
+      } catch (refErr) {
+        console.error("[Referrals] Retryable referral reward error on existing subscription", {
+          paymentId: payment.id,
+          message: refErr instanceof Error ? refErr.message : String(refErr),
+        });
+      }
+    }
+    return { created: false, subscriptionId: stacked.subscriptionId };
   }
 
   invalidateBillingCaches(payment.user_id);
@@ -215,11 +386,13 @@ export async function ensureSubscriptionForConfirmedPayment(
   if (appliedPromoRedemptionId) {
     try {
       const { markDiscountPromoAppliedServer } = await import("./promo.server");
-      await markDiscountPromoAppliedServer(appliedPromoRedemptionId);
+      await markDiscountPromoAppliedServer(appliedPromoRedemptionId, payment.id);
     } catch {
       // Non-fatal
     }
   }
+
+  const insertedSub = stacked.subscriptionId ? { id: stacked.subscriptionId } : null;
 
   // Issue referral reward ONLY after MarzPay confirms payment and subscription is activated
   if (insertedSub?.id) {
@@ -234,7 +407,7 @@ export async function ensureSubscriptionForConfirmedPayment(
         paymentStatus: "successful",
       });
     } catch (refErr) {
-      console.error("[Referrals] Non-fatal referral reward processing error after settlement", {
+      console.error("[Referrals] Retryable referral reward processing error after settlement", {
         paymentId: payment.id,
         message: refErr instanceof Error ? refErr.message : String(refErr),
       });
@@ -454,6 +627,7 @@ export async function settlePaymentDetailed(
         })
         .eq("id", payment.id)
         .eq("status", previousStatus);
+      await releasePaymentPromoReservationIfAny({ id: payment.id, raw: mergedRaw });
       return {
         paymentId: payment.id,
         previousStatus,
@@ -519,6 +693,7 @@ export async function settlePaymentDetailed(
         })
         .eq("id", payment.id)
         .eq("status", previousStatus);
+      await releasePaymentPromoReservationIfAny({ id: payment.id, raw: mergedRaw });
       return {
         paymentId: payment.id,
         previousStatus,
@@ -548,6 +723,7 @@ export async function settlePaymentDetailed(
         })
         .eq("id", payment.id)
         .eq("status", previousStatus);
+      await releasePaymentPromoReservationIfAny({ id: payment.id, raw: mergedRaw });
       return {
         paymentId: payment.id,
         previousStatus,
@@ -604,6 +780,9 @@ export async function settlePaymentDetailed(
   }
 
   if (status !== "successful") {
+    if (status === "failed") {
+      await releasePaymentPromoReservationIfAny({ id: payment.id, raw: mergedRaw });
+    }
     logSecurityEvent({
       event: "payment.verification_failed",
       severity: "warn",
@@ -691,13 +870,14 @@ export async function reconcilePayments(options?: {
     const confirmedIds = confirmedList.map((p) => p.id);
     const { data: linkedSubs } = await supabaseAdmin
       .from("subscriptions")
-      .select("payment_id")
+      .select("id, payment_id")
       .in("payment_id", confirmedIds);
-    const linkedPaymentIds = new Set(
-      (linkedSubs ?? []).map((s) => s.payment_id).filter((id): id is string => Boolean(id)),
-    );
+    const linkedSubByPaymentId = new Map<string, string>();
+    for (const s of linkedSubs ?? []) {
+      if (s.payment_id && s.id) linkedSubByPaymentId.set(s.payment_id, s.id);
+    }
 
-    const missingSubPayments = confirmedList.filter((p) => !linkedPaymentIds.has(p.id));
+    const missingSubPayments = confirmedList.filter((p) => !linkedSubByPaymentId.has(p.id));
     for (const payment of missingSubPayments) {
       try {
         const ensured = await ensureSubscriptionForConfirmedPayment(payment);
@@ -713,6 +893,47 @@ export async function reconcilePayments(options?: {
         }
       } catch {
         summary.errors += 1;
+      }
+    }
+
+    // Also retry missing referral rewards for already-linked confirmed subscriptions
+    const linkedPayments = confirmedList.filter((p) => linkedSubByPaymentId.has(p.id));
+    if (linkedPayments.length > 0) {
+      try {
+        const { processReferralRewardForSubscription } = await import("./referrals.server");
+        const linkedSubIds = linkedPayments
+          .map((p) => linkedSubByPaymentId.get(p.id))
+          .filter((id): id is string => Boolean(id));
+        const { data: existingRewards } = await (
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (supabaseAdmin as any)
+            .from("referral_rewards")
+            .select("subscription_id")
+            .in("subscription_id", linkedSubIds)
+        );
+        const rewardedSubIds = new Set<string>(
+          ((existingRewards ?? []) as Array<{ subscription_id?: string | null }>)
+            .map((r) => r.subscription_id)
+            .filter((id): id is string => Boolean(id)),
+        );
+        for (const payment of linkedPayments) {
+          const subId = linkedSubByPaymentId.get(payment.id);
+          if (!subId || rewardedSubIds.has(subId)) continue;
+          try {
+            await processReferralRewardForSubscription({
+              referredUserId: payment.user_id,
+              subscriptionId: subId,
+              paymentId: payment.id,
+              planId: payment.plan_id,
+              planCode: payment.subscription_plans?.code ?? null,
+              paymentStatus: "successful",
+            });
+          } catch {
+            summary.errors += 1;
+          }
+        }
+      } catch {
+        // Non-fatal if referral_rewards table is not yet initialized
       }
     }
   }
@@ -914,51 +1135,28 @@ export async function grantManualSubscription(opts: {
 
   const days = Math.min(Math.max(1, Math.round(opts.durationDays ?? plan.duration_days ?? 30)), 3650);
 
-  const { data: existingSubs } = await supabaseAdmin
-    .from("subscriptions")
-    .select("expires_at, payment_id")
-    .eq("user_id", opts.targetUserId)
-    .order("expires_at", { ascending: false })
-    .limit(10);
+  const stacked = await insertStackedSubscriptionAtomic({
+    userId: opts.targetUserId,
+    planId: plan.id,
+    paymentId: null,
+    planName: plan.name,
+    priceUgx: plan.price_ugx,
+    durationDays: days,
+  });
 
-  const now = new Date();
-  const latestActive = (existingSubs ?? []).find(
-    (s) => s.expires_at && new Date(s.expires_at).getTime() > now.getTime(),
-  );
-  const { startsAt, expiresAt } = computeSubscriptionPeriod(
-    latestActive ? new Date(latestActive.expires_at) : null,
-    now,
-    days,
-  );
-
-  const { data: inserted, error: insertErr } = await supabaseAdmin
-    .from("subscriptions")
-    .insert({
-      user_id: opts.targetUserId,
-      plan_id: plan.id,
-      payment_id: null,
-      plan_name: plan.name,
-      price_ugx: plan.price_ugx,
-      duration_days: days,
-      starts_at: startsAt.toISOString(),
-      expires_at: expiresAt.toISOString(),
-    })
-    .select("id")
-    .single();
-
-  if (insertErr || !inserted?.id) {
-    throw new Error(insertErr?.message || "Failed to grant subscription");
+  if (!stacked.subscriptionId) {
+    throw new Error("Failed to grant subscription");
   }
 
   invalidateBillingCaches(opts.targetUserId);
 
   return {
-    subscriptionId: inserted.id,
+    subscriptionId: stacked.subscriptionId,
     userId: opts.targetUserId,
     planName: plan.name,
     durationDays: days,
-    startsAt: startsAt.toISOString(),
-    expiresAt: expiresAt.toISOString(),
+    startsAt: stacked.startsAt,
+    expiresAt: stacked.expiresAt,
   };
 }
 

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { Search, X } from "lucide-react";
@@ -53,16 +53,22 @@ function NonTranslatedSearchView({
   const [input, setInput] = useState(initialQuery);
   const typeFilter = initialType;
 
+  const lastEmittedRef = useRef<string>(initialQuery.trim());
+
   useEffect(() => {
+    const incoming = initialQuery.trim();
+    if (incoming === lastEmittedRef.current) return;
+    lastEmittedRef.current = incoming;
     setInput(initialQuery);
   }, [initialQuery]);
 
-  // 150ms live search debounce while typing; cancels obsolete queries automatically
+  // Debounced live search while typing; cancels obsolete queries automatically
   useEffect(() => {
     const next = input.trim();
     const current = initialQuery.trim();
     if (next === current) return;
     const timer = window.setTimeout(() => {
+      lastEmittedRef.current = next;
       onQueryChange(next);
     }, 60);
     return () => window.clearTimeout(timer);

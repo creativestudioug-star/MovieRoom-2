@@ -135,6 +135,10 @@ async function handleDownload(request: Request): Promise<Response> {
     });
   }
 
+  const { verifyMobileDeviceHeader } = await import("@/lib/mobile-auth.server");
+  const deviceDenied = await verifyMobileDeviceHeader(request, authUser.userId);
+  if (deviceDenied) return deviceDenied;
+
   const rawMovieId = u.searchParams.get("movieId");
   const rawEpisodeId = u.searchParams.get("episodeId");
   const movieId = rawMovieId ? StrictUuidSchema.safeParse(rawMovieId) : null;

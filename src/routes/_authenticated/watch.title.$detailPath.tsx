@@ -176,9 +176,17 @@ function WatchAxisTitlePage() {
     queryFn: () => fetchDetails({ data: { detailPath: backDetailPath } }),
   });
 
+  const autoRefreshCountRef = useRef(0);
+  const captionsRetriedRef = useRef(false);
+
   useEffect(() => {
     preconnectKnownAxisCdn();
     clickStartedAtRef.current = consumePlayClickStart();
+    autoRefreshCountRef.current = 0;
+    authRedirectedRef.current = false;
+    captionsRetriedRef.current = false;
+    setRefreshNonce(0);
+    setClientStreamFetchMs(undefined);
   }, [detailPath, season, episode]);
 
   // 1. Request stream first (/api/movie or /api/tv)
@@ -246,16 +254,16 @@ function WatchAxisTitlePage() {
   });
 
   // Guide: if captions returned 404 ("No playable video id found"), wait 2–3 minutes and retry once
-  const captionsRetriedRef = useRef(false);
+  const captionsRetryAfterMs = captionsQuery.data?.retryAfterMs;
+  const refetchCaptions = captionsQuery.refetch;
   useEffect(() => {
-    const retryAfterMs = captionsQuery.data?.retryAfterMs;
-    if (!retryAfterMs || captionsRetriedRef.current) return;
+    if (!captionsRetryAfterMs || captionsRetriedRef.current) return;
     captionsRetriedRef.current = true;
     const t = window.setTimeout(() => {
-      void captionsQuery.refetch();
-    }, retryAfterMs);
+      void refetchCaptions();
+    }, captionsRetryAfterMs);
     return () => window.clearTimeout(t);
-  }, [captionsQuery.data?.retryAfterMs, captionsQuery.refetch]);
+  }, [captionsRetryAfterMs, refetchCaptions]);
 
   const isAuthErr = isUnauthorizedAuthError(streamQuery.error);
 
@@ -278,7 +286,6 @@ function WatchAxisTitlePage() {
     });
   }, [isAuthErr, detailPath, isTv, season, episode, search.title, navigate]);
 
-  const autoRefreshCountRef = useRef(0);
   const handleSourceExpired = useCallback(() => {
     if (autoRefreshCountRef.current >= 2) return false;
     autoRefreshCountRef.current += 1;

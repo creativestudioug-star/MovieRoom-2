@@ -414,7 +414,7 @@ data class PreviewBeatRequest(
 )
 
 data class PreviewBeatResponse(
-    val remaining: Int = 0,
+    val remaining: Long? = null,
     val unlimited: Boolean = false
 )
 
@@ -491,7 +491,8 @@ data class LocalDownloadItem(
     val storageLocationLabel: String? = "Downloads/MovieStream",
     val destinationMode: String? = "DOWNLOADS_PUBLIC",
     val customFolderTreeUri: String? = null,
-    val exportedToCustomFolder: Boolean = false
+    val exportedToCustomFolder: Boolean = false,
+    val exportRetryCount: Int = 0
 ) {
     val safeLocationLabel: String
         get() = storageLocationLabel?.takeIf { it.isNotBlank() } ?: "Downloads/MovieStream"

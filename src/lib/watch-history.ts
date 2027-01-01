@@ -63,10 +63,43 @@ export type RecentlyWatchedEntry = WatchHistoryItem & {
   completed: boolean;
 };
 
-const LOCAL_HISTORY_STORAGE_KEY = "ms:watch-history:v2";
-const LOCAL_DIRTY_KEYS_STORAGE_KEY = "ms:watch-history:dirty:v2";
+const LEGACY_LOCAL_HISTORY_STORAGE_KEY = "ms:watch-history:v2";
+const LEGACY_LOCAL_DIRTY_KEYS_STORAGE_KEY = "ms:watch-history:dirty:v2";
+const GUEST_HISTORY_STORAGE_KEY = "ms:watch-history:v2:guest";
+const GUEST_DIRTY_KEYS_STORAGE_KEY = "ms:watch-history:dirty:v2:guest";
+const USER_HISTORY_STORAGE_PREFIX = "ms:watch-history:v2:user:";
+const USER_DIRTY_KEYS_STORAGE_PREFIX = "ms:watch-history:dirty:v2:user:";
 const LOCAL_GUEST_MERGED_PREFIX = "ms:watch-history:merged-user:";
 const WATCH_HISTORY_CHANGE_EVENT = "ms:watch-history:change";
+
+let activeStorageUserId: string | null = null;
+
+function sanitizeUserIdSegment(userId?: string | null): string | null {
+  const trimmed = (userId ?? "").trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, 128);
+}
+
+export function getWatchHistoryStorageKey(userId?: string | null): string {
+  const uid = sanitizeUserIdSegment(userId);
+  return uid ? `${USER_HISTORY_STORAGE_PREFIX}${uid}` : GUEST_HISTORY_STORAGE_KEY;
+}
+
+export function getDirtyKeysStorageKey(userId?: string | null): string {
+  const uid = sanitizeUserIdSegment(userId);
+  return uid ? `${USER_DIRTY_KEYS_STORAGE_PREFIX}${uid}` : GUEST_DIRTY_KEYS_STORAGE_KEY;
+}
+
+export function setWatchHistoryStorageUser(userId: string | null): void {
+  const next = sanitizeUserIdSegment(userId);
+  if (activeStorageUserId === next) return;
+  activeStorageUserId = next;
+  emitHistoryChanged();
+}
+
+export function getWatchHistoryStorageUser(): string | null {
+  return activeStorageUserId;
+}
 
 function hasControlChars(str: string): boolean {
   for (let i = 0; i < str.length; i++) {
@@ -451,7 +484,12 @@ function emitHistoryChanged(): void {
 export function subscribeWatchHistory(listener: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const onStorage = (e: StorageEvent) => {
-    if (e.key === LOCAL_HISTORY_STORAGE_KEY || e.key === null) {
+    if (
+      e.key === null ||
+      e.key === LEGACY_LOCAL_HISTORY_STORAGE_KEY ||
+      e.key === GUEST_HISTORY_STORAGE_KEY ||
+      e.key.startsWith(USER_HISTORY_STORAGE_PREFIX)
+    ) {
       listener();
     }
   };
@@ -463,10 +501,10 @@ export function subscribeWatchHistory(listener: () => void): () => void {
   };
 }
 
-export function readLocalWatchHistory(): WatchHistoryItem[] {
+function readWatchHistoryFromKey(storageKey: string): WatchHistoryItem[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(LOCAL_HISTORY_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -483,15 +521,61 @@ export function readLocalWatchHistory(): WatchHistoryItem[] {
   }
 }
 
-export function writeLocalWatchHistory(items: readonly WatchHistoryItem[]): WatchHistoryItem[] {
-  const merged = mergeWatchHistoryItems([], items);
+export function readLocalWatchHistory(userIdOverride?: string | null): WatchHistoryItem[] {
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
+  return readWatchHistoryFromKey(getWatchHistoryStorageKey(uid));
+}
+
+export function readGuestWatchHistory(): WatchHistoryItem[] {
+  return readWatchHistoryFromKey(GUEST_HISTORY_STORAGE_KEY);
+}
+
+export function clearGuestWatchHistory(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(GUEST_HISTORY_STORAGE_KEY);
+    window.localStorage.removeItem(GUEST_DIRTY_KEYS_STORAGE_KEY);
+  } catch {
+    // Ignore storage failure
+  }
+  emitHistoryChanged();
+}
+
+export function clearUserLocalWatchHistory(userId?: string | null): void {
+  const uid = sanitizeUserIdSegment(userId !== undefined ? userId : activeStorageUserId);
   if (typeof window !== "undefined") {
     try {
-      window.localStorage.setItem(LOCAL_HISTORY_STORAGE_KEY, JSON.stringify(merged));
+      if (uid) {
+        window.localStorage.removeItem(getWatchHistoryStorageKey(uid));
+        window.localStorage.removeItem(getDirtyKeysStorageKey(uid));
+      }
+      // Also clear legacy unscoped keys so prior account data can never leak
+      window.localStorage.removeItem(LEGACY_LOCAL_HISTORY_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_LOCAL_DIRTY_KEYS_STORAGE_KEY);
+    } catch {
+      // Ignore storage failure
+    }
+  }
+  if (!userId || activeStorageUserId === uid) {
+    activeStorageUserId = null;
+  }
+  emitHistoryChanged();
+}
+
+export function writeLocalWatchHistory(
+  items: readonly WatchHistoryItem[],
+  userIdOverride?: string | null,
+): WatchHistoryItem[] {
+  const merged = mergeWatchHistoryItems([], items);
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
+  const storageKey = getWatchHistoryStorageKey(uid);
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(merged));
     } catch {
       // Quota exceeded — trim aggressively and retry
       try {
-        window.localStorage.setItem(LOCAL_HISTORY_STORAGE_KEY, JSON.stringify(merged.slice(0, 80)));
+        window.localStorage.setItem(storageKey, JSON.stringify(merged.slice(0, 80)));
       } catch {
         // Ignore storage failure
       }
@@ -501,10 +585,11 @@ export function writeLocalWatchHistory(items: readonly WatchHistoryItem[]): Watc
   return merged;
 }
 
-export function readDirtyWatchHistoryKeys(): string[] {
+export function readDirtyWatchHistoryKeys(userIdOverride?: string | null): string[] {
   if (typeof window === "undefined") return [];
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
   try {
-    const raw = window.localStorage.getItem(LOCAL_DIRTY_KEYS_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getDirtyKeysStorageKey(uid));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed)
@@ -515,39 +600,49 @@ export function readDirtyWatchHistoryKeys(): string[] {
   }
 }
 
-export function markWatchHistoryKeysDirty(keys: readonly string[]): void {
+export function markWatchHistoryKeysDirty(
+  keys: readonly string[],
+  userIdOverride?: string | null,
+): void {
   if (typeof window === "undefined" || keys.length === 0) return;
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
   try {
-    const next = Array.from(new Set([...readDirtyWatchHistoryKeys(), ...keys])).slice(-200);
-    window.localStorage.setItem(LOCAL_DIRTY_KEYS_STORAGE_KEY, JSON.stringify(next));
+    const next = Array.from(new Set([...readDirtyWatchHistoryKeys(uid), ...keys])).slice(-200);
+    window.localStorage.setItem(getDirtyKeysStorageKey(uid), JSON.stringify(next));
   } catch {
     // Ignore storage errors
   }
 }
 
-export function clearDirtyWatchHistoryKeys(keys?: readonly string[]): void {
+export function clearDirtyWatchHistoryKeys(
+  keys?: readonly string[],
+  userIdOverride?: string | null,
+): void {
   if (typeof window === "undefined") return;
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
+  const dirtyKey = getDirtyKeysStorageKey(uid);
   try {
     if (!keys) {
-      window.localStorage.removeItem(LOCAL_DIRTY_KEYS_STORAGE_KEY);
+      window.localStorage.removeItem(dirtyKey);
       return;
     }
     const drop = new Set(keys);
-    const remaining = readDirtyWatchHistoryKeys().filter((k) => !drop.has(k));
+    const remaining = readDirtyWatchHistoryKeys(uid).filter((k) => !drop.has(k));
     if (remaining.length === 0) {
-      window.localStorage.removeItem(LOCAL_DIRTY_KEYS_STORAGE_KEY);
+      window.localStorage.removeItem(dirtyKey);
     } else {
-      window.localStorage.setItem(LOCAL_DIRTY_KEYS_STORAGE_KEY, JSON.stringify(remaining));
+      window.localStorage.setItem(dirtyKey, JSON.stringify(remaining));
     }
   } catch {
     // Ignore storage errors
   }
 }
 
-export function getDirtyWatchHistoryItems(): WatchHistoryItem[] {
-  const dirtyKeys = new Set(readDirtyWatchHistoryKeys());
+export function getDirtyWatchHistoryItems(userIdOverride?: string | null): WatchHistoryItem[] {
+  const uid = userIdOverride !== undefined ? userIdOverride : activeStorageUserId;
+  const dirtyKeys = new Set(readDirtyWatchHistoryKeys(uid));
   if (dirtyKeys.size === 0) return [];
-  return readLocalWatchHistory().filter((item) => dirtyKeys.has(item.itemKey));
+  return readLocalWatchHistory(uid).filter((item) => dirtyKeys.has(item.itemKey));
 }
 
 export function recordLocalWatchProgress(

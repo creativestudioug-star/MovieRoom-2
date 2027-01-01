@@ -55,7 +55,11 @@ export type StreamResult =
       movieId?: string;
       title?: string;
     }
-  | { ok: false; reason: "preview-used" | "promo-expired" | "not-found" | "provider-error"; message?: string };
+  | {
+      ok: false;
+      reason: "preview-used" | "promo-expired" | "not-found" | "provider-error" | "device-denied";
+      message?: string;
+    };
 
 export type WarmStreamResult = {
   ok: boolean;
@@ -104,6 +108,7 @@ const streamTarget = z.union([
         .regex(/^[a-zA-Z0-9_-]+$/)
         .optional(),
       forceRefresh: z.boolean().optional(),
+      deviceId: z.string().trim().max(160).optional(),
     })
     .strict(),
   z
@@ -115,9 +120,16 @@ const streamTarget = z.union([
         .max(160)
         .regex(/^[a-zA-Z0-9_-]+$/),
       forceRefresh: z.boolean().optional(),
+      deviceId: z.string().trim().max(160).optional(),
     })
     .strict(),
-  z.object({ episodeId: z.string().uuid(), forceRefresh: z.boolean().optional() }).strict(),
+  z
+    .object({
+      episodeId: z.string().uuid(),
+      forceRefresh: z.boolean().optional(),
+      deviceId: z.string().trim().max(160).optional(),
+    })
+    .strict(),
 ]);
 
 const beatInput = z
@@ -132,7 +144,10 @@ function computeResumeSeconds(
   row: { position_seconds?: number | null; duration_seconds?: number | null } | null | undefined,
 ): number {
   if (!row || typeof row.position_seconds !== "number" || row.position_seconds <= 0) return 0;
-  if (row.duration_seconds && row.position_seconds > row.duration_seconds - 30) return 0;
+  if (row.duration_seconds && row.duration_seconds > 0) {
+    if (row.position_seconds >= row.duration_seconds * 0.95) return 0;
+    if (row.position_seconds > row.duration_seconds - 30) return 0;
+  }
   return Math.floor(row.position_seconds);
 }
 
@@ -419,6 +434,22 @@ export const getStream = createServerFn({ method: "POST" })
         message: "Movie streaming is currently unavailable.",
       };
     }
+
+    const { verifyActiveDeviceSessionServer } = await import("./devices.server");
+    const deviceCheck = await verifyActiveDeviceSessionServer({
+      userId: context.userId,
+      deviceId: data.deviceId ?? null,
+    });
+    if (!deviceCheck.valid) {
+      return {
+        ok: false,
+        reason: "device-denied",
+        message:
+          deviceCheck.message ??
+          "This device is not authorized to stream. Please sign in again on this device.",
+      };
+    }
+
     const streamStartedAt = Date.now();
     const [
       { supabaseAdmin },
@@ -427,6 +458,7 @@ export const getStream = createServerFn({ method: "POST" })
         getRemainingPreviewSeconds,
         peekCachedActiveSubscription,
         primePreviewGateCache,
+        recordPreviewStreamIssued,
       },
       {
         loadCachedEpisodeStreamBundle,
@@ -498,7 +530,18 @@ export const getStream = createServerFn({ method: "POST" })
       } | null;
     };
 
-    const forceRefresh = Boolean(data.forceRefresh);
+    let forceRefresh = Boolean(data.forceRefresh);
+    if (forceRefresh) {
+      const { checkRateLimit } = await import("./rate-limit.server");
+      const titleKey = resolvedMovieId || movieSlugFallback || episodeId || "unknown";
+      const [userRl, titleRl] = await Promise.all([
+        checkRateLimit("search", `stream_refresh_user:${context.userId}`),
+        checkRateLimit("search", `stream_refresh_pair:${context.userId}:${titleKey}`),
+      ]);
+      if (!userRl.allowed || !titleRl.allowed) {
+        forceRefresh = false;
+      }
+    }
     let movieMeta: SlimMovieMeta | null = null;
     let isLiveMunowatchTarget = false;
     let liveDirectPlayingUrl: string | null = null;
@@ -566,12 +609,14 @@ export const getStream = createServerFn({ method: "POST" })
       if (!movieMeta && liveHit) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveHit.playingurl ?? null;
-        const isUnpublishedLive = unpublishedData
-          ? unpublishedData.isLiveMovieUnpublished(
-              { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
-              unpublishedData.snap,
-            )
-          : false;
+        const isUnpublishedLive = isCachedAdmin
+          ? false
+          : unpublishedData
+            ? unpublishedData.isLiveMovieUnpublished(
+                { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+                unpublishedData.snap,
+              )
+            : true;
         movieMeta = {
           id: resolvedMovieId,
           published: !isUnpublishedLive,
@@ -639,12 +684,14 @@ export const getStream = createServerFn({ method: "POST" })
       } else if (liveResolved) {
         isLiveMunowatchTarget = true;
         liveDirectPlayingUrl = liveResolved.hit.playingurl ?? null;
-        const isUnpublishedLive = unpublishedData
-          ? unpublishedData.isLiveMovieUnpublished(
-              { munowatch_id: liveResolved.hit.munowatchId, slug: liveResolved.hit.slug },
-              unpublishedData.snap,
-            )
-          : false;
+        const isUnpublishedLive = isCachedAdmin
+          ? false
+          : unpublishedData
+            ? unpublishedData.isLiveMovieUnpublished(
+                { munowatch_id: liveResolved.hit.munowatchId, slug: liveResolved.hit.slug },
+                unpublishedData.snap,
+              )
+            : true;
         movieMeta = {
           id: liveResolved.uuid,
           published: !isUnpublishedLive,
@@ -719,7 +766,7 @@ export const getStream = createServerFn({ method: "POST" })
 
     const premium = verification.hasUnlimitedAccess;
     const isAdmin = verification.reason === "admin";
-    const previewRemaining = premium ? null : rawPreviewRemaining;
+    let previewRemaining = premium ? null : rawPreviewRemaining;
     const resumePosition = computeResumeSeconds(historyRes.data);
 
     // Block unpublished/draft or hidden catalog media access for non-admin users
@@ -769,6 +816,13 @@ export const getStream = createServerFn({ method: "POST" })
 
     if (!premium && (previewRemaining ?? 0) <= 0) {
       return { ok: false, reason: "preview-used" };
+    }
+
+    if (!premium) {
+      previewRemaining = await recordPreviewStreamIssued(supabaseAdmin, context.userId);
+      if (previewRemaining <= 0) {
+        return { ok: false, reason: "preview-used" };
+      }
     }
 
     // Prime the short-lived (<=3s) startup burst cache for eligible free-preview users so the
@@ -919,8 +973,16 @@ export const getStream = createServerFn({ method: "POST" })
     const rawDirectPrimary = directCandidates[0] ?? null;
     const directPrimaryUrl =
       rawDirectPrimary &&
-      (premium || (!munowatchId && !munowatchSeriesCode)) &&
+      premium &&
       (!munowatchId || !munoMod.shouldProxyMunowatchMediaUrl(rawDirectPrimary))
+        ? rawDirectPrimary
+        : null;
+    const freePreviewDirectProxyUrl =
+      !premium &&
+      rawDirectPrimary &&
+      !munowatchId &&
+      !munowatchSeriesCode &&
+      munoMod.isSafeMunowatchMediaUrl(rawDirectPrimary)
         ? rawDirectPrimary
         : null;
 
@@ -996,6 +1058,26 @@ export const getStream = createServerFn({ method: "POST" })
       }
       fallbackUrl = fallbackUrls[0] ?? null;
       cdnDomain = classifyStreamingUrl(directPrimaryUrl).cdnDomain;
+    } else if (freePreviewDirectProxyUrl) {
+      provider = "direct";
+      const directTicketTtl = Math.max(
+        25,
+        Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+      );
+      const directProxyTicket = munoMod.signMunowatchTicket({
+        kind: episodeId ? "episode" : "movie",
+        munowatchId: resolvedMovieId ?? episodeId ?? "direct",
+        season: munowatchSeasonNum,
+        episode: munowatchEpisodeNum,
+        userId: context.userId,
+        isFreePreview: true,
+        sealedUrl: munoMod.sealMunowatchUpstreamUrl(freePreviewDirectProxyUrl),
+        exp: Math.floor(Date.now() / 1000) + directTicketTtl,
+      });
+      url = `/api/munowatch/play?ticket=${encodeURIComponent(directProxyTicket)}`;
+      fallbackUrls = [];
+      fallbackUrl = null;
+      cdnDomain = classifyStreamingUrl(freePreviewDirectProxyUrl).cdnDomain;
     } else if (munowatchId || munowatchSeriesCode) {
       provider = "munowatch";
       const {
@@ -1427,7 +1509,7 @@ export const getStream = createServerFn({ method: "POST" })
 export const previewHeartbeat = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((d: unknown) => beatInput.parse(d))
-  .handler(async ({ data, context }): Promise<{ remaining: number; unlimited: boolean }> => {
+  .handler(async ({ data, context }): Promise<{ remaining: number | null; unlimited: boolean }> => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { recordPreviewBeat } = await import("./access.server");
     return recordPreviewBeat(supabaseAdmin, context.userId, data.action ?? "tick");

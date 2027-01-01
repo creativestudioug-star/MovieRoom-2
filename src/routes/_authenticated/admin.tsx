@@ -1,4 +1,4 @@
-import { createFileRoute, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
+import { createFileRoute, isRedirect, Link, Outlet, redirect, useRouter } from "@tanstack/react-router";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
@@ -73,7 +73,7 @@ export const Route = createFileRoute("/_authenticated/admin")({
       }
       return { adminSession };
     } catch (err) {
-      if (err && typeof err === "object" && "to" in err) throw err;
+      if (isRedirect(err) || (err && typeof err === "object" && "to" in err)) throw err;
       clearCachedAdminSession();
       throw redirect({ to: "/auth", search: { redirect: "/admin" } });
     }

@@ -127,17 +127,23 @@ export function MovieBrowser({
     ? (filters.type ?? defaultType)
     : defaultType;
 
-  // Sync local search input when URL filters change externally (e.g., Clear filters / navigation)
+  const lastDebouncedQueryRef = useRef<string>((filters.q ?? "").trim());
+
+  // Sync local search input only when URL filters change externally (e.g., Clear filters / navigation)
   useEffect(() => {
+    const incoming = (filters.q ?? "").trim();
+    if (incoming === lastDebouncedQueryRef.current) return;
+    lastDebouncedQueryRef.current = incoming;
     setQueryInput(filters.q ?? "");
   }, [filters.q]);
 
-  // 150ms debounce before updating URL & triggering server search query
+  // Debounce before updating URL & triggering server search query
   useEffect(() => {
     const trimmed = queryInput.trim();
     const current = (filtersRef.current.q ?? "").trim();
     if (trimmed === current) return;
     const timer = window.setTimeout(() => {
+      lastDebouncedQueryRef.current = trimmed;
       onChangeRef.current({ ...filtersRef.current, page: undefined, q: trimmed || undefined });
     }, 60);
     return () => window.clearTimeout(timer);

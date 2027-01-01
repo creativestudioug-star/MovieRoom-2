@@ -416,6 +416,24 @@ export const bunnyFetchFromUrl = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     await assertAdmin(context);
+    const parsedUrl = new URL(data.url);
+    const host = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    const isPrivate =
+      host === "localhost" ||
+      host === "127.0.0.1" ||
+      host === "::1" ||
+      host === "0.0.0.0" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      host.startsWith("169.254.") ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^fe80:/i.test(host);
+    if ((parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") || isPrivate) {
+      throw new Error("Only public http:// or https:// video URLs are allowed.");
+    }
     const { libraryId: defaultLib, apiKey } = requireUploadCfg();
     const targetLibraryId = data.libraryId ?? defaultLib;
     const res = await fetch(`https://video.bunnycdn.com/library/${targetLibraryId}/videos/fetch`, {

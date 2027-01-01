@@ -258,19 +258,12 @@ function isSoftwatchBackupEnabled(): boolean {
 /**
  * When true, all catalog, search, metadata, and playback requests stay strictly on the
  * SoftWatch backup (plus local snapshot) without contacting the offline primary MunoWatch host.
- * Set `MUNOWATCH_USE_BACKUP_ONLY=false` once primary MunoWatch is back online.
  */
 export function isSoftwatchBackupPrimaryMode(): boolean {
   if (!isSoftwatchBackupEnabled()) return false;
   if (softwatchBackupPrimaryOverrideForTests !== null) {
     return softwatchBackupPrimaryOverrideForTests;
   }
-  const raw =
-    typeof process !== "undefined"
-      ? process.env?.["MUNOWATCH_USE_BACKUP_ONLY"]?.trim().toLowerCase()
-      : undefined;
-  if (raw === "false" || raw === "0" || raw === "no" || raw === "off") return false;
-  if (raw === "true" || raw === "1" || raw === "yes" || raw === "on") return true;
   if (typeof process !== "undefined" && process.env?.["VITEST"]) return false;
   return DEFAULT_SOFTWATCH_BACKUP_PRIMARY_MODE;
 }
@@ -702,7 +695,7 @@ function collectMunowatchKeyCandidates(): MunowatchKeyCandidate[] {
   }
 
   // Also check any other server-only env var whose name mentions MUNO/MUMO (strictly excluding
-  // signing/ticket secrets so MUNOWATCH_TICKET_SECRET is NEVER sent as an outbound API key).
+  // signing/ticket secrets so they are NEVER sent as an outbound API key).
   if (typeof process !== "undefined" && process.env && !process.env["VITEST"]) {
     for (const [envName, rawVal] of Object.entries(process.env)) {
       if (!rawVal || envName.startsWith("VITE_") || envName === "MUNOWATCH_API_BASE_URL") continue;
@@ -1745,7 +1738,7 @@ async function munoFetchJson<T>(
         }
 
         // Never retry HTTP 401 (with the same key), 429 quota exhaustion, or HTML host 404 pages
-        if (!deadItem && !htmlHostError && res.status >= 500 && attempt <= retries + 1) {
+        if (!deadItem && !htmlHostError && res.status >= 500 && attempt <= retries) {
           const delayMs = res.status === 502 || res.status === 503 || res.status === 504
             ? 600 * attempt
             : 400 * attempt;
@@ -1801,7 +1794,7 @@ async function munoFetchJson<T>(
       const msg = scrubMunowatchSecrets(
         err instanceof Error ? err.message : `Failed contacting Munowatch ${normalizedEndpoint}`,
       );
-      if (attempt <= retries + 1) {
+      if (attempt <= retries) {
         await new Promise((r) => setTimeout(r, 400 * attempt));
         continue;
       }
@@ -3012,7 +3005,6 @@ export async function resolveMunowatchChannelPlayUrl(
 }
 
 let ephemeralDevMunowatchSecret: string | null = null;
-let warnedMissingExplicitTicketSecret = false;
 
 function isServerlessProductionRuntime(): boolean {
   if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") {
@@ -3036,23 +3028,11 @@ export function getMunowatchTicketSecretStatus(): {
   isProduction: boolean;
 } {
   const isProd = isServerlessProductionRuntime();
-  if (getServerEnv("MUNOWATCH_TICKET_SECRET")) {
-    return {
-      configuredExplicitly: true,
-      source: "MUNOWATCH_TICKET_SECRET",
-      deterministic: true,
-      isProduction: isProd,
-    };
-  }
-  for (const fallback of [
-    "PLAYBACK_TICKET_SECRET",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "MUNOWATCH_API_KEY",
-  ] as const) {
-    if (getServerEnv(fallback)) {
+  for (const source of ["SUPABASE_SERVICE_ROLE_KEY", "MUNOWATCH_API_KEY"] as const) {
+    if (getServerEnv(source)) {
       return {
-        configuredExplicitly: false,
-        source: fallback,
+        configuredExplicitly: true,
+        source,
         deterministic: true,
         isProduction: isProd,
       };
@@ -3067,29 +3047,17 @@ export function getMunowatchTicketSecretStatus(): {
 }
 
 function getMunowatchTicketBaseSecret(): string {
-  // Always use the configured deterministic secret across all Vercel serverless instances
-  // so tickets signed in Container A always verify in Container B.
-  const explicit = getServerEnv("MUNOWATCH_TICKET_SECRET");
-  if (explicit) return explicit;
-
-  const fallback =
-    getServerEnv("PLAYBACK_TICKET_SECRET") ||
+  // Derive deterministically across all serverless instances so tickets signed in Container A
+  // always verify in Container B.
+  const secret =
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
     getServerEnv("MUNOWATCH_API_KEY");
-  if (fallback) {
-    if (isServerlessProductionRuntime() && !warnedMissingExplicitTicketSecret) {
-      warnedMissingExplicitTicketSecret = true;
-      console.warn(
-        "[MovieStream:TicketSecret] MUNOWATCH_TICKET_SECRET is not set explicitly; deriving deterministic key from fallback server secret. Set MUNOWATCH_TICKET_SECRET in Vercel Production Environment Variables.",
-      );
-    }
-    return fallback;
-  }
+  if (secret) return secret;
 
-  // Never generate per-instance random secrets in Vercel/production — that breaks cross-instance playback!
+  // Never generate per-instance random secrets in production — that breaks cross-instance playback!
   if (isServerlessProductionRuntime()) {
     throw new Error(
-      "MUNOWATCH_TICKET_SECRET is not configured in production environment variables.",
+      "SUPABASE_SERVICE_ROLE_KEY or MUNOWATCH_API_KEY is not configured in production environment variables.",
     );
   }
 

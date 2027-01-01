@@ -3,9 +3,11 @@ import {
   getRemainingPreviewSeconds,
   peekCachedActiveSubscription,
   primePreviewGateCache,
+  recordPreviewStreamIssued,
   verifyActiveSubscription,
 } from "@/lib/access.server";
 import {
+  AXIS_NON_TRANSLATED_ENABLED,
   HIDE_ALL_PUBLIC_CATALOG,
   HIDE_MUNOWATCH_CATALOG,
   HIDE_YOCINEMA_CATALOG,
@@ -64,7 +66,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
       /** POST /api/mobile/stream -> Authorize movie or episode stream with server-enforced 2-minute rule. */
       POST: async ({ request }) => {
-        if (HIDE_ALL_PUBLIC_CATALOG || MUNOWATCH_API_DISCONNECTED) {
+        if (HIDE_ALL_PUBLIC_CATALOG) {
           return mobileJson(
             {
               error: "Movie streaming APIs are disconnected.",
@@ -114,6 +116,16 @@ export const Route = createFileRoute("/api/mobile/stream")({
           (body.movieId && body.movieId.startsWith("axis_m_")) ||
           (body.episodeId && body.episodeId.startsWith("axis_e_"))
         ) {
+          if (!AXIS_NON_TRANSLATED_ENABLED) {
+            return mobileJson(
+              {
+                error: "Non-Translated streaming API is disabled.",
+                code: "API_DISCONNECTED",
+              },
+              410,
+              request,
+            );
+          }
           const [verification, rawPreviewRemaining] = await Promise.all([
             accessPromise,
             previewPromise,
@@ -130,6 +142,21 @@ export const Route = createFileRoute("/api/mobile/stream")({
                 message: isPromoExpired
                   ? "Your promotional access has expired. Subscribe to continue watching."
                   : "Your 2-minute free preview has ended. Subscribe for unlimited streaming.",
+              },
+              402,
+              request,
+            );
+          }
+          const previewRemainingAfterCharge = premium
+            ? null
+            : await recordPreviewStreamIssued(supabaseAdmin, authUser.userId);
+          if (!premium && (previewRemainingAfterCharge ?? 0) <= 0) {
+            return mobileJson(
+              {
+                ok: false,
+                reason: "preview-ended",
+                previewRemaining: 0,
+                message: "Your 2-minute free preview has ended. Subscribe for unlimited streaming.",
               },
               402,
               request,
@@ -162,11 +189,22 @@ export const Route = createFileRoute("/api/mobile/stream")({
               captions: resolved.captions ?? [],
               subtitleUrl: resolved.subtitleUrl ?? null,
               subtitleLabel: resolved.subtitleLabel ?? null,
-              previewRemaining,
+              previewRemaining: previewRemainingAfterCharge,
               resumePosition: 0,
               provider: "moviestream",
             },
             200,
+            request,
+          );
+        }
+
+        if (MUNOWATCH_API_DISCONNECTED) {
+          return mobileJson(
+            {
+              error: "Movie streaming APIs are disconnected.",
+              code: "API_DISCONNECTED",
+            },
+            410,
             request,
           );
         }
@@ -267,7 +305,7 @@ export const Route = createFileRoute("/api/mobile/stream")({
 
         const premium = verification.hasUnlimitedAccess;
         const isAdmin = verification.reason === "admin";
-        const previewRemaining = premium ? null : rawPreviewRemaining;
+        let previewRemaining = premium ? null : rawPreviewRemaining;
         const historyRow = historyRes.data;
         if (!premium && typeof previewRemaining === "number") {
           primePreviewGateCache(authUser.userId, previewRemaining, false);
@@ -377,6 +415,22 @@ export const Route = createFileRoute("/api/mobile/stream")({
             200,
             request,
           );
+        }
+
+        if (!premium) {
+          previewRemaining = await recordPreviewStreamIssued(supabaseAdmin, authUser.userId);
+          if (previewRemaining <= 0) {
+            return mobileJson(
+              {
+                ok: false,
+                reason: "preview-used",
+                previewRemaining: 0,
+              },
+              200,
+              request,
+            );
+          }
+          primePreviewGateCache(authUser.userId, previewRemaining, false);
         }
 
         const src = srcRes.data;

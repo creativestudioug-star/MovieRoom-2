@@ -266,11 +266,33 @@ export const Route = createFileRoute("/api/mobile/account")({
           const fullName = body.fullName ?? "";
           const rawPhone = (body.phone ?? "").trim();
           const phone = rawPhone ? (normaliseUgPhone(rawPhone) ?? rawPhone) : "";
+          if (phone) {
+            const { data: existingPhoneRows } = await supabaseAdmin
+              .from("profiles")
+              .select("id")
+              .eq("phone", phone)
+              .neq("id", authUser.userId)
+              .limit(1);
+            if (Array.isArray(existingPhoneRows) && existingPhoneRows.length > 0) {
+              return mobileJson(
+                { error: "This phone number is already linked to another account." },
+                409,
+                request,
+              );
+            }
+          }
           const { error } = await supabaseAdmin
             .from("profiles")
             .update({ full_name: fullName, phone })
             .eq("id", authUser.userId);
           if (error) {
+            if (error.code === "23505") {
+              return mobileJson(
+                { error: "This phone number is already linked to another account." },
+                409,
+                request,
+              );
+            }
             return mobileJson({ error: "Could not update profile. Please try again." }, 400, request);
           }
           return mobileJson({ ok: true, full_name: fullName, phone }, 200, request);

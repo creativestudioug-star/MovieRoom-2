@@ -15,6 +15,7 @@ import {
   preconnectMediaOrigin,
 } from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
+import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import {
   buildAuthRedirectSearch,
   isUnauthorizedAuthError,
@@ -44,19 +45,23 @@ export const Route = createFileRoute("/_authenticated/watch/$slug")({
     const cachedMovie = getMoviePreview(params.slug);
     const verifiedMovieId =
       cachedMovie?.slug === params.slug && cachedMovie.id ? cachedMovie.id : null;
-    void context.queryClient
-      .prefetchQuery({
-        queryKey: ["stream", params.slug, 0],
-        staleTime: 240_000,
-        gcTime: 360_000,
-        queryFn: () =>
-          getStream({
-            data: verifiedMovieId
-              ? { movieId: verifiedMovieId, movieSlug: params.slug }
-              : { movieSlug: params.slug },
-          }),
-      })
-      .catch(() => null);
+    if (typeof window !== "undefined") {
+      void context.queryClient
+        .prefetchQuery({
+          queryKey: ["stream", params.slug, 0],
+          staleTime: 240_000,
+          gcTime: 360_000,
+          queryFn: async () => {
+            const deviceId = await getOrCreateWebDeviceId();
+            return getStream({
+              data: verifiedMovieId
+                ? { movieId: verifiedMovieId, movieSlug: params.slug, deviceId }
+                : { movieSlug: params.slug, deviceId },
+            });
+          },
+        })
+        .catch(() => null);
+    }
   },
   head: () => ({
     meta: [
@@ -115,14 +120,20 @@ function WatchMovie() {
         detail: { route: "watch.$slug", refreshNonce },
       });
       try {
+        const deviceId = await getOrCreateWebDeviceId();
         const res = await fetchStream({
           data: canonicalMovieId
             ? {
                 movieId: canonicalMovieId,
                 movieSlug: slug,
+                deviceId,
                 ...(refreshNonce > 0 ? { forceRefresh: true } : {}),
               }
-            : { movieSlug: slug, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
+            : {
+                movieSlug: slug,
+                deviceId,
+                ...(refreshNonce > 0 ? { forceRefresh: true } : {}),
+              },
         });
         if (res.ok && res.url.startsWith("https://")) {
           preconnectMediaOrigin(res.url, { cors: res.videoFormat === "hls" });
@@ -283,7 +294,7 @@ function WatchMovie() {
     if (forceStartFromBeginning) return 0;
     const localResume = getResumePositionForKey(movieItemKey);
     const serverResume = s?.ok ? s.resumePosition ?? 0 : 0;
-    if (localResume !== null && localResume > 0) return localResume;
+    if (localResume !== null) return localResume;
     return serverResume;
   }, [forceStartFromBeginning, movieItemKey, s]);
 

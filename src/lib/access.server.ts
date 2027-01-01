@@ -285,10 +285,15 @@ export async function verifyActiveSubscription(
 
   // 2. Check active non-revoked PROMOTIONAL access (from promo_code_redemptions OR promotional subscriptions)
   const activePromoRedemption = promoRedemptions.find((r) => {
-    if (r.revoked_at || r.redemption_status === "revoked" || r.redemption_status === "expired") {
+    if (
+      r.revoked_at ||
+      r.redemption_status === "revoked" ||
+      r.redemption_status === "expired" ||
+      r.redemption_status === "applied"
+    ) {
       return false;
     }
-    const grantsPremium = r.benefit_type === "free_premium" || r.access_duration_days > 0;
+    const grantsPremium = r.benefit_type === "free_premium";
     if (!grantsPremium) return false;
     const startMs = new Date(r.access_start_at).getTime();
     const expMs = new Date(r.access_expires_at).getTime();
@@ -358,7 +363,8 @@ export async function verifyActiveSubscription(
   // 4. Determine whether expired promotional access or expired paid subscription applies
   const expiredPromoRedemption = promoRedemptions.find(
     (r) =>
-      (r.benefit_type === "free_premium" || r.access_duration_days > 0) &&
+      r.benefit_type === "free_premium" &&
+      r.redemption_status !== "applied" &&
       (r.revoked_at ||
         r.redemption_status === "revoked" ||
         r.redemption_status === "expired" ||
@@ -495,12 +501,37 @@ export async function checkFreePreviewPlaybackAllowed(
   }
 
   const effectiveNow = now ?? new Date(nowMs);
-  const [access, remaining] = await Promise.all([
-    verifyActiveSubscription(admin, userId, effectiveNow),
-    getRemainingPreviewSeconds(admin, userId, effectiveNow),
-  ]);
-
+  const access = await verifyActiveSubscription(admin, userId, effectiveNow);
   const unlimited = access.hasUnlimitedAccess;
+  let remaining = unlimited ? FREE_PREVIEW_SECONDS : await getRemainingPreviewSeconds(admin, userId, effectiveNow);
+
+  // Server-side enforcement: when a non-subscriber keeps requesting playback chunks
+  // without sending client heartbeats, charge elapsed time (capped) on the server.
+  if (!unlimited && remaining > 0 && access.reason !== "promo-expired") {
+    const { data: previewRow } = await admin
+      .from("free_previews")
+      .select("seconds_used, last_beat_at")
+      .eq("user_id", userId)
+      .eq("content_key", GLOBAL_FREE_PREVIEW_KEY)
+      .maybeSingle();
+    const lastBeat = previewRow?.last_beat_at ? new Date(previewRow.last_beat_at) : null;
+    const elapsedMs = lastBeat ? effectiveNow.getTime() - lastBeat.getTime() : Infinity;
+    if (!lastBeat || elapsedMs >= 5_000) {
+      const used = nextPreviewUsage(previewRow?.seconds_used ?? 0, lastBeat, effectiveNow);
+      const exhausted = used >= FREE_PREVIEW_SECONDS;
+      await admin.from("free_previews").upsert(
+        {
+          user_id: userId,
+          content_key: GLOBAL_FREE_PREVIEW_KEY,
+          seconds_used: used,
+          last_beat_at: exhausted ? null : effectiveNow.toISOString(),
+        },
+        { onConflict: "user_id,content_key" },
+      );
+      remaining = Math.max(0, FREE_PREVIEW_SECONDS - used);
+    }
+  }
+
   const allowed = unlimited || (remaining > 0 && access.reason !== "promo-expired");
 
   if (useBurstCache && allowed && (unlimited || remaining > PREVIEW_GATE_SAFE_MARGIN_SECONDS)) {
@@ -563,10 +594,10 @@ export async function recordPreviewBeat(
   userId: string,
   action: PreviewBeatAction = "tick",
   now = new Date(),
-): Promise<{ remaining: number; unlimited: boolean }> {
+): Promise<{ remaining: number | null; unlimited: boolean }> {
   const access = await verifyActiveSubscription(admin, userId, now);
   if (access.hasUnlimitedAccess) {
-    return { remaining: Number.MAX_SAFE_INTEGER, unlimited: true };
+    return { remaining: null, unlimited: true };
   }
 
   const { data: row } = await admin
@@ -600,6 +631,46 @@ export async function recordPreviewBeat(
     remaining,
     unlimited: false,
   };
+}
+
+/**
+ * Records that a free-preview stream or signed playback ticket was issued by the server.
+ * Charges elapsed wall time (capped at MAX_BEAT_SECONDS per interval) since the previous
+ * active timestamp and starts/advances `last_beat_at`, so clients that omit heartbeats
+ * still consume their preview allowance on subsequent link, ticket, or heartbeat requests.
+ */
+export async function recordPreviewStreamIssued(
+  admin: Admin,
+  userId: string,
+  now = new Date(),
+): Promise<number> {
+  const { data: row } = await admin
+    .from("free_previews")
+    .select("seconds_used, last_beat_at")
+    .eq("user_id", userId)
+    .eq("content_key", GLOBAL_FREE_PREVIEW_KEY)
+    .maybeSingle();
+
+  const lastBeat = row?.last_beat_at ? new Date(row.last_beat_at) : null;
+  const used = nextPreviewUsage(row?.seconds_used ?? 0, lastBeat, now);
+  const exhausted = used >= FREE_PREVIEW_SECONDS;
+  const nextLastBeatAt = exhausted ? null : now.toISOString();
+
+  await admin.from("free_previews").upsert(
+    {
+      user_id: userId,
+      content_key: GLOBAL_FREE_PREVIEW_KEY,
+      seconds_used: used,
+      last_beat_at: nextLastBeatAt,
+    },
+    { onConflict: "user_id,content_key" },
+  );
+
+  const remaining = Math.max(0, FREE_PREVIEW_SECONDS - used);
+  if (remaining <= PREVIEW_GATE_SAFE_MARGIN_SECONDS) {
+    invalidatePreviewGateCache(userId);
+  }
+  return remaining;
 }
 
 export const contentKey = (d: { movieId: string } | { episodeId: string }) =>

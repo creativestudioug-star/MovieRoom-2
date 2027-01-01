@@ -398,13 +398,16 @@ async function loadFromDb(admin?: SupabaseClient<Database>): Promise<Unpublished
           .filter((r): r is UnpublishedMovieRecord => r !== null);
         return buildSnapshot(normalized, "fallback_log");
       }
+      if (fallbackRes.error) {
+        throw fallbackRes.error;
+      }
       return buildSnapshot(globalStore.__msUnpublishedMoviesFallback ?? [], "fallback_log");
-    } catch {
-      // fall through
+    } catch (err) {
+      throw err instanceof Error ? err : new Error("Failed loading unpublished movies fallback");
     }
   }
 
-  return buildSnapshot(globalStore.__msUnpublishedMoviesFallback ?? [], "catalog_unpublished_movies");
+  throw primaryRes.error ?? new Error("Failed loading unpublished movies from database");
 }
 
 export function invalidateUnpublishedMoviesCache(): void {
@@ -476,7 +479,7 @@ export async function getUnpublishedMoviesSnapshot(options?: {
   try {
     const raced = await withTimeout(loadFromDb(options?.admin), timeoutMs);
     if (!raced.timedOut) {
-      if (!options?.admin) {
+      if (!options?.admin && raced.value.storageBackend !== "fallback_log") {
         globalStore.__msUnpublishedMoviesCache = {
           value: raced.value,
           loadedAtMs: Date.now(),
@@ -487,14 +490,17 @@ export async function getUnpublishedMoviesSnapshot(options?: {
       }
       return raced.value;
     }
-  } catch {
-    // fall back safely
+  } catch (err) {
+    if (globalStore.__msUnpublishedMoviesCache?.value) {
+      return globalStore.__msUnpublishedMoviesCache.value;
+    }
+    throw err instanceof Error ? err : new Error("Unpublished movies lookup failed");
   }
 
-  return (
-    globalStore.__msUnpublishedMoviesCache?.value ??
-    buildSnapshot(globalStore.__msUnpublishedMoviesFallback ?? [], "local_store")
-  );
+  if (globalStore.__msUnpublishedMoviesCache?.value) {
+    return globalStore.__msUnpublishedMoviesCache.value;
+  }
+  throw new Error("Unpublished movies lookup timed out");
 }
 
 export function isLiveMovieUnpublished(

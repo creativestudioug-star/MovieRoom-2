@@ -640,37 +640,45 @@ export function mirrorAxisPosterInBackground(params: {
   if (params.bytes.byteLength === 0 || params.bytes.byteLength > MAX_MIRROR_IMAGE_BYTES) return;
 
   const mem = getPosterMemory();
-  if (mem.get(params.posterKey)?.mirroredUrl) return;
+  const prevExisting = mem.get(params.posterKey);
+  const effectiveKind: AxisPosterKind = prevExisting?.kind ?? params.kind ?? "cover";
+  const targetKey =
+    prevExisting || !params.detailPath
+      ? params.posterKey
+      : buildAxisPosterKey({ detailPath: params.detailPath, kind: effectiveKind });
+  if (!isValidAxisPosterKey(targetKey)) return;
+
+  if (mem.get(targetKey)?.mirroredUrl) return;
 
   const inFlight = getMirrorInFlight();
-  if (inFlight.has(params.posterKey)) return;
-  inFlight.add(params.posterKey);
+  if (inFlight.has(targetKey)) return;
+  inFlight.add(targetKey);
 
   void (async () => {
     try {
       const ext = extensionForImageContentType(params.contentType);
-      const objectKey = `axis-posters/${params.posterKey}.${ext}`;
+      const objectKey = `axis-posters/${targetKey}.${ext}`;
       const mirroredUrl =
         (await uploadPosterToR2(objectKey, params.bytes, params.contentType)) ??
         (await uploadPosterToSupabaseStorage(objectKey, params.bytes, params.contentType));
 
       if (!mirroredUrl) return;
 
-      const prev = mem.get(params.posterKey);
+      const prev = mem.get(targetKey);
       const next: AxisPosterAssetRecord = {
-        posterKey: params.posterKey,
-        subjectId: params.subjectId ?? prev?.subjectId ?? null,
-        detailPath: params.detailPath ?? prev?.detailPath ?? null,
-        kind: params.kind ?? prev?.kind ?? "cover",
+        posterKey: targetKey,
+        subjectId: prev?.subjectId ?? params.subjectId ?? null,
+        detailPath: prev?.detailPath ?? params.detailPath ?? null,
+        kind: prev?.kind ?? effectiveKind,
         mirroredUrl,
         sourceUrl: params.sourceUrl ?? prev?.sourceUrl ?? null,
         contentType: params.contentType,
         updatedAtMs: Date.now(),
       };
-      mem.set(params.posterKey, next);
+      mem.set(targetKey, next);
       schedulePosterDbUpsert(next);
     } finally {
-      inFlight.delete(params.posterKey);
+      inFlight.delete(targetKey);
     }
   })();
 }

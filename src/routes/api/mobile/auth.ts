@@ -89,10 +89,10 @@ async function resolveEmailFromIdentifier(identifier: string): Promise<string | 
     .from("profiles")
     .select("email, phone")
     .in("phone", candidates)
-    .limit(1)
-    .maybeSingle();
+    .limit(2);
 
-  return data?.email ? normalizeEmailForSecurity(data.email) : null;
+  if (!Array.isArray(data) || data.length !== 1) return null;
+  return data[0]?.email ? normalizeEmailForSecurity(data[0].email) : null;
 }
 
 async function fetchProfileSummary(userId: string) {
@@ -700,7 +700,26 @@ export const Route = createFileRoute("/api/mobile/auth")({
           const { data, error } = await sb.auth.refreshSession({
             refresh_token: body.refreshToken,
           });
-          if (error || !data.session || !data.user) {
+          if (error) {
+            const errStatus = typeof (error as { status?: unknown }).status === "number"
+              ? (error as { status: number }).status
+              : 0;
+            const errMsg = (error.message ?? "").toLowerCase();
+            const isInvalidToken =
+              errStatus === 400 ||
+              errStatus === 401 ||
+              errStatus === 403 ||
+              /invalid|expired|revoked|not found|already used|refresh token/.test(errMsg);
+            if (!isInvalidToken) {
+              return mobileJson(
+                { error: "Authentication service temporarily unavailable. Please try again." },
+                503,
+                request,
+              );
+            }
+            return mobileJson({ error: "Session expired" }, 401, request);
+          }
+          if (!data.session || !data.user) {
             return mobileJson({ error: "Session expired" }, 401, request);
           }
           const maintenanceSettings = await getMaintenanceSettings();

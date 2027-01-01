@@ -167,7 +167,9 @@ export function getPublicSiteOrigin(
     }
   }
 
-  if (request) {
+  const isProd = env["NODE_ENV"] === "production";
+
+  if (request && !isProd) {
     try {
       const forwardedHost = request.headers
         .get("x-forwarded-host")
@@ -208,7 +210,7 @@ export function getPublicSiteOrigin(
 
   if (explicitOrigin) return explicitOrigin;
 
-  if (request) {
+  if (request && !isProd) {
     const reqOrigin = normalizeOriginCandidate(request.url);
     if (reqOrigin) return reqOrigin;
   }
@@ -259,8 +261,6 @@ export const SENSITIVE_SERVER_ENV_VARS = [
   "SUPABASE_SERVICE_ROLE_KEY",
   "DATABASE_URL",
   "YOCINEMA_API_KEY",
-  "YOCINEMA_AXIS_API_KEY",
-  "YOCINEMA_SPORTS_API_KEY",
   "MARZPAY_API_KEY",
   "MARZPAY_API_SECRET",
   "MARZPAY_WEBHOOK_SECRET",
@@ -272,10 +272,6 @@ export const SENSITIVE_SERVER_ENV_VARS = [
   "CRON_SECRET_PREVIOUS",
   "UPSTASH_REDIS_REST_TOKEN",
   "MUNOWATCH_API_KEY",
-  "MUNOWATCH_TICKET_SECRET",
-  "PLAYBACK_TICKET_SECRET",
-  "DOWNLOAD_TICKET_SECRET",
-  "DEVICE_TOKEN_SECRET",
   "LOCAL_AUTH_SECRET",
   "REAWAP_API_KEY",
 ] as const;

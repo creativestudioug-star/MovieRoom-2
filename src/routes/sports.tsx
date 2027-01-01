@@ -1,5 +1,5 @@
 import { createFileRoute, Link, Outlet, useMatchRoute } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
@@ -244,7 +244,8 @@ function SportsHubPage() {
     lastGoodFeedRef.current = feedQuery.data;
   }
   const data = feedQuery.data?.ok ? feedQuery.data : lastGoodFeedRef.current;
-  const liveMatches = data?.live ?? [];
+  const refetchFeed = feedQuery.refetch;
+  const liveMatches = useMemo(() => data?.live ?? [], [data?.live]);
   const fixtures = data?.fixtures ?? [];
   const replays = data?.replays ?? [];
   const highlights = data?.highlights ?? [];
@@ -266,10 +267,10 @@ function SportsHubPage() {
   useEffect(() => {
     if (!isVisible || liveMatches.length === 0) return;
     const timer = window.setInterval(() => {
-      void feedQuery.refetch();
+      void refetchFeed();
     }, 30_000);
     return () => window.clearInterval(timer);
-  }, [isVisible, liveMatches.length, feedQuery.refetch]);
+  }, [isVisible, liveMatches.length, refetchFeed]);
 
   // Flash match cards whenever a live score changes
   useEffect(() => {

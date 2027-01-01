@@ -20,7 +20,12 @@ export const Route = createFileRoute("/_authenticated/checkout/$plan")({
   component: Checkout,
 });
 
-type Phase = { kind: "form" } | { kind: "pending"; paymentId: string } | { kind: "success" } | { kind: "failed"; reason?: string | null };
+type Phase =
+  | { kind: "form" }
+  | { kind: "pending"; paymentId: string }
+  | { kind: "timeout"; paymentId: string; reason: string }
+  | { kind: "success" }
+  | { kind: "failed"; reason?: string | null };
 
 function Checkout() {
   const { plan: code } = Route.useParams();
@@ -83,9 +88,10 @@ function Checkout() {
         timerId = setTimeout(tick, 5000);
       } else {
         setPhase({
-          kind: "failed",
+          kind: "timeout",
+          paymentId: phase.paymentId,
           reason:
-            "Payment confirmation timed out. If you approved the prompt on your phone, check My Account → Payments before retrying.",
+            "We are still waiting for confirmation from your mobile money provider. If you approved the prompt on your phone, please check My Account → Payments before trying again.",
         });
       }
     };
@@ -187,6 +193,21 @@ function Checkout() {
             <Button asChild variant="hero" size="xl"><Link to="/">Start watching</Link></Button>
           </div>
         )}
+        {phase.kind === "timeout" && (
+          <div className="space-y-4 py-6 text-center">
+            <Loader2 className="mx-auto size-14 text-primary" />
+            <h2 className="text-3xl">Still waiting for confirmation</h2>
+            <p className="text-sm text-muted-foreground">{phase.reason}</p>
+            <div className="flex flex-col gap-2">
+              <Button variant="hero" size="xl" onClick={() => setPhase({ kind: "pending", paymentId: phase.paymentId })}>
+                Check status again
+              </Button>
+              <Button asChild variant="outline" size="lg">
+                <Link to="/account">View my payments</Link>
+              </Button>
+            </div>
+          </div>
+        )}
         {phase.kind === "failed" && (
           <div className="space-y-4 py-6 text-center">
             <XCircle className="mx-auto size-14 text-destructive" />
@@ -195,7 +216,7 @@ function Checkout() {
               {phase.reason || "The payment was declined or cancelled."}{" "}
               {/mismatch/i.test(phase.reason ?? "")
                 ? "If mobile money was deducted, please refresh your account or contact support."
-                : "You have not been charged."}
+                : "If you saw a deduction on your phone, check My Account → Payments or contact support."}
             </p>
             <Button variant="hero" size="xl" onClick={() => setPhase({ kind: "form" })}>Try again</Button>
           </div>

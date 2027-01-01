@@ -103,8 +103,13 @@ const globalDeviceSecretState = globalThis as unknown as {
 };
 
 function getDeviceSigningSecret(): string {
-  const configured = getServerEnv("DEVICE_TOKEN_SECRET");
-  if (configured) return configured;
+  const configured = getServerEnv("SUPABASE_SERVICE_ROLE_KEY");
+  if (configured) {
+    return crypto
+      .createHmac("sha256", configured)
+      .update("moviestream:device-swap:v1")
+      .digest("hex");
+  }
   if (!globalDeviceSecretState.__msEphemeralDeviceSecret) {
     globalDeviceSecretState.__msEphemeralDeviceSecret = crypto.randomBytes(32).toString("hex");
   }
@@ -446,6 +451,113 @@ export async function registerOrVerifyDeviceServer(params: {
     }
 
     const admin = await getAdminClient();
+
+    // Primary path: atomic Postgres RPC with per-user transaction advisory lock
+    try {
+      const candidateId = crypto.randomUUID();
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: rpcRows, error: rpcErr } = await (admin as any).rpc(
+        "register_user_device_atomic",
+        {
+          p_id: candidateId,
+          p_user_id: params.userId,
+          p_device_id_hash: deviceHash,
+          p_device_name: resolvedName,
+          p_device_type: resolvedType,
+          p_platform: resolvedPlatform,
+          p_user_agent: (params.userAgent ?? "").slice(0, 300),
+          p_ip_hint: maskIpHint(params.ipAddress),
+          p_max_devices: maxDevices,
+        },
+      );
+      if (!rpcErr && Array.isArray(rpcRows) && rpcRows[0]?.outcome) {
+        const res = rpcRows[0] as {
+          outcome: string;
+          device_id: string | null;
+          active_count: number;
+          blocked_until: string | null;
+        };
+        if (res.outcome === "blocked") {
+          const untilText = res.blocked_until
+            ? ` until ${new Date(res.blocked_until).toLocaleString("en-UG")}`
+            : "";
+          return {
+            allowed: false,
+            code: "DEVICE_BLOCKED",
+            message: `This device has been blocked by an administrator${untilText}.`,
+            activeCount: Number(res.active_count ?? 0),
+            maxDevices,
+            remainingSlots: 0,
+            devices: [],
+          };
+        }
+        if (res.outcome === "limit_reached") {
+          const { data: activeRows } = await admin
+            .from("user_devices")
+            .select("*")
+            .eq("user_id", params.userId)
+            .eq("status", "active")
+            .order("last_active_at", { ascending: false });
+          const activeList = (activeRows ?? []) as UserDeviceRow[];
+          await logDeviceEvent({
+            userId: params.userId,
+            deviceRecordId: res.device_id ?? null,
+            deviceName: resolvedName,
+            deviceType: resolvedType,
+            eventType: "limit_blocked",
+            details: { active_count: activeList.length, max_devices: maxDevices, platform: resolvedPlatform },
+          });
+          return {
+            allowed: false,
+            code: "DEVICE_LIMIT_REACHED",
+            message: buildDeviceLimitErrorMessage(maxDevices),
+            activeCount: activeList.length,
+            maxDevices,
+            remainingSlots: 0,
+            devices: activeList.map((d) => toPublicDeviceItem(d, deviceHash)),
+            deviceSwapToken: createDeviceSwapToken(params.userId),
+          };
+        }
+        if (res.outcome === "registered" || res.outcome === "reactivated") {
+          await logDeviceEvent({
+            userId: params.userId,
+            deviceRecordId: res.device_id ?? candidateId,
+            deviceName: resolvedName,
+            deviceType: resolvedType,
+            eventType: res.outcome === "reactivated" ? "login" : "registered",
+            details: { reactivated: res.outcome === "reactivated", platform: resolvedPlatform },
+          });
+        }
+        const nextCount = Number(res.active_count ?? 1);
+        return {
+          allowed: true,
+          device: {
+            id: res.device_id ?? candidateId,
+            deviceName: resolvedName,
+            deviceType: resolvedType,
+            platform: resolvedPlatform,
+            status: "active",
+            registeredAt: nowIso,
+            lastActiveAt: nowIso,
+            isCurrentDevice: true,
+            blockedUntil: null,
+          },
+          activeCount: nextCount,
+          maxDevices,
+          remainingSlots: Math.max(0, maxDevices - nextCount),
+          summary: buildConnectedDevicesSummary(nextCount, maxDevices),
+        };
+      }
+      if (rpcErr && rpcErr.code && rpcErr.code !== "42883" && rpcErr.code !== "PGRST202") {
+        throw rpcErr;
+      }
+    } catch (rpcCatchErr) {
+      const code = (rpcCatchErr as { code?: string } | null)?.code;
+      if (code && code !== "42883" && code !== "PGRST202") {
+        throw rpcCatchErr;
+      }
+    }
+
     const { data: rows, error } = await admin
       .from("user_devices")
       .select("*")
@@ -662,7 +774,11 @@ export async function verifyActiveDeviceSessionServer(params: {
 }): Promise<{ valid: boolean; reason: "active" | "revoked" | "blocked" | "unregistered" | "tables-unready"; message?: string }> {
   const cleanId = sanitizeRawDeviceId(params.deviceId);
   if (!cleanId) {
-    return { valid: true, reason: "active" };
+    return {
+      valid: false,
+      reason: "unregistered",
+      message: "A registered device ID is required to continue. Please sign in again.",
+    };
   }
   const ready = await ensureDeviceSchema();
   if (!ready && !_tablesAvailable) {

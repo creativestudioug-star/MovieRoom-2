@@ -301,9 +301,8 @@ export function BunnyStreamPlayer({
     return () => window.removeEventListener("message", handleMessage);
   }, [locked, persistProgress, sendPlayerCommand, startAt, validUrl]);
 
-  // Server-enforced 2-minute free-preview timer & heartbeat
-  // Runs while playing, OR defensively once iframe has loaded if Player.js telemetry hasn't fired yet
-  const shouldCountPreview = Boolean(preview && !locked && (playing || iframeLoaded));
+  // Server-enforced free-preview timer & heartbeat: count strictly while playing
+  const shouldCountPreview = Boolean(preview && !locked && playing);
 
   useEffect(() => {
     if (!preview || !shouldCountPreview || locked) return;

@@ -100,10 +100,12 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     _resetAuthSecurityForTests();
     _resetMemoryRateLimitsForTests();
     _resetSecurityEventsForTests();
+    process.env["VERCEL"] = "1";
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    delete process.env["VERCEL"];
     delete process.env["UPSTASH_REDIS_REST_URL"];
     delete process.env["UPSTASH_REDIS_REST_TOKEN"];
   });
@@ -181,13 +183,13 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
   });
 
   // ============================================================================
-  // 2. Login during an active lockout
+  // 2. Login during an active lockout (per email+IP; other IPs stay unlocked)
   // ============================================================================
-  it("2. blocks login attempts during an active lockout even when the correct password is supplied", async () => {
+  it("2. blocks the locked email+IP even with the correct password while allowing another IP", async () => {
     const nowRef = { current: 1_750_000_000_000 };
     const deps = createMockAuthDeps({ nowRef });
 
-    // Trigger 5 consecutive failures
+    // Trigger 5 consecutive failures from attacker IP 198.51.100.10
     for (let i = 0; i < 5; i++) {
       await handleWebAuthRequest(
         makeAuthRequest({ action: "login", email: "alice@example.com", password: "bad" }),
@@ -195,17 +197,18 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
       );
     }
 
-    // Advance 3 minutes (12 minutes remaining) and try with the CORRECT password from a DIFFERENT IP
+    // Advance 3 minutes (12 minutes remaining): SAME IP is blocked even with the CORRECT password
     nowRef.current += 3 * 60_000;
-    const res = await handleWebAuthRequest(
-      makeAuthRequest(
-        { action: "login", email: "alice@example.com", password: "CorrectPassword!23" },
-        { "x-vercel-forwarded-for": "203.0.113.55" },
-      ),
+    const sameIpRes = await handleWebAuthRequest(
+      makeAuthRequest({
+        action: "login",
+        email: "alice@example.com",
+        password: "CorrectPassword!23",
+      }),
       deps,
     );
-    expect(res.status).toBe(429);
-    const body = (await res.json()) as {
+    expect(sameIpRes.status).toBe(429);
+    const body = (await sameIpRes.json()) as {
       code: string;
       error: string;
       remainingSeconds: number;
@@ -214,6 +217,16 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     expect(body.error).toBe(ACCOUNT_LOCKED_MESSAGE);
     expect(body.remainingSeconds).toBe(12 * 60);
     expect(formatLockoutRemainingTime(body.remainingSeconds)).toBe("12 minutes");
+
+    // Legitimate user from a DIFFERENT IP is NOT locked out by the attacker's 5 failures
+    const otherIpRes = await handleWebAuthRequest(
+      makeAuthRequest(
+        { action: "login", email: "alice@example.com", password: "CorrectPassword!23" },
+        { "x-vercel-forwarded-for": "203.0.113.55" },
+      ),
+      deps,
+    );
+    expect(otherIpRes.status).toBe(200);
   });
 
   // ============================================================================
@@ -228,33 +241,42 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     expect(computeProgressiveLockoutSeconds(3)).toBe(60 * 60);
     expect(computeProgressiveLockoutSeconds(4)).toBe(60 * 60); // capped at 1h, never permanent
 
-    // Round 1: 5 failures -> 15m (900s) lockout
+    const targetIp = "198.51.100.20";
+    // Round 1: 5 failures from same IP -> 15m (900s) lockout
     for (let i = 0; i < 5; i++) {
       await handleWebAuthRequest(
         makeAuthRequest(
           { action: "login", email: "alice@example.com", password: "wrong" },
-          { "x-vercel-forwarded-for": `198.51.100.${20 + i}` },
+          { "x-vercel-forwarded-for": targetIp },
         ),
         deps,
       );
     }
-    let state = await checkAccountLockout({ email: "alice@example.com", nowMs: nowRef.current });
+    let state = await checkAccountLockout({
+      email: "alice@example.com",
+      ip: targetIp,
+      nowMs: nowRef.current,
+    });
     expect(state.isLocked).toBe(true);
     expect(state.lockoutLevel).toBe(1);
     expect(state.remainingSeconds).toBe(15 * 60);
 
     // Advance 15m + 1s -> lockout automatically expires
     nowRef.current += 15 * 60_000 + 1000;
-    state = await checkAccountLockout({ email: "alice@example.com", nowMs: nowRef.current });
+    state = await checkAccountLockout({
+      email: "alice@example.com",
+      ip: targetIp,
+      nowMs: nowRef.current,
+    });
     expect(state.isLocked).toBe(false);
 
-    // Round 2: 5 more consecutive failures -> escalates to 30m (1800s)
+    // Round 2: 5 more consecutive failures from same IP -> escalates to 30m (1800s)
     let lastRes!: Response;
     for (let i = 0; i < 5; i++) {
       lastRes = await handleWebAuthRequest(
         makeAuthRequest(
           { action: "login", email: "alice@example.com", password: "wrong" },
-          { "x-vercel-forwarded-for": `198.51.100.${40 + i}` },
+          { "x-vercel-forwarded-for": targetIp },
         ),
         deps,
       );
@@ -266,12 +288,12 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     // Advance 30m + 1s -> expires again
     nowRef.current += 30 * 60_000 + 1000;
 
-    // Round 3: 5 more failures -> escalates to 1 hour (3600s)
+    // Round 3: 5 more failures from same IP -> escalates to 1 hour (3600s)
     for (let i = 0; i < 5; i++) {
       lastRes = await handleWebAuthRequest(
         makeAuthRequest(
           { action: "login", email: "alice@example.com", password: "wrong" },
-          { "x-vercel-forwarded-for": `198.51.100.${60 + i}` },
+          { "x-vercel-forwarded-for": targetIp },
         ),
         deps,
       );
@@ -285,7 +307,7 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     const recovered = await handleWebAuthRequest(
       makeAuthRequest(
         { action: "login", email: "alice@example.com", password: "CorrectPassword!23" },
-        { "x-vercel-forwarded-for": "198.51.100.90" },
+        { "x-vercel-forwarded-for": targetIp },
       ),
       deps,
     );
@@ -387,14 +409,17 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
     expect(parseValidIpAddress("203.0.113.9")).toBe("203.0.113.9");
     expect(parseValidIpAddress("not-an-ip; DROP TABLE")).toBeNull();
 
-    const spoofedReq = new Request("https://moviestream.ug/api/auth", {
+    delete process.env["VERCEL"];
+    const nonVercelSpoof = new Request("https://moviestream.ug/api/auth", {
       headers: {
-        // Attacker injects fake leftmost IP, Vercel edge appends true client IP on right
+        // On non-Vercel hosts, attacker-supplied x-vercel-forwarded-for must be ignored
         "x-forwarded-for": "1.2.3.4, 198.51.100.88",
+        "x-vercel-forwarded-for": "198.51.100.77",
       },
     });
-    expect(getClientIpAddress(spoofedReq)).toBe("198.51.100.88");
+    expect(getClientIpAddress(nonVercelSpoof)).toBe("198.51.100.88");
 
+    process.env["VERCEL"] = "1";
     const vercelReq = new Request("https://moviestream.ug/api/auth", {
       headers: {
         "x-forwarded-for": "1.2.3.4",
@@ -566,34 +591,62 @@ describe("Production Account Lockout & IP Rate-Limiting Security Suite", () => {
   // ============================================================================
   // 8. Concurrent login attempts (atomic race-condition protection)
   // ============================================================================
-  it("8. handles 12 concurrent failed login attempts atomically without bypassing the 5-attempt lockout threshold", async () => {
+  it("8. handles 12 concurrent failed login attempts from same IP atomically and enforces 25-fail global cap across distinct IPs", async () => {
     const nowMs = 1_750_000_000_000;
-    const results = await Promise.all(
-      Array.from({ length: 12 }, (_, idx) =>
+    const sameIpResults = await Promise.all(
+      Array.from({ length: 12 }, () =>
         recordFailedLoginAttempt({
           email: "concurrent@example.com",
-          ip: `198.51.100.${150 + idx}`,
+          ip: "198.51.100.150",
           nowMs,
         }),
       ),
     );
 
-    const unlockedBeforeThreshold = results.filter((r) => !r.isLocked);
-    const newlyLocked = results.filter((r) => r.newlyLocked);
-    const lockedTotal = results.filter((r) => r.isLocked);
+    const unlockedBeforeThreshold = sameIpResults.filter((r) => !r.isLocked);
+    const newlyLocked = sameIpResults.filter((r) => r.newlyLocked);
+    const lockedTotal = sameIpResults.filter((r) => r.isLocked);
 
     // Strictly 4 unlocked attempts (1..4), exactly 1 transition to locked (#5), and 8 locked results (#5..#12)
     expect(unlockedBeforeThreshold).toHaveLength(4);
     expect(newlyLocked).toHaveLength(1);
     expect(lockedTotal).toHaveLength(8);
 
-    const finalState = await checkAccountLockout({ email: "concurrent@example.com", nowMs });
-    expect(finalState.isLocked).toBe(true);
-    expect(finalState.failedAttempts).toBe(5);
-    expect(finalState.lockoutLevel).toBe(1);
-    expect(finalState.remainingSeconds).toBe(15 * 60);
+    const scopedFinal = await checkAccountLockout({
+      email: "concurrent@example.com",
+      ip: "198.51.100.150",
+      nowMs,
+    });
+    expect(scopedFinal.isLocked).toBe(true);
+    expect(scopedFinal.failedAttempts).toBe(5);
+    expect(scopedFinal.lockoutLevel).toBe(1);
+    expect(scopedFinal.remainingSeconds).toBe(15 * 60);
 
-    await resetAccountLockout({ email: "concurrent@example.com" });
+    // A different IP is still unlocked after only 12 fails from one IP
+    const otherIp = await checkAccountLockout({
+      email: "concurrent@example.com",
+      ip: "198.51.100.199",
+      nowMs,
+    });
+    expect(otherIp.isLocked).toBe(false);
+
+    // 25 failures spread across distinct IPs trigger the slower global account lockout
+    for (let i = 1; i <= 25; i++) {
+      await recordFailedLoginAttempt({
+        email: "distributed@example.com",
+        ip: `203.0.113.${i}`,
+        nowMs,
+      });
+    }
+    const globalState = await checkAccountLockout({
+      email: "distributed@example.com",
+      ip: "198.51.100.250",
+      nowMs,
+    });
+    expect(globalState.isLocked).toBe(true);
+
+    await resetAccountLockout({ email: "concurrent@example.com", ip: "198.51.100.150" });
+    await resetAccountLockout({ email: "distributed@example.com" });
   });
 
   // ============================================================================

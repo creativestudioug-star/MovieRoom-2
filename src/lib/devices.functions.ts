@@ -26,13 +26,11 @@ async function assertAdmin(ctx: AdminCheckContext) {
   return requireAdminAccess(ctx);
 }
 
-function extractClientIp(request?: Request): string | null {
+async function extractClientIp(request?: Request): Promise<string | null> {
   if (!request) return null;
-  return (
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    null
-  );
+  const { getClientIpAddress } = await import("./rate-limit.server");
+  const ip = getClientIpAddress(request);
+  return ip === "unknown" ? null : ip;
 }
 
 /** Authenticated: register or verify the current browser/app device against the max-device limit. */
@@ -57,7 +55,7 @@ export const registerOrVerifyDeviceFn = createServerFn({ method: "POST" })
       deviceType: data.deviceType ?? null,
       platform: data.platform ?? "web",
       userAgent: req?.headers.get("user-agent") ?? null,
-      ipAddress: extractClientIp(req),
+      ipAddress: await extractClientIp(req),
     });
   });
 

@@ -214,8 +214,8 @@ class VideoSegmentCache(context: Context) {
      * and free temporary disk space without affecting completed offline downloads).
      */
     fun clearAllSegments() {
+        val cache = runCatching { getOrCreateSimpleCache() }.getOrNull() ?: return
         synchronized(cacheLock) {
-            val cache = simpleCacheInstance ?: return
             runCatching {
                 cache.keys.toList().forEach { key ->
                     cache.removeResource(key)

@@ -956,12 +956,18 @@ class AppViewModel(
         if (!repository.isLoggedIn()) return
         viewModelScope.launch {
             repository.loadAccount().onSuccess { acc ->
+                val userChanged = tokenStore.currentUserId != acc.profile.id
+                tokenStore.currentUserId = acc.profile.id
                 _uiState.update {
                     it.copy(
                         isAuthenticated = true,
                         account = acc,
-                        watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet()
+                        watchlistIds = acc.watchlist.map { w -> w.movieId }.toSet(),
+                        downloads = if (userChanged) emptyList() else it.downloads
                     )
+                }
+                if (userChanged) {
+                    refreshDownloads()
                 }
             }
         }
@@ -1147,6 +1153,7 @@ class AppViewModel(
                     isAuthenticated = false,
                     account = AccountResponse(),
                     watchlistIds = emptySet(),
+                    downloads = emptyList(),
                     referralDashboard = null,
                     myDevices = null,
                     paymentFlow = PaymentFlowState(),

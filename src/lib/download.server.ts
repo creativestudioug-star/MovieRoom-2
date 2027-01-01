@@ -72,9 +72,6 @@ function getDownloadTicketBaseSecret(): string {
   // Derive deterministically from server-only env secrets so tickets signed by one
   // route/serverless worker always verify cleanly in `/api/download`.
   const configured =
-    getServerEnv("DOWNLOAD_TICKET_SECRET") ||
-    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
-    getServerEnv("PLAYBACK_TICKET_SECRET") ||
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
     getServerEnv("YOCINEMA_API_KEY") ||
     getServerEnv("MUNOWATCH_API_KEY");
@@ -419,6 +416,20 @@ export async function resolveDownloadSource(
   let rescueVjName: string | null = null;
   let livePlayingUrl: string | null = null;
 
+  const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+    "./unpublished-movies.server"
+  );
+  let unpublishedSnap: Awaited<ReturnType<typeof getUnpublishedMoviesSnapshot>> | null = null;
+  try {
+    unpublishedSnap = await getUnpublishedMoviesSnapshot();
+  } catch {
+    return {
+      ok: false,
+      reason: "source-unavailable",
+      message: "Catalog availability check is temporarily unavailable. Please try again.",
+    };
+  }
+
   let directCdnDownloadUrl: string | null = null;
 
   if ("movieId" in target) {
@@ -429,6 +440,7 @@ export async function resolveDownloadSource(
       .maybeSingle();
     if (m) {
       const mAny = m as {
+        published?: boolean | null;
         title?: string | null;
         slug?: string | null;
         vj_name?: string | null;
@@ -438,6 +450,19 @@ export async function resolveDownloadSource(
         munowatch_size?: string | null;
         playback_url?: string | null;
       };
+      if (
+        mAny.published === false ||
+        isLiveMovieUnpublished(
+          { munowatch_id: mAny.munowatch_id, slug: mAny.slug },
+          unpublishedSnap,
+        )
+      ) {
+        return {
+          ok: false,
+          reason: "not-available",
+          message: "This title is no longer available for download.",
+        };
+      }
       filename = sanitizeDownloadFilename(mAny.title || mAny.slug, "moviestream-movie");
       rescueTitle = mAny.title?.trim() || null;
       rescueVjName = mAny.vj_name?.trim() || null;
@@ -454,6 +479,18 @@ export async function resolveDownloadSource(
       const { lookupDirectCdnMovieByIdOrSlug } = await import("./direct-cdn.server");
       const directHit = lookupDirectCdnMovieByIdOrSlug(target.movieId);
       if (directHit) {
+        if (
+          isLiveMovieUnpublished(
+            { munowatch_id: directHit.record.externalMovieId, slug: directHit.movie.slug },
+            unpublishedSnap,
+          )
+        ) {
+          return {
+            ok: false,
+            reason: "not-available",
+            message: "This title is no longer available for download.",
+          };
+        }
         filename = sanitizeDownloadFilename(
           directHit.movie.title || directHit.movie.slug,
           "moviestream-movie",
@@ -464,6 +501,18 @@ export async function resolveDownloadSource(
         const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
         const liveHit = await lookupLiveMunowatchStreamRef({ movieId: target.movieId });
         if (liveHit) {
+          if (
+            isLiveMovieUnpublished(
+              { munowatch_id: liveHit.munowatchId, slug: liveHit.slug },
+              unpublishedSnap,
+            )
+          ) {
+            return {
+              ok: false,
+              reason: "not-available",
+              message: "This title is no longer available for download.",
+            };
+          }
           filename = sanitizeDownloadFilename(liveHit.title || liveHit.slug, "moviestream-movie");
           rescueTitle = liveHit.title || null;
           munowatchId = liveHit.munowatchId;
@@ -481,6 +530,7 @@ export async function resolveDownloadSource(
       .maybeSingle();
     if (ep) {
       const epAny = ep as {
+        published?: boolean | null;
         title?: string | null;
         season_number?: number | null;
         episode_number?: number | null;
@@ -489,6 +539,13 @@ export async function resolveDownloadSource(
         munowatch_series_code?: string | null;
         munowatch_size?: string | null;
       };
+      if (epAny.published === false) {
+        return {
+          ok: false,
+          reason: "not-available",
+          message: "This episode is no longer available for download.",
+        };
+      }
       const sNum = epAny.season_number ?? yocinemaSeason ?? 1;
       const eNum = epAny.episode_number ?? yocinemaEpisode ?? 1;
       if (!munowatchId && epAny.munowatch_episode_id) munowatchId = epAny.munowatch_episode_id;
@@ -499,17 +556,31 @@ export async function resolveDownloadSource(
       if (ep.series_id) {
         const { data: s } = await admin
           .from("series")
-          .select("title, slug, vj_name, yocinema_id, munowatch_series_code")
+          .select("title, slug, vj_name, yocinema_id, munowatch_series_code, published")
           .eq("id", ep.series_id)
           .maybeSingle();
         if (s) {
           const sAny = s as {
+            published?: boolean | null;
             title?: string | null;
             slug?: string | null;
             vj_name?: string | null;
             yocinema_id?: string | null;
             munowatch_series_code?: string | null;
           };
+          if (
+            sAny.published === false ||
+            isLiveMovieUnpublished(
+              { munowatch_id: sAny.munowatch_series_code, slug: sAny.slug },
+              unpublishedSnap,
+            )
+          ) {
+            return {
+              ok: false,
+              reason: "not-available",
+              message: "This series is no longer available for download.",
+            };
+          }
           seriesTitle = sAny.title || sAny.slug || "";
           rescueTitle = sAny.title?.trim() || null;
           rescueVjName = sAny.vj_name?.trim() || null;
@@ -531,6 +602,18 @@ export async function resolveDownloadSource(
       const { lookupLiveMunowatchStreamRef } = await import("./munowatch-live.server");
       const liveEp = await lookupLiveMunowatchStreamRef({ episodeId: target.episodeId });
       if (liveEp) {
+        if (
+          isLiveMovieUnpublished(
+            { munowatch_id: liveEp.munowatchId, slug: liveEp.slug },
+            unpublishedSnap,
+          )
+        ) {
+          return {
+            ok: false,
+            reason: "not-available",
+            message: "This episode is no longer available for download.",
+          };
+        }
         munowatchId = liveEp.munowatchId;
         filename = sanitizeDownloadFilename(liveEp.title || liveEp.slug, "moviestream-episode");
         if (liveEp.playingurl && munoMod.isSafeMunowatchMediaUrl(liveEp.playingurl)) {
@@ -1377,15 +1460,7 @@ export async function serveDownloadRequest(
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
-    if (
-      isOpenEndedStartRange(range) &&
-      upstream.status === 200 &&
-      !headers.has("content-length") &&
-      resolved.sizeBytes &&
-      resolved.sizeBytes > 0
-    ) {
-      headers.set("Content-Length", String(resolved.sizeBytes));
-    }
+    // Never synthesize Content-Length from approximate metadata sizes; trust only exact upstream lengths.
 
     if (request.method === "HEAD") {
       await upstream.body?.cancel().catch(() => {});
@@ -1564,16 +1639,7 @@ export async function serveAxisDownloadRequest(
       const val = upstream.headers.get(key);
       if (val) headers.set(key, val);
     }
-    if (
-      isOpenEndedStartRange(range) &&
-      upstream.status === 200 &&
-      !headers.has("content-length") &&
-      chosen?.size_mb != null &&
-      Number.isFinite(chosen.size_mb) &&
-      chosen.size_mb > 0
-    ) {
-      headers.set("Content-Length", String(Math.round(chosen.size_mb * 1024 * 1024)));
-    }
+    // Never synthesize Content-Length from approximate size_mb metadata.
 
     if (request.method === "HEAD") {
       await upstream.body?.cancel().catch(() => {});

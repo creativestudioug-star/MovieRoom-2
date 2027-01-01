@@ -229,13 +229,11 @@ describe("MarzPay server integration", () => {
     });
     expect(verifyMarzPayWebhookSignature(rawBody, badHeaders, { MARZPAY_WEBHOOK_SECRET: secret }).ok).toBe(false);
 
-    // When MARZPAY_WEBHOOK_SECRET is unset (only MARZPAY_API_SECRET set), does NOT 401 on whsec-signed webhook;
-    // returns verified: false so settlement re-verifies directly with MarzPay REST API.
+    // When MARZPAY_WEBHOOK_SECRET is unset (only MARZPAY_API_SECRET set), refuse the webhook
     const unconfiguredRes = verifyMarzPayWebhookSignature(rawBody, headers, {
       MARZPAY_API_SECRET: "different-api-secret",
     });
-    expect(unconfiguredRes.ok).toBe(true);
-    if (unconfiguredRes.ok) expect(unconfiguredRes.verified).toBe(false);
+    expect(unconfiguredRes.ok).toBe(false);
   });
 
   it("parses direct callback, dashboard-wrapped webhook, and guards against empty success envelopes", async () => {

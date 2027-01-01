@@ -359,6 +359,24 @@ fun VideoPlayerScreen(
         subscriptionModalVariant = "preview-ended"
         previewStartedOnServer = false
 
+        // Play verified completed offline download first without requiring network or /api/mobile/stream
+        val localOffline = withContext(Dispatchers.IO) {
+            viewModel.downloadRepository.findCompletedLocalUri(contentId)
+        }
+        if (!localOffline.isNullOrBlank()) {
+            previewRemaining = null
+            primaryRemoteUrl = null
+            candidateUrls = listOf(localOffline)
+            subtitleUrl = null
+            subtitleLabel = null
+            captionTracks = emptyList()
+            remoteQualities = emptyList()
+            triedCandidateUrls = setOf(localOffline)
+            streamUrl = localOffline
+            isLoading = false
+            return@LaunchedEffect
+        }
+
         val res = viewModel.repository.authorizeStream(
             movieId = if (!isEpisode) contentId else null,
             episodeId = if (isEpisode) contentId else null,
@@ -389,13 +407,6 @@ fun VideoPlayerScreen(
                 currentPosMs = serverResume * 1000L
             }
 
-            // Use verified completed offline file only if user has unlimited access (verified above)
-            val localOffline = if (auth.previewRemaining == null) {
-                withContext(Dispatchers.IO) {
-                    viewModel.downloadRepository.findCompletedLocalUri(contentId)
-                }
-            } else null
-
             previewRemaining = auth.previewRemaining
 
             val sortedQualities = auth.qualities
@@ -403,7 +414,6 @@ fun VideoPlayerScreen(
                 .sortedByDescending { it.resolution ?: 0 }
 
             val rawCandidates = buildList {
-                localOffline?.takeIf { it.isNotBlank() }?.let { add(it) }
                 Validators.resolveAbsoluteUrl(auth.url, BuildConfig.API_BASE_URL)
                     ?.takeIf { it.isNotBlank() }?.let { add(it) }
                 Validators.resolveAbsoluteUrl(auth.fallbackUrl, BuildConfig.API_BASE_URL)
@@ -459,7 +469,10 @@ fun VideoPlayerScreen(
         val parsedUri = Uri.parse(url)
         val builder = MediaItem.Builder().setUri(parsedUri)
         if (VideoSegmentCachePolicy.shouldUseSegmentCache(parsedUri.scheme, parsedUri.path)) {
-            builder.setCustomCacheKey("${contentId}_${url.hashCode()}")
+            val qualityTag = remoteQualities.firstOrNull { q ->
+                Validators.resolveAbsoluteUrl(q.url, BuildConfig.API_BASE_URL) == url
+            }?.resolution?.let { "${it}p" } ?: "default"
+            builder.setCustomCacheKey("${contentId}_$qualityTag")
         }
         when {
             url.contains(".m3u8", ignoreCase = true) -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
@@ -546,8 +559,8 @@ fun VideoPlayerScreen(
                 }
                 if (posSec > 3) {
                     viewModel.savePlaybackProgressAsync(
-                        movieId = if (!isEpisode) contentId else null,
-                        episodeId = if (isEpisode) contentId else null,
+                        contentId = contentId,
+                        isEpisode = isEpisode,
                         progressSeconds = posSec,
                         durationSeconds = durSec
                     )
@@ -663,7 +676,7 @@ fun VideoPlayerScreen(
                 }
                 Log.e(
                     "VideoPlayer",
-                    "Playback error code=${error.errorCodeName} http=$httpCode contentId=$contentId url=$streamUrl",
+                    "Playback error code=${error.errorCodeName} http=$httpCode contentId=$contentId",
                     error
                 )
 
@@ -707,8 +720,9 @@ fun VideoPlayerScreen(
                                 if (beat.unlimited) {
                                     previewRemaining = null
                                 } else {
-                                    previewRemaining = beat.remaining
-                                    if (beat.remaining <= 0) {
+                                    val rem = (beat.remaining ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                                    previewRemaining = rem
+                                    if (rem <= 0) {
                                         exoPlayer.pause()
                                         showSubscriptionModal = true
                                     }
@@ -733,8 +747,8 @@ fun VideoPlayerScreen(
             }
             if (posSec > 3) {
                 viewModel.savePlaybackProgressAsync(
-                    movieId = if (!isEpisode) contentId else null,
-                    episodeId = if (isEpisode) contentId else null,
+                    contentId = contentId,
+                    isEpisode = isEpisode,
                     progressSeconds = posSec,
                     durationSeconds = durSec
                 )
@@ -802,8 +816,9 @@ fun VideoPlayerScreen(
                         if (beat.unlimited) {
                             previewRemaining = null
                         } else {
-                            previewRemaining = beat.remaining
-                            if (beat.remaining <= 0) {
+                            val rem = (beat.remaining ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                            previewRemaining = rem
+                            if (rem <= 0) {
                                 exoPlayer.pause()
                                 showSubscriptionModal = true
                             }

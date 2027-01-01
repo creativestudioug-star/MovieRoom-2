@@ -30,8 +30,6 @@ function isWorkersOrProdRuntime(): boolean {
 
 function getPlaybackTicketSecret(): Buffer {
   const baseSecret =
-    getServerEnv("PLAYBACK_TICKET_SECRET") ||
-    getServerEnv("MUNOWATCH_TICKET_SECRET") ||
     getServerEnv("SUPABASE_SERVICE_ROLE_KEY") ||
     getServerEnv("MUNOWATCH_API_KEY");
   if (baseSecret) {
@@ -42,7 +40,7 @@ function getPlaybackTicketSecret(): Buffer {
   }
   if (isWorkersOrProdRuntime()) {
     throw new Error(
-      "PLAYBACK_TICKET_SECRET (or SUPABASE_SERVICE_ROLE_KEY) must be configured in production/Cloudflare Workers.",
+      "SUPABASE_SERVICE_ROLE_KEY (or MUNOWATCH_API_KEY) must be configured in production/Cloudflare Workers.",
     );
   }
   if (!ephemeralPlaybackSecret) {

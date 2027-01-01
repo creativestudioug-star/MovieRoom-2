@@ -501,6 +501,13 @@ function AuthPage() {
           (res.status >= 500
             ? "The sign-in service is temporarily unavailable or slow to respond. Please try again in a moment."
             : "Invalid email or password. Please check your credentials and try again.");
+        if (
+          email.includes("@") &&
+          (json.code === "EMAIL_NOT_CONFIRMED" ||
+            /confirm\s+your\s+email|email\s+not\s+confirmed|verify\s+your\s+email/i.test(msg))
+        ) {
+          setUnconfirmedEmail(email);
+        }
         setFormError(msg);
         toast.error(msg);
         return;

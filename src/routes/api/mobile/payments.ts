@@ -61,7 +61,8 @@ export const Route = createFileRoute("/api/mobile/payments")({
             );
           }
 
-          const { MarzPayError, marzCollect, marzpayConfigured } = await import("@/lib/marzpay.server");
+          const { MarzPayError, isDefinitiveMarzPayRejection, marzCollect, marzpayConfigured } =
+            await import("@/lib/marzpay.server");
           if (!marzpayConfigured()) {
             return mobileJson(
               { error: "Mobile money payments are not configured on the server yet." },
@@ -79,6 +80,40 @@ export const Route = createFileRoute("/api/mobile/payments")({
           if (!plan) {
             return mobileJson({ error: "Selected subscription plan was not found" }, 404, request);
           }
+
+          const pendingCutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+          const { data: existingPending } = await supabaseAdmin
+            .from("payments")
+            .select("id, reference, amount_ugx")
+            .eq("user_id", authUser.userId)
+            .eq("plan_id", plan.id)
+            .eq("status", "pending")
+            .gte("created_at", pendingCutoffIso)
+            .order("created_at", { ascending: false })
+            .limit(1)
+            .maybeSingle();
+          if (existingPending) {
+            return mobileJson(
+              {
+                paymentId: existingPending.id,
+                reference: existingPending.reference,
+                amountUgx: existingPending.amount_ugx,
+                planName: plan.name,
+                status: "pending",
+                reused: true,
+              },
+              200,
+              request,
+            );
+          }
+
+          const {
+            getActiveUserDiscountPromoServer,
+            releaseReservedDiscountPromoServer,
+            reserveDiscountPromoForPaymentServer,
+          } = await import("@/lib/promo.server");
+          const { computeDiscountedUgxPrice } = await import("@/lib/promo-rules");
+          const candidatePromo = await getActiveUserDiscountPromoServer(authUser.userId).catch(() => null);
 
           const reference = crypto.randomUUID();
           const { data: payment, error } = await supabaseAdmin
@@ -98,39 +133,110 @@ export const Route = createFileRoute("/api/mobile/payments")({
             return mobileJson({ error: "Could not start payment" }, 500, request);
           }
 
-          const origin = getPublicSiteOrigin(request);
+          let discountPromo: typeof candidatePromo = null;
+          if (candidatePromo) {
+            const reserved = await reserveDiscountPromoForPaymentServer(
+              candidatePromo.redemptionId,
+              payment.id,
+            );
+            if (reserved) discountPromo = candidatePromo;
+          }
 
-          try {
-            const res = await marzCollect({
-              amount: plan.price_ugx,
-              phone,
-              reference: payment.reference || reference,
-              description: `MovieStream ${plan.name} plan`,
-              callbackUrl: `${origin}/api/public/marzpay/webhook`,
-            });
+          const chargeAmountUgx = discountPromo
+            ? computeDiscountedUgxPrice(plan.price_ugx, discountPromo.discountPercentage)
+            : plan.price_ugx;
+          const promoMeta = discountPromo
+            ? {
+                appliedPromoRedemptionId: discountPromo.redemptionId,
+                appliedPromoCode: discountPromo.promoCode,
+                discountPercentage: discountPromo.discountPercentage,
+                originalAmountUgx: plan.price_ugx,
+              }
+            : null;
+          if (discountPromo) {
             await supabaseAdmin
               .from("payments")
-              .update({
-                provider_uuid: res.uuid ?? null,
-                provider_reference: res.providerReference ?? null,
-                raw: res.raw,
-              })
+              .update({ amount_ugx: chargeAmountUgx, raw: promoMeta })
               .eq("id", payment.id);
+          }
+
+          const origin = getPublicSiteOrigin(request);
+          let res: Awaited<ReturnType<typeof marzCollect>>;
+          try {
+            res = await marzCollect({
+              amount: chargeAmountUgx,
+              phone,
+              reference: payment.reference || reference,
+              description: discountPromo
+                ? `MovieStream ${plan.name} plan (${discountPromo.discountPercentage}% off - ${discountPromo.promoCode})`
+                : `MovieStream ${plan.name} plan`,
+              callbackUrl: `${origin}/api/public/marzpay/webhook`,
+            });
           } catch (e) {
             const msg = sanitizeServerError(e, "Payment request failed");
             const raw = e instanceof MarzPayError ? e.raw : null;
+            if (isDefinitiveMarzPayRejection(e)) {
+              await supabaseAdmin
+                .from("payments")
+                .update({ status: "failed", failure_reason: msg, raw })
+                .eq("id", payment.id);
+              if (discountPromo) {
+                await releaseReservedDiscountPromoServer(
+                  discountPromo.redemptionId,
+                  payment.id,
+                ).catch(() => {});
+              }
+              return mobileJson(
+                { error: "Payment request could not be completed. Please try again." },
+                400,
+                request,
+              );
+            }
             await supabaseAdmin
               .from("payments")
-              .update({ status: "failed", failure_reason: msg, raw })
+              .update({
+                status: "pending",
+                failure_reason: `Pending provider verification: ${msg}`.slice(0, 500),
+                ...(raw
+                  ? {
+                      raw: promoMeta
+                        ? { ...(typeof raw === "object" ? (raw as Record<string, unknown>) : {}), ...promoMeta }
+                        : raw,
+                    }
+                  : {}),
+              })
               .eq("id", payment.id);
-            return mobileJson({ error: "Payment request could not be completed. Please try again." }, 400, request);
+            return mobileJson(
+              {
+                paymentId: payment.id,
+                reference: payment.reference,
+                amountUgx: chargeAmountUgx,
+                planName: plan.name,
+                status: "pending",
+                pendingVerification: true,
+              },
+              202,
+              request,
+            );
           }
+
+          const mergedRaw = promoMeta
+            ? { ...(typeof res.raw === "object" && res.raw ? (res.raw as Record<string, unknown>) : {}), ...promoMeta }
+            : res.raw;
+          await supabaseAdmin
+            .from("payments")
+            .update({
+              provider_uuid: res.uuid ?? null,
+              provider_reference: res.providerReference ?? null,
+              raw: mergedRaw,
+            })
+            .eq("id", payment.id);
 
           return mobileJson(
             {
               paymentId: payment.id,
               reference: payment.reference,
-              amountUgx: plan.price_ugx,
+              amountUgx: chargeAmountUgx,
               planName: plan.name,
               status: "pending",
             },

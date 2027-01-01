@@ -303,7 +303,8 @@ export const searchMunowatchLiveFn = createServerFn({ method: "POST" })
       upstream = await searchMunowatch(data.query, data.type ?? "all");
     } catch (err) {
       // Upstream proxy offline/404 or hidden: seamlessly fall back to searching visible local catalog
-      const cleanPattern = `%${data.query.replace(/[%_]/g, "")}%`;
+      const safeSearch = data.query.replace(/[%_,()\\"']/g, " ").replace(/\s+/g, " ").trim();
+      const cleanPattern = `%${safeSearch}%`;
       const wantMovies = (data.type ?? "all") !== "series";
       const wantSeries = (data.type ?? "all") !== "movie";
 

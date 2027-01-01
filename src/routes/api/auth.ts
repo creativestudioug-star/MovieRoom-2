@@ -193,9 +193,10 @@ async function resolveNormalizedEmailFromIdentifier(identifier: string): Promise
       .from("profiles")
       .select("email")
       .in("phone", candidates)
-      .limit(1)
-      .maybeSingle();
-    if (data?.email) return normalizeEmailForSecurity(data.email);
+      .limit(2);
+    if (Array.isArray(data) && data.length === 1 && data[0]?.email) {
+      return normalizeEmailForSecurity(data[0].email);
+    }
   } catch {
     // Fall back to normalized identifier so lockouts still apply
   }
@@ -242,7 +243,7 @@ export async function handleWebAuthRequest(
       deps?.resolveUserSecurityMeta
         ? deps.resolveUserSecurityMeta(normalizedEmail)
         : lookupUserSecurityMetaByEmail(normalizedEmail),
-      checkAccountLockout({ email: normalizedEmail, nowMs }),
+      checkAccountLockout({ email: normalizedEmail, ip: rl.clientIp, nowMs }),
     ]);
     if (preLockout.isLocked) {
       logSecurityEvent({
@@ -419,6 +420,7 @@ export async function handleWebAuthRequest(
     await resetAccountLockout({
       email: normalizedEmail,
       userId: authResult.user.id,
+      ip: rl.clientIp,
     });
 
     logSecurityEvent({

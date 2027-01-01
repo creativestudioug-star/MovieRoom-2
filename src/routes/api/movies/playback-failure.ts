@@ -63,6 +63,12 @@ export const Route = createFileRoute("/api/movies/playback-failure")({
           return failureJson({ ok: false, error: "Invalid playback failure payload." }, 400, request);
         }
 
+        const { checkRateLimit } = await import("@/lib/rate-limit.server");
+        const rl = await checkRateLimit("general_api", `playback_failure:${authUser.userId}`);
+        if (!rl.allowed) {
+          return failureJson({ ok: false, error: "Too many playback reports. Please wait." }, 429, request);
+        }
+
         const data = parsed.data;
         const row = await recordPlaybackFailureServer({
           movieId: data.movieId ?? null,

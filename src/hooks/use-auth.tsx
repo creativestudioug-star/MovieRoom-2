@@ -181,15 +181,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         .catch(() => {});
     }
 
-    // Do not auto-kick while user is actively resolving the 3-device limit screen on /auth
-    if (window.location.pathname === "/auth") return;
-
     const checkSession = async () => {
+      // Do not auto-kick while user is actively resolving the 3-device limit screen on /auth
+      if (window.location.pathname === "/auth") return;
       try {
         const deviceId = await getOrCreateWebDeviceId();
         const res = await verifyDeviceFn({ data: { deviceId } });
         if (cancelled) return;
-        if (!res.valid && (res.reason === "revoked" || res.reason === "blocked")) {
+        if (
+          !res.valid &&
+          (res.reason === "revoked" || res.reason === "blocked" || res.reason === "unregistered")
+        ) {
           toast.error(res.message || "This device was logged out. Please sign in again.");
           await supabase.auth.signOut({ scope: "local" }).catch(() => {});
         }
@@ -198,7 +200,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    if (lastVerifiedUserRef.current !== userId) {
+    if (lastVerifiedUserRef.current !== userId && window.location.pathname !== "/auth") {
       lastVerifiedUserRef.current = userId;
       void checkSession();
     }

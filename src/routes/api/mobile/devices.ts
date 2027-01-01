@@ -13,12 +13,11 @@ import {
 } from "@/lib/devices.server";
 import { MobileDevicesBodySchema, parseStrictJsonBody } from "@/lib/validation.server";
 
+import { getClientIpAddress } from "@/lib/rate-limit.server";
+
 function getClientIp(request: Request): string | null {
-  return (
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-    request.headers.get("x-real-ip")?.trim() ||
-    null
-  );
+  const ip = getClientIpAddress(request);
+  return ip === "unknown" ? null : ip;
 }
 
 export const Route = createFileRoute("/api/mobile/devices")({

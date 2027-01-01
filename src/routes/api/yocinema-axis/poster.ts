@@ -2,12 +2,18 @@ import crypto from "node:crypto";
 import { createFileRoute } from "@tanstack/react-router";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import {
+  buildAxisPosterKey,
   getMemoryMirroredPosterUrl,
   isValidAxisPosterKey,
   lookupAxisPosterAsset,
   mirrorAxisPosterInBackground,
   type AxisPosterKind,
 } from "@/lib/axis-db-cache.server";
+import {
+  buildRateLimitedResponse,
+  checkRateLimit,
+  getClientIpAddress,
+} from "@/lib/rate-limit.server";
 import {
   getAxisDetailsRawPosterUrl,
   isAllowedAxisMediaUrl,
@@ -135,10 +141,16 @@ export async function handleAxisPosterRequest(
     });
   }
 
+  const clientIp = getClientIpAddress(request);
+  const rl = await checkRateLimit("general_api", `axis_poster:${clientIp}`);
+  if (!rl.allowed) {
+    return buildRateLimitedResponse(rl, { "cache-control": "no-store" }, "Too many poster requests");
+  }
+
   const reqUrl = new URL(request.url);
   const posterKey = (reqUrl.searchParams.get("k") ?? "").trim();
   const rawDetailPath = (reqUrl.searchParams.get("dp") ?? "").trim();
-  const detailPath = DETAIL_PATH_RE.test(rawDetailPath) ? rawDetailPath : null;
+  const requestedDetailPath = DETAIL_PATH_RE.test(rawDetailPath) ? rawDetailPath : null;
 
   if (!isValidAxisPosterKey(posterKey)) {
     return new Response("Invalid poster key", {
@@ -177,11 +189,37 @@ export async function handleAxisPosterRequest(
     return new Response(null, { status: 302, headers });
   }
 
-  // 2. Resolve latest allowed upstream Axis poster URL (memory/DB first, then detailPath fallback on cold starts)
+  // Security binding:
+  // - When a stored record exists for `k`, ALWAYS ignore the request `dp` and use `asset.detailPath` only.
+  // - When no stored record exists yet, derive the cache/mirror key from `dp` so an attacker cannot
+  //   poison another item's cache key `k` with an unrelated `dp`.
+  const inferredKind = asset?.kind ?? inferKindFromKey(posterKey);
+  const trustedDetailPath = asset ? (asset.detailPath ?? null) : requestedDetailPath;
+  const effectiveCacheKey = asset
+    ? posterKey
+    : trustedDetailPath
+      ? buildAxisPosterKey({ detailPath: trustedDetailPath, kind: inferredKind })
+      : posterKey;
+
+  if (!asset && effectiveCacheKey !== posterKey) {
+    const derivedMirrored = getMemoryMirroredPosterUrl(effectiveCacheKey);
+    if (derivedMirrored) {
+      const headers = buildPosterCacheHeaders(etag);
+      headers.set("Location", derivedMirrored);
+      return new Response(null, { status: 302, headers });
+    }
+    const derivedRamHit = readPosterRamCache(effectiveCacheKey);
+    if (derivedRamHit) {
+      const headers = buildPosterCacheHeaders(etag, derivedRamHit.contentType);
+      headers.set("Content-Length", String(derivedRamHit.bytes.byteLength));
+      return new Response(headOnly ? null : derivedRamHit.bytes, { status: 200, headers });
+    }
+  }
+
+  // 2. Resolve latest allowed upstream Axis poster URL (memory/DB first, then trusted detailPath fallback)
   let sourceUrl = asset?.sourceUrl && isAllowedAxisMediaUrl(asset.sourceUrl) ? asset.sourceUrl : null;
-  if (!sourceUrl && (detailPath || asset?.detailPath)) {
-    const fallbackDp = detailPath ?? asset!.detailPath!;
-    const freshUrl = await getAxisDetailsRawPosterUrl(fallbackDp).catch(() => null);
+  if (!sourceUrl && trustedDetailPath) {
+    const freshUrl = await getAxisDetailsRawPosterUrl(trustedDetailPath).catch(() => null);
     if (freshUrl && isAllowedAxisMediaUrl(freshUrl)) {
       sourceUrl = freshUrl;
     }
@@ -206,7 +244,7 @@ export async function handleAxisPosterRequest(
   const isWorkersRuntime =
     typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
   const inFlight = getPosterInFlight();
-  let fetchPromise = isWorkersRuntime ? undefined : inFlight.get(posterKey);
+  let fetchPromise = isWorkersRuntime ? undefined : inFlight.get(effectiveCacheKey);
   if (!fetchPromise) {
     const initialSourceUrl = sourceUrl;
     fetchPromise = (async (): Promise<FetchedPosterResult> => {
@@ -218,11 +256,9 @@ export async function handleAxisPosterRequest(
           signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
         });
 
-        // If the cached Axis image token expired (403/410), refresh once from detailPath
-        if ((upstream.status === 403 || upstream.status === 410) && (detailPath || asset?.detailPath)) {
-          const refreshedUrl = await getAxisDetailsRawPosterUrl(detailPath ?? asset!.detailPath!).catch(
-            () => null,
-          );
+        // If the cached Axis image token expired (403/410), refresh once from trustedDetailPath only
+        if ((upstream.status === 403 || upstream.status === 410) && trustedDetailPath) {
+          const refreshedUrl = await getAxisDetailsRawPosterUrl(trustedDetailPath).catch(() => null);
           if (refreshedUrl && refreshedUrl !== currentUrl && isAllowedAxisMediaUrl(refreshedUrl)) {
             currentUrl = refreshedUrl;
             upstream = await fetch(currentUrl, {
@@ -251,16 +287,16 @@ export async function handleAxisPosterRequest(
           return { ok: false, status: 502, message: "Poster image out of bounds" };
         }
 
-        writePosterRamCache(posterKey, buf, contentType);
+        writePosterRamCache(effectiveCacheKey, buf, contentType);
 
-        // Mirror to R2 or Supabase Storage asynchronously so all future requests hit permanent CDN directly
+        // Mirror to R2 or Supabase Storage asynchronously under the verified effectiveCacheKey
         mirrorAxisPosterInBackground({
-          posterKey,
+          posterKey: effectiveCacheKey,
           bytes: buf,
           contentType,
           subjectId: asset?.subjectId ?? null,
-          detailPath: detailPath ?? asset?.detailPath ?? null,
-          kind: asset?.kind ?? inferKindFromKey(posterKey),
+          detailPath: trustedDetailPath,
+          kind: inferredKind,
           sourceUrl: currentUrl,
         });
 
@@ -270,10 +306,10 @@ export async function handleAxisPosterRequest(
       }
     })();
     if (!isWorkersRuntime) {
-      inFlight.set(posterKey, fetchPromise);
+      inFlight.set(effectiveCacheKey, fetchPromise);
       void fetchPromise.finally(() => {
-        if (inFlight.get(posterKey) === fetchPromise) {
-          inFlight.delete(posterKey);
+        if (inFlight.get(effectiveCacheKey) === fetchPromise) {
+          inFlight.delete(effectiveCacheKey);
         }
       });
     }

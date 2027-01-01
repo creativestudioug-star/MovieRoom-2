@@ -28,22 +28,71 @@ export const initiatePayment = createServerFn({ method: "POST" })
 
     const phone = normaliseUgPhone(data.phone);
     if (!phone) throw new Error("Enter a valid MTN or Airtel Uganda number, e.g. 0772 123456");
-    const { MarzPayError, marzCollect, marzpayConfigured } = await import("./marzpay.server");
+    const { MarzPayError, isDefinitiveMarzPayRejection, marzCollect, marzpayConfigured } =
+      await import("./marzpay.server");
     if (!marzpayConfigured()) throw new Error("Payments are not configured yet. Please contact support.");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
 
     const { data: plan } = await supabaseAdmin.from("subscription_plans").select("*").eq("code", data.planCode).eq("active", true).maybeSingle();
     if (!plan) throw new Error("Plan not found");
 
+    // Reuse an existing recent pending payment for the same plan to prevent accidental double charges
+    const pendingCutoffIso = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const { data: existingPending } = await supabaseAdmin
+      .from("payments")
+      .select("id, amount_ugx")
+      .eq("user_id", context.userId)
+      .eq("plan_id", plan.id)
+      .eq("status", "pending")
+      .gte("created_at", pendingCutoffIso)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (existingPending) {
+      return {
+        paymentId: existingPending.id,
+        chargedAmountUgx: existingPending.amount_ugx,
+        reused: true,
+      };
+    }
+
     // Apply any active server-verified subscription_discount promo code (never trusting client price)
-    const { getActiveUserDiscountPromoServer } = await import("./promo.server");
+    const {
+      getActiveUserDiscountPromoServer,
+      releaseReservedDiscountPromoServer,
+      reserveDiscountPromoForPaymentServer,
+    } = await import("./promo.server");
     const { computeDiscountedUgxPrice } = await import("./promo-rules");
-    const discountPromo = await getActiveUserDiscountPromoServer(context.userId).catch(() => null);
+    const candidatePromo = await getActiveUserDiscountPromoServer(context.userId).catch(() => null);
+
+    const reference = crypto.randomUUID();
+    const { data: payment, error } = await supabaseAdmin
+      .from("payments")
+      .insert({
+        user_id: context.userId,
+        plan_id: plan.id,
+        amount_ugx: plan.price_ugx,
+        phone,
+        reference,
+        status: "pending",
+      })
+      .select("*")
+      .single();
+    if (error || !payment) throw new Error("Could not start payment");
+
+    // Atomically reserve the single-use discount code for THIS payment so concurrent checkouts cannot reuse it
+    let discountPromo: typeof candidatePromo = null;
+    if (candidatePromo) {
+      const reserved = await reserveDiscountPromoForPaymentServer(candidatePromo.redemptionId, payment.id);
+      if (reserved) {
+        discountPromo = candidatePromo;
+      }
+    }
+
     const chargeAmountUgx = discountPromo
       ? computeDiscountedUgxPrice(plan.price_ugx, discountPromo.discountPercentage)
       : plan.price_ugx;
 
-    const reference = crypto.randomUUID();
     const promoMeta = discountPromo
       ? {
           appliedPromoRedemptionId: discountPromo.redemptionId,
@@ -53,25 +102,18 @@ export const initiatePayment = createServerFn({ method: "POST" })
         }
       : null;
 
-    const { data: payment, error } = await supabaseAdmin
-      .from("payments")
-      .insert({
-        user_id: context.userId,
-        plan_id: plan.id,
-        amount_ugx: chargeAmountUgx,
-        phone,
-        reference,
-        status: "pending",
-        ...(promoMeta ? { raw: promoMeta } : {}),
-      })
-      .select("*")
-      .single();
-    if (error || !payment) throw new Error("Could not start payment");
+    if (discountPromo) {
+      await supabaseAdmin
+        .from("payments")
+        .update({ amount_ugx: chargeAmountUgx, raw: promoMeta })
+        .eq("id", payment.id);
+    }
 
     const { getPublicSiteOrigin } = await import("./env.server");
     const origin = getPublicSiteOrigin(getRequest());
+    let res: Awaited<ReturnType<typeof marzCollect>>;
     try {
-      const res = await marzCollect({
+      res = await marzCollect({
         amount: chargeAmountUgx,
         phone,
         reference: payment.reference || reference,
@@ -80,19 +122,51 @@ export const initiatePayment = createServerFn({ method: "POST" })
           : `MovieStream ${plan.name} plan`,
         callbackUrl: `${origin}/api/public/marzpay/webhook`,
       });
-      const mergedRaw = promoMeta
-        ? { ...(typeof res.raw === "object" && res.raw ? (res.raw as Record<string, unknown>) : {}), ...promoMeta }
-        : res.raw;
-      await supabaseAdmin.from("payments").update({ provider_uuid: res.uuid ?? null, provider_reference: res.providerReference ?? null, raw: mergedRaw }).eq("id", payment.id);
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Payment request failed";
       const raw = e instanceof MarzPayError ? e.raw : null;
+      if (isDefinitiveMarzPayRejection(e)) {
+        await supabaseAdmin
+          .from("payments")
+          .update({ status: "failed", failure_reason: msg, raw })
+          .eq("id", payment.id);
+        if (discountPromo) {
+          await releaseReservedDiscountPromoServer(discountPromo.redemptionId, payment.id).catch(() => {});
+        }
+        throw new Error(msg);
+      }
       await supabaseAdmin
         .from("payments")
-        .update({ status: "failed", failure_reason: msg, raw })
+        .update({
+          status: "pending",
+          failure_reason: `Pending provider verification: ${msg}`.slice(0, 500),
+          ...(raw
+            ? {
+                raw: promoMeta
+                  ? { ...(typeof raw === "object" ? (raw as Record<string, unknown>) : {}), ...promoMeta }
+                  : raw,
+              }
+            : {}),
+        })
         .eq("id", payment.id);
-      throw new Error(msg);
+      return {
+        paymentId: payment.id,
+        chargedAmountUgx: chargeAmountUgx,
+        pendingVerification: true,
+      };
     }
+
+    const mergedRaw = promoMeta
+      ? { ...(typeof res.raw === "object" && res.raw ? (res.raw as Record<string, unknown>) : {}), ...promoMeta }
+      : res.raw;
+    await supabaseAdmin
+      .from("payments")
+      .update({
+        provider_uuid: res.uuid ?? null,
+        provider_reference: res.providerReference ?? null,
+        raw: mergedRaw,
+      })
+      .eq("id", payment.id);
     return { paymentId: payment.id, chargedAmountUgx: chargeAmountUgx };
   });
 

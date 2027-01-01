@@ -11,7 +11,11 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { getRemainingPreviewSeconds, verifyActiveSubscription } from "./access.server";
+import {
+  getRemainingPreviewSeconds,
+  recordPreviewStreamIssued,
+  verifyActiveSubscription,
+} from "./access.server";
 import { catalogCache, invalidateCatalogCache } from "./cache.server";
 import {
   EXTERNAL_MOVIE_APIS_DISCONNECTED,
@@ -49,7 +53,7 @@ import {
   resolveSupabaseStorageStreamUrl,
 } from "./storage-stream.server";
 
-export const SUPPLIED_MOVIESLINKS_RELATIVE_PATH = "public/assets/aistudio/movieslinks_9665087a.txt";
+export const SUPPLIED_MOVIESLINKS_RELATIVE_PATH = "data/private/movieslinks_9665087a.txt";
 export const SUPPLIED_MOVIESLINKS_FILENAME = "movieslinks_9665087a.txt";
 const PAID_SIGNED_URL_TTL_SECONDS = 60 * 30;
 const MAX_VERIFY_REDIRECTS = 3;
@@ -176,7 +180,13 @@ export type AuthorizedPlaybackResult =
   | {
       ok: false;
       status: number;
-      reason: "preview-used" | "promo-expired" | "not-found" | "no-stream-url" | "provider-error";
+      reason:
+        | "preview-used"
+        | "preview-not-available"
+        | "promo-expired"
+        | "not-found"
+        | "no-stream-url"
+        | "provider-error";
       message: string;
       previewRemaining?: number;
     };
@@ -190,6 +200,58 @@ let cachedSuppliedIndex: {
 
 // Additional imported records merged by externalMovieId (never duplicates existing IDs)
 const runtimeMergedRecords = new Map<string, ParsedMovieLinkRecord>();
+const MAX_VERIFICATION_CACHE_ENTRIES = 2_000;
+const ISSUED_LINK_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const MAX_ISSUED_LINK_ENTRIES = 5_000;
+const recentIssuedExternalLinks = new Map<string, number>();
+
+function setBoundedVerificationCache(
+  key: string,
+  value: {
+    verificationStatus: StreamingVerificationStatus;
+    httpStatus: number | null;
+    acceptsRanges: boolean | null;
+    contentType: string | null;
+    lastVerifiedAt: string;
+    lastError: string | null;
+  },
+): void {
+  if (runtimeVerificationCache.has(key)) {
+    runtimeVerificationCache.delete(key);
+  }
+  runtimeVerificationCache.set(key, value);
+  while (runtimeVerificationCache.size > MAX_VERIFICATION_CACHE_ENTRIES) {
+    const oldest = runtimeVerificationCache.keys().next().value;
+    if (oldest === undefined) break;
+    runtimeVerificationCache.delete(oldest);
+  }
+}
+
+export function recordIssuedExternalPlayback(userId: string, externalMovieId: string | null | undefined): void {
+  if (!userId || !externalMovieId) return;
+  const k = `${userId}:${externalMovieId}`;
+  const exp = Date.now() + ISSUED_LINK_TTL_MS;
+  if (recentIssuedExternalLinks.has(k)) recentIssuedExternalLinks.delete(k);
+  recentIssuedExternalLinks.set(k, exp);
+  while (recentIssuedExternalLinks.size > MAX_ISSUED_LINK_ENTRIES) {
+    const oldest = recentIssuedExternalLinks.keys().next().value;
+    if (oldest === undefined) break;
+    recentIssuedExternalLinks.delete(oldest);
+  }
+}
+
+export function wasRecentlyIssuedExternalPlayback(userId: string | null | undefined, externalMovieId: string | null | undefined): boolean {
+  if (!userId || !externalMovieId) return false;
+  const k = `${userId}:${externalMovieId}`;
+  const exp = recentIssuedExternalLinks.get(k);
+  if (!exp) return false;
+  if (exp <= Date.now()) {
+    recentIssuedExternalLinks.delete(k);
+    return false;
+  }
+  return true;
+}
+
 const runtimeVerificationCache = new Map<
   string,
   {
@@ -1568,8 +1630,12 @@ export async function recordPlaybackFailureServer(input: {
   runtimeFailureReports.unshift(row);
   if (runtimeFailureReports.length > 250) runtimeFailureReports.length = 250;
 
-  if (row.externalMovieId && (row.errorCode.includes("expired") || row.httpStatus === 403 || row.httpStatus === 410)) {
-    runtimeVerificationCache.set(row.externalMovieId, {
+  if (
+    row.externalMovieId &&
+    (row.errorCode.includes("expired") || row.httpStatus === 403 || row.httpStatus === 410) &&
+    wasRecentlyIssuedExternalPlayback(row.userId, row.externalMovieId)
+  ) {
+    setBoundedVerificationCache(row.externalMovieId, {
       verificationStatus: "expired",
       httpStatus: row.httpStatus,
       acceptsRanges: null,
@@ -1967,6 +2033,22 @@ export async function authorizeMoviePlaybackServer(params: {
     };
   }
 
+  // Server-side enforcement: charge elapsed preview time since last issued stream/ticket
+  // and stamp a new active timestamp so clients that omit heartbeats still burn allowance.
+  const effectivePreviewRemaining = premium
+    ? null
+    : await recordPreviewStreamIssued(supabaseAdmin, params.userId);
+  if (!premium && (effectivePreviewRemaining ?? 0) <= 0) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "preview-used",
+      previewRemaining: 0,
+      message:
+        "Your 30-minute free preview has ended. Subscribe to unlock full unlimited playback.",
+    };
+  }
+
   // 2. Locate movie record & media_sources using shared coalesced cache (prevents duplicate DB reads under concurrency)
   let movieRow: Record<string, unknown> | null = null;
   let cachedMediaSource: Awaited<ReturnType<typeof loadCachedMovieStreamBundleById>>["mediaSource"] = null;
@@ -1993,20 +2075,79 @@ export async function authorizeMoviePlaybackServer(params: {
   if (!movieRow) {
     const directHit = lookupDirectCdnMovieByIdOrSlug(idOrSlug);
     if (directHit) {
+      if (!isAdmin) {
+        try {
+          const { getUnpublishedMoviesSnapshot, isLiveMovieUnpublished } = await import(
+            "./unpublished-movies.server"
+          );
+          const unpublishedSnap = await getUnpublishedMoviesSnapshot();
+          if (
+            isLiveMovieUnpublished(
+              { munowatch_id: directHit.record.externalMovieId, slug: directHit.movie.slug },
+              unpublishedSnap,
+            )
+          ) {
+            return {
+              ok: false,
+              status: 404,
+              reason: "not-found",
+              message: "This title is not currently available.",
+            };
+          }
+        } catch {
+          return {
+            ok: false,
+            status: 503,
+            reason: "provider-error",
+            message: "Unable to verify title availability right now. Please try again.",
+          };
+        }
+      }
       const format =
         directHit.record.urlKind === "hls"
           ? "hls"
           : directHit.record.urlKind === "direct_mp4" || directHit.record.urlKind === "firebase_storage"
             ? "mp4"
             : "other";
+      let playbackUrl = directHit.playbackUrl;
+      let fallbackUrls = directHit.fallbackUrls;
+      let expiresAt: string | null = null;
+      if (!premium) {
+        const munoMod = await import("./munowatch.server");
+        if (!munoMod.isSafeMunowatchMediaUrl(directHit.playbackUrl)) {
+          return {
+            ok: false,
+            status: 403,
+            reason: "preview-not-available",
+            message: "Free preview is unavailable for this source.",
+          };
+        }
+        const ticketTtl = Math.max(
+          25,
+          Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+        );
+        const exp = Math.floor(Date.now() / 1000) + ticketTtl;
+        const ticket = munoMod.signMunowatchTicket({
+          kind: "movie",
+          munowatchId: directHit.record.externalMovieId || directHit.movie.id,
+          userId: params.userId,
+          isFreePreview: true,
+          sealedUrl: munoMod.sealMunowatchUpstreamUrl(directHit.playbackUrl),
+          exp,
+        });
+        playbackUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
+        fallbackUrls = [];
+        expiresAt = new Date(exp * 1000).toISOString();
+      }
+      recordIssuedExternalPlayback(params.userId, directHit.record.externalMovieId);
       return {
         ok: true,
         movieId: directHit.movie.id,
         slug: directHit.movie.slug,
         title: directHit.movie.title,
         externalMovieId: directHit.record.externalMovieId,
-        playbackUrl: directHit.playbackUrl,
-        fallbackUrls: directHit.fallbackUrls,
+        playbackUrl,
+        fallbackUrls,
         format,
         provider: "direct",
         cdnDomain: directHit.cdnDomain,
@@ -2014,10 +2155,10 @@ export async function authorizeMoviePlaybackServer(params: {
         subtitleUrl: null,
         subtitleLabel: null,
         resumePosition: 0,
-        previewRemaining: premium ? null : (previewRemaining ?? FREE_PREVIEW_SECONDS),
+        previewRemaining: premium ? null : (effectivePreviewRemaining ?? FREE_PREVIEW_SECONDS),
         previewLimitSeconds: FREE_PREVIEW_SECONDS,
         isPremium: premium,
-        expiresAt: null,
+        expiresAt,
         resolveMs: Math.max(0, Date.now() - startedAt),
       };
     }
@@ -2157,14 +2298,46 @@ export async function authorizeMoviePlaybackServer(params: {
           ? "mp4"
           : "other";
 
+    let playbackUrl = primaryDirect;
+    let fallbackUrls = directCandidates.slice(1);
+    let expiresAt: string | null = null;
+    if (!premium) {
+      const munoMod = await import("./munowatch.server");
+      if (!munoMod.isSafeMunowatchMediaUrl(primaryDirect)) {
+        return {
+          ok: false,
+          status: 403,
+          reason: "preview-not-available",
+          message: "Free preview is unavailable for this source.",
+        };
+      }
+      const ticketTtl = Math.max(
+        25,
+        Math.min(FREE_PREVIEW_SECONDS + 20, (previewRemaining ?? FREE_PREVIEW_SECONDS) + 20),
+      );
+      const exp = Math.floor(Date.now() / 1000) + ticketTtl;
+      const ticket = munoMod.signMunowatchTicket({
+        kind: "movie",
+        munowatchId: externalMovieId || movieId,
+        userId: params.userId,
+        isFreePreview: true,
+        sealedUrl: munoMod.sealMunowatchUpstreamUrl(primaryDirect),
+        exp,
+      });
+      playbackUrl = `/api/munowatch/play?ticket=${encodeURIComponent(ticket)}`;
+      fallbackUrls = [];
+      expiresAt = new Date(exp * 1000).toISOString();
+    }
+
+    recordIssuedExternalPlayback(params.userId, externalMovieId);
     return {
       ok: true,
       movieId,
       slug,
       title,
       externalMovieId,
-      playbackUrl: primaryDirect,
-      fallbackUrls: directCandidates.slice(1),
+      playbackUrl,
+      fallbackUrls,
       format,
       provider: "direct",
       cdnDomain: classifiedPrimary.cdnDomain,
@@ -2172,10 +2345,10 @@ export async function authorizeMoviePlaybackServer(params: {
       subtitleUrl: src?.subtitle_url ?? null,
       subtitleLabel: src?.subtitle_label ?? null,
       resumePosition,
-      previewRemaining: premium ? null : (previewRemaining ?? FREE_PREVIEW_SECONDS),
+      previewRemaining: premium ? null : (effectivePreviewRemaining ?? FREE_PREVIEW_SECONDS),
       previewLimitSeconds: FREE_PREVIEW_SECONDS,
       isPremium: premium,
-      expiresAt: null,
+      expiresAt,
       resolveMs: Math.max(0, Date.now() - startedAt),
     };
   }

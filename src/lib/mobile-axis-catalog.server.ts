@@ -497,12 +497,12 @@ export async function loadAxisMobileCatalog(params: {
       years: [],
       genreSections: [],
       plans: [],
-      totalMovies: browseRes.hasMore ? page * limit + limit : movies.length,
-      totalSeries: browseRes.hasMore ? page * limit + limit : series.length,
+      totalMovies: browseRes.hasMore ? page * limit + limit : (page - 1) * limit + movies.length,
+      totalSeries: browseRes.hasMore ? page * limit + limit : (page - 1) * limit + series.length,
       page,
       limit,
-      hasMoreMovies: type === "movies" && browseRes.hasMore && movies.length > 0,
-      hasMoreSeries: type === "series" && browseRes.hasMore && series.length > 0,
+      hasMoreMovies: type === "movies" && browseRes.hasMore,
+      hasMoreSeries: type === "series" && browseRes.hasMore,
     };
   }
 

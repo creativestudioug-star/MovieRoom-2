@@ -86,11 +86,32 @@ export function buildBrandedOverlayFilter(): string {
   ].join(";");
 }
 
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "0.0.0.0" ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.startsWith("169.254.") ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^f[cd][0-9a-f]{2}:/i.test(host) ||
+    /^fe80:/i.test(host)
+  );
+}
+
 function isValidHttpSourceUrl(raw: string): boolean {
   if (!raw || /[\r\n\0]/.test(raw)) return false;
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (isPrivateOrLocalHost(parsed.hostname)) return false;
+    return true;
   } catch {
     return false;
   }
@@ -120,7 +141,7 @@ export function buildBrandedFfmpegArgs(params: {
     "error",
     "-nostdin",
     "-protocol_whitelist",
-    "file,http,https,httpproxy,tcp,tls,crypto",
+    "http,https,tcp,tls,crypto",
     "-reconnect",
     "1",
     "-reconnect_streamed",
@@ -133,6 +154,8 @@ export function buildBrandedFfmpegArgs(params: {
     formatFfmpegHeaders(params.extraHeaders),
     "-i",
     params.sourceUrl,
+    "-protocol_whitelist",
+    "file",
     "-i",
     params.logoPath,
     "-filter_complex",

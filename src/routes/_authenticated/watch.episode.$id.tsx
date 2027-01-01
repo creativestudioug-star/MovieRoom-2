@@ -14,6 +14,7 @@ import {
   preconnectMediaOrigin,
 } from "@/lib/stream-warm";
 import { getStream, previewHeartbeat } from "@/lib/stream.functions";
+import { getOrCreateWebDeviceId } from "@/lib/web-device-id";
 import {
   buildAuthRedirectSearch,
   isUnauthorizedAuthError,
@@ -40,14 +41,19 @@ export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
   loader: ({ context, params }) => {
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(episodeDetailQuery(params.id)).catch(() => null);
-    void context.queryClient
-      .prefetchQuery({
-        queryKey: ["stream-ep", params.id, 0],
-        staleTime: 240_000,
-        gcTime: 360_000,
-        queryFn: () => getStream({ data: { episodeId: params.id } }),
-      })
-      .catch(() => null);
+    if (typeof window !== "undefined") {
+      void context.queryClient
+        .prefetchQuery({
+          queryKey: ["stream-ep", params.id, 0],
+          staleTime: 240_000,
+          gcTime: 360_000,
+          queryFn: async () => {
+            const deviceId = await getOrCreateWebDeviceId();
+            return getStream({ data: { episodeId: params.id, deviceId } });
+          },
+        })
+        .catch(() => null);
+    }
   },
   head: () => ({
     meta: [
@@ -79,6 +85,7 @@ function WatchEpisode() {
     preconnectKnownVideoCdn();
     clickStartedAtRef.current = consumePlayClickStart();
     autoRefreshCountRef.current = 0;
+    authRedirectedRef.current = false;
     setRefreshNonce(0);
     setClientStreamFetchMs(undefined);
   }, [id]);
@@ -99,8 +106,13 @@ function WatchEpisode() {
         detail: { route: "watch.episode.$id", refreshNonce },
       });
       try {
+        const deviceId = await getOrCreateWebDeviceId();
         const res = await fetchStream({
-          data: { episodeId: id, ...(refreshNonce > 0 ? { forceRefresh: true } : {}) },
+          data: {
+            episodeId: id,
+            deviceId,
+            ...(refreshNonce > 0 ? { forceRefresh: true } : {}),
+          },
         });
         const elapsed = Math.max(0, Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0));
         setClientStreamFetchMs(res.ok && typeof res.resolveMs === "number" ? Math.max(elapsed, res.resolveMs) : elapsed);
@@ -279,7 +291,7 @@ function WatchEpisode() {
   const resolvedStartAt = useMemo(() => {
     const localResume = getResumePositionForKey(episodeItemKey);
     const serverResume = s?.ok ? s.resumePosition ?? 0 : 0;
-    if (localResume !== null && localResume > 0) return localResume;
+    if (localResume !== null) return localResume;
     return serverResume;
   }, [episodeItemKey, s]);
 

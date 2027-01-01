@@ -10,6 +10,8 @@ export const MAX_WEBHOOK_JSON_BYTES = 64 * 1024; // 64 KB
 
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+// eslint-disable-next-line no-control-regex
+const HAS_CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const DANGEROUS_HTML_RE = /[<>]/g;
 
 /**
@@ -82,7 +84,7 @@ export const StrictIdentifierSchema = z
   .trim()
   .min(3, "Email or phone number is required")
   .max(254, "Identifier is too long")
-  .refine((v) => !CONTROL_CHARS_RE.test(v), "Invalid identifier");
+  .refine((v) => !HAS_CONTROL_CHAR_RE.test(v), "Invalid identifier");
 
 export const StrictFullNameSchema = z
   .string()
