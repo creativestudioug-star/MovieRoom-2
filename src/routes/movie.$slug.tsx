@@ -15,6 +15,7 @@ import {
 } from "@/lib/cdn";
 import { warmMovieStream } from "@/lib/stream-warm";
 import { useWatchGuard } from "@/hooks/use-watch-guard";
+import { useWatchProgressForTitle } from "@/hooks/use-watch-history";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { MovieRow } from "@/components/ms/MovieRow";
@@ -178,6 +179,11 @@ function MovieDetails() {
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
   const cfEnvEnabled = useCfImageResizingEnabled();
   const { active: dataSaverActive } = useDataSaver();
+  const watchStatus = useWatchProgressForTitle({
+    contentId: movie?.id ?? null,
+    slug: movie?.slug ?? slug,
+    mediaType: "movie",
+  });
 
   // Begin resolving and caching the streaming source in the background as soon as
   // the user opens Movie Details (returns only safe preconnect metadata, never URLs).
@@ -404,6 +410,32 @@ function MovieDetails() {
                 </>
               )}
             </dl>
+            {watchStatus.status !== "none" && (
+              <div className="max-w-sm space-y-1.5 pt-1" data-testid="movie-detail-progress">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">
+                    {watchStatus.status === "watched"
+                      ? "Watched"
+                      : `${watchStatus.progressPercent}% watched`}
+                  </span>
+                  {watchStatus.status === "in_progress" && watchStatus.remainingLabel && (
+                    <span className="tabular-nums">{watchStatus.remainingLabel}</span>
+                  )}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                  <div
+                    className="h-full bg-primary transition-[width] duration-300"
+                    style={{
+                      width: `${
+                        watchStatus.status === "watched"
+                          ? 100
+                          : Math.max(4, watchStatus.progressPercent)
+                      }%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
             <div className="flex flex-col gap-2.5 pt-2 sm:flex-row sm:flex-wrap sm:gap-3 [&>*]:w-full sm:[&>*]:w-auto">
               <Button
                 type="button"
@@ -425,6 +457,7 @@ function MovieDetails() {
                     movieId: movie.id,
                     slug: movie.slug,
                     title: movie.title,
+                    ...(watchStatus.status === "watched" ? { startAtBeginning: true } : {}),
                   });
                 }}
               >
@@ -434,7 +467,12 @@ function MovieDetails() {
                   </>
                 ) : (
                   <>
-                    <Play className="fill-current" /> Watch Now
+                    <Play className="fill-current" />{" "}
+                    {watchStatus.status === "watched"
+                      ? "Watch again"
+                      : watchStatus.status === "in_progress"
+                        ? "Resume"
+                        : "Watch Now"}
                   </>
                 )}
               </Button>

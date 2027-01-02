@@ -222,7 +222,7 @@ export async function setUserContentPreference(
     const { data: authUser } = await supabaseAdmin.auth.admin.getUserById(cleanId).catch(() => ({
       data: { user: null },
     }));
-    const email = authUser?.user?.email ?? "";
+    const email = (authUser?.user?.email ?? "").trim().toLowerCase();
     const meta = (authUser?.user?.user_metadata ?? {}) as Record<string, unknown>;
     await supabaseAdmin.from("profiles").upsert(
       {

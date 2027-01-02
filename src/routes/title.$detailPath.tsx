@@ -1,9 +1,10 @@
 import { createFileRoute, Link, redirect } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import {
   Captions,
+  Check,
   Film,
   Globe,
   Languages,
@@ -28,6 +29,13 @@ import { preconnectKnownAxisCdn, warmAxisStream } from "@/lib/stream-warm";
 import { AXIS_NON_TRANSLATED_ENABLED, HIDE_ALL_PUBLIC_CATALOG } from "@/lib/catalog";
 import { AdminUnpublishMovieButton } from "@/components/ms/admin/AdminUnpublishMovieButton";
 import { AxisDownloadButton } from "@/components/ms/Premium";
+import { useWatchHistory } from "@/hooks/use-watch-history";
+import {
+  buildAxisEpisodeItemKey,
+  computeProgressPercent,
+  isCompletedProgress,
+  resolveTitleProgressState,
+} from "@/lib/watch-history";
 import { cn } from "@/lib/utils";
 
 type TitleDetailSearch = {
@@ -99,6 +107,53 @@ function AxisTitleDetailPage() {
     });
   }, [loadedPlayPath, loadedDetails?.hasResource, loadedIsTv, loadedSeasonNum]);
 
+  const { items: watchHistoryItems } = useWatchHistory({ catalog: "non_translated" });
+  const currentEpRef = useRef<HTMLDivElement | null>(null);
+  const loadedSeasonList = useMemo(() => loadedSeasons?.seasons ?? [], [loadedSeasons]);
+  const catalogEpisodes = useMemo(() => {
+    if (!loadedIsTv || !loadedDetails || !loadedPlayPath) return [];
+    const out: {
+      seasonNumber: number;
+      episodeNumber: number;
+      title: string;
+      watchUrl: string;
+      thumbnailUrl: string | null;
+    }[] = [];
+    for (const s of loadedSeasonList) {
+      for (let ep = 1; ep <= s.maxEp; ep++) {
+        out.push({
+          seasonNumber: s.season,
+          episodeNumber: ep,
+          title: `Episode ${ep}`,
+          watchUrl: `/watch/title/${encodeURIComponent(loadedPlayPath)}?type=tv&season=${s.season}&episode=${ep}&maxEp=${s.maxEp}&back=${encodeURIComponent(loadedDetails.detailPath)}&title=${encodeURIComponent(loadedDetails.title)}`,
+          thumbnailUrl: loadedDetails.cover || null,
+        });
+      }
+    }
+    return out;
+  }, [loadedIsTv, loadedSeasonList, loadedPlayPath, loadedDetails]);
+
+  const titleProgress = useMemo(
+    () =>
+      resolveTitleProgressState(watchHistoryItems, {
+        detailPath: loadedDetails?.detailPath ?? detailPath,
+        mediaType: loadedIsTv ? "series" : "movie",
+        catalogEpisodes,
+      }),
+    [watchHistoryItems, loadedDetails?.detailPath, detailPath, loadedIsTv, catalogEpisodes],
+  );
+
+  const primarySeason =
+    loadedIsTv && titleProgress.seasonNumber ? titleProgress.seasonNumber : loadedSeasonNum;
+  const primaryEpisode =
+    loadedIsTv && titleProgress.episodeNumber ? titleProgress.episodeNumber : 1;
+
+  useEffect(() => {
+    if (loadedIsTv && currentEpRef.current) {
+      currentEpRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [loadedIsTv, primarySeason, primaryEpisode, loadedSeasonNum]);
+
   if (detailsQuery.isLoading) {
     return (
       <div className="flex min-h-[70vh] flex-col items-center justify-center gap-3 pt-20">
@@ -143,7 +198,7 @@ function AxisTitleDetailPage() {
   const activePlayPath = selectedDubPath || details.detailPath;
   const activeDubObj = audioDubs.find((d) => d.detailPath === selectedDubPath) ?? null;
 
-  const seasonList = seasons?.seasons ?? [];
+  const seasonList = loadedSeasonList;
   const activeSeasonInfo =
     seasonList.find((s) => s.season === selectedSeason) ?? seasonList[0] ?? null;
   const activeSeasonNum = activeSeasonInfo?.season ?? 1;
@@ -337,6 +392,34 @@ function AxisTitleDetailPage() {
                 </div>
               )}
 
+              {/* Movie progress bar & remaining time */}
+              {!isTv && titleProgress.status !== "none" && (
+                <div className="max-w-sm space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">
+                      {titleProgress.status === "watched"
+                        ? "Watched"
+                        : `${titleProgress.progressPercent}% watched`}
+                    </span>
+                    {titleProgress.status === "in_progress" && titleProgress.remainingLabel && (
+                      <span className="tabular-nums">{titleProgress.remainingLabel}</span>
+                    )}
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                    <div
+                      className="h-full bg-primary transition-[width] duration-300"
+                      style={{
+                        width: `${
+                          titleProgress.status === "watched"
+                            ? 100
+                            : Math.max(4, titleProgress.progressPercent)
+                        }%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Action buttons */}
               <div className="flex flex-wrap items-center gap-3 pt-2">
                 {details.hasResource ? (
@@ -348,17 +431,26 @@ function AxisTitleDetailPage() {
                         type: isTv ? "tv" : "movie",
                         ...(isTv
                           ? {
-                              season: activeSeasonNum,
-                              episode: 1,
-                              maxEp: activeSeasonInfo?.maxEp,
+                              season: primarySeason,
+                              episode: primaryEpisode,
+                              maxEp:
+                                seasonList.find((s) => s.season === primarySeason)?.maxEp ??
+                                activeSeasonInfo?.maxEp,
                             }
                           : {}),
                         back: details.detailPath,
                         title: details.title,
+                        ...(titleProgress.status === "watched" ? { start: 0 } : {}),
                       }}
                     >
                       <Play className="size-4 fill-current" />
-                      {isTv ? `Watch S${activeSeasonNum} E1` : "Watch Now"}
+                      {titleProgress.status === "watched"
+                        ? "Watch again"
+                        : titleProgress.status === "in_progress"
+                          ? titleProgress.actionLabel
+                          : isTv
+                            ? `Watch S${activeSeasonNum} E1`
+                            : "Watch Now"}
                     </Link>
                   </Button>
                 ) : (
@@ -425,39 +517,79 @@ function AxisTitleDetailPage() {
           </div>
 
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
-            {episodeNumbers.map((ep) => (
-              <div
-                key={ep}
-                className="group flex items-center gap-1.5 rounded-lg border border-border/80 bg-surface/80 pl-3 pr-2 py-2 transition-colors hover:border-primary/70 hover:bg-primary/5"
-              >
-                <Link
-                  to="/watch/title/$detailPath"
-                  params={{ detailPath: activePlayPath }}
-                  search={{
-                    type: "tv",
-                    season: activeSeasonNum,
-                    episode: ep,
-                    maxEp: activeSeasonInfo?.maxEp,
-                    back: details.detailPath,
-                    title: details.title,
-                  }}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-2 py-1 text-sm font-medium text-foreground transition-colors group-hover:text-primary"
+            {episodeNumbers.map((ep) => {
+              const epKey = buildAxisEpisodeItemKey(details.detailPath, activeSeasonNum, ep);
+              const epItem = watchHistoryItems.find((i) => i.itemKey === epKey);
+              const isFinished = epItem
+                ? isCompletedProgress(epItem.positionSeconds, epItem.durationSeconds, {
+                    finished: epItem.finished,
+                    creditsStartSeconds: epItem.creditsStartSeconds,
+                  })
+                : false;
+              const pct = epItem
+                ? isFinished
+                  ? 100
+                  : computeProgressPercent(epItem.positionSeconds, epItem.durationSeconds)
+                : 0;
+              const isCurrent =
+                isTv &&
+                titleProgress.status === "in_progress" &&
+                primarySeason === activeSeasonNum &&
+                primaryEpisode === ep;
+              return (
+                <div
+                  key={ep}
+                  ref={isCurrent ? currentEpRef : undefined}
+                  data-current-episode={isCurrent ? "true" : undefined}
+                  className={cn(
+                    "group relative flex items-center gap-1.5 overflow-hidden rounded-lg border pl-3 pr-2 py-2 transition-colors",
+                    isCurrent
+                      ? "border-primary bg-primary/10 ring-1 ring-primary/60"
+                      : "border-border/80 bg-surface/80 hover:border-primary/70 hover:bg-primary/5",
+                  )}
                 >
-                  <span className="truncate">Episode {ep}</span>
-                  <Play className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:fill-primary group-hover:text-primary" />
-                </Link>
-                {details.hasResource && (
-                  <AxisDownloadButton
-                    detailPath={activePlayPath}
-                    type="tv"
-                    title={details.title}
-                    season={activeSeasonNum}
-                    episode={ep}
-                    compact
-                  />
-                )}
-              </div>
-            ))}
+                  <Link
+                    to="/watch/title/$detailPath"
+                    params={{ detailPath: activePlayPath }}
+                    search={{
+                      type: "tv",
+                      season: activeSeasonNum,
+                      episode: ep,
+                      maxEp: activeSeasonInfo?.maxEp,
+                      back: details.detailPath,
+                      title: details.title,
+                      ...(isFinished ? { start: 0 } : {}),
+                    }}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-2 py-1 text-sm font-medium text-foreground transition-colors group-hover:text-primary"
+                  >
+                    <span className="truncate">Episode {ep}</span>
+                    {isFinished ? (
+                      <Check
+                        aria-label="Watched"
+                        className="size-3.5 shrink-0 text-primary stroke-[3]"
+                      />
+                    ) : (
+                      <Play className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:fill-primary group-hover:text-primary" />
+                    )}
+                  </Link>
+                  {details.hasResource && (
+                    <AxisDownloadButton
+                      detailPath={activePlayPath}
+                      type="tv"
+                      title={details.title}
+                      season={activeSeasonNum}
+                      episode={ep}
+                      compact
+                    />
+                  )}
+                  {!isFinished && pct > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-white/20">
+                      <div className="h-full bg-primary" style={{ width: `${Math.max(4, pct)}%` }} />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </section>
       )}

@@ -14,6 +14,7 @@ import {
   classifyDownloadError,
   DOWNLOAD_CHUNK_BYTES,
   downloadManager,
+  getMaxBlobFallbackBytes,
   isRetryableDownloadStatus,
   isVisibleInActiveDownloads,
   parseContentRangeTotal,
@@ -60,6 +61,7 @@ function installInMemoryIndexedDb() {
           map.set(key, val);
           completeSoon();
         },
+        get: (key: string) => makeReq(map.get(String(key))),
         delete: (key: string) => {
           map.delete(String(key));
           completeSoon();
@@ -71,6 +73,12 @@ function installInMemoryIndexedDb() {
               [...map.values()].filter(
                 (v) => (v as Record<string, unknown>)["downloadId"] === downloadId,
               ),
+            ),
+          getAllKeys: (range: { onlyValue?: string }) =>
+            makeReq(
+              [...map.entries()]
+                .filter(([, v]) => (v as Record<string, unknown>)["downloadId"] === range.onlyValue)
+                .map(([k]) => k),
             ),
           openKeyCursor: (range: { onlyValue?: string }) => {
             const keys = [...map.entries()]
@@ -452,5 +460,11 @@ describe("Resumable Range download manager & network error classification", () =
       `bytes=${DOWNLOAD_CHUNK_BYTES}-${totalSize - 1}`,
     ]);
     expect(downloadManager.getRecord(id)?.downloadedBytes).toBe(totalSize);
+  });
+
+  it("caps Blob fallback assembly on low-memory devices", () => {
+    expect(getMaxBlobFallbackBytes(2)).toBe(512 * 1024 * 1024);
+    expect(getMaxBlobFallbackBytes(1)).toBe(512 * 1024 * 1024);
+    expect(getMaxBlobFallbackBytes(8)).toBe(1536 * 1024 * 1024);
   });
 });

@@ -5,9 +5,27 @@
 DO $$
 BEGIN
   IF to_regclass('public.referral_withdrawals') IS NOT NULL THEN
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_referral_withdrawals_one_active_per_user
-      ON public.referral_withdrawals (user_id)
-      WHERE status IN ('pending', 'approved', 'processing');
+    IF NOT EXISTS (
+      SELECT 1
+      FROM pg_indexes
+      WHERE schemaname = 'public'
+        AND tablename = 'referral_withdrawals'
+        AND indexname = 'idx_referral_withdrawals_one_active_per_user'
+    ) THEN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM public.referral_withdrawals
+        WHERE status IN ('pending', 'approved', 'processing')
+        GROUP BY user_id
+        HAVING count(*) > 1
+      ) THEN
+        CREATE UNIQUE INDEX idx_referral_withdrawals_one_active_per_user
+          ON public.referral_withdrawals (user_id)
+          WHERE status IN ('pending', 'approved', 'processing');
+      ELSE
+        RAISE NOTICE 'Skipped idx_referral_withdrawals_one_active_per_user because duplicate active withdrawals already exist; resolve them and re-run.';
+      END IF;
+    END IF;
   END IF;
 END $$;
 

@@ -411,18 +411,48 @@ function WatchMovie() {
   }
 
   if (!s.ok) {
+    const isDeviceDenied = s.reason === "device-denied";
     const errMsg =
-      s.reason === "provider-error"
-        ? s.message || "The video stream server couldn't be reached right now."
+      s.reason === "provider-error" || isDeviceDenied
+        ? s.message ||
+          (isDeviceDenied
+            ? "This device is not authorized to stream. Please sign in again on this device."
+            : "The video stream server couldn't be reached right now.")
         : "This title isn't available to stream yet.";
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
-        <p className="text-base font-medium text-foreground">Playback unavailable</p>
+        <p className="text-base font-medium text-foreground">
+          {isDeviceDenied ? "Device authorization required" : "Playback unavailable"}
+        </p>
         <p className="mt-1.5 text-sm text-muted-foreground">{errMsg}</p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-          {s.reason === "provider-error" && (
+          {isDeviceDenied && (
             <Button
               variant="hero"
+              onClick={async () => {
+                savePendingAuthIntent({
+                  redirect: watchUrl,
+                  movieId: movie?.id,
+                  title: movie?.title,
+                });
+                await supabase.auth.signOut({ scope: "local" }).catch(() => null);
+                void navigate({
+                  to: "/auth",
+                  search: buildAuthRedirectSearch({
+                    redirect: watchUrl,
+                    movieId: movie?.id,
+                    title: movie?.title,
+                  }),
+                  replace: true,
+                });
+              }}
+            >
+              Sign in again
+            </Button>
+          )}
+          {(s.reason === "provider-error" || isDeviceDenied) && (
+            <Button
+              variant={isDeviceDenied ? "glass" : "hero"}
               disabled={stream.isFetching}
               onClick={() => setRefreshNonce((n) => n + 1)}
             >
@@ -453,6 +483,7 @@ function WatchMovie() {
         backTo={`/movie/${displaySlug}`}
         downloadTarget={downloadTarget}
         preview={previewConfig}
+        watchHistoryMeta={watchHistoryMeta}
       />
     );
   }

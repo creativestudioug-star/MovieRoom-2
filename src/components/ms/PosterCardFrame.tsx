@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Film, Play, Star, Tv } from "lucide-react";
 import { usePosterTilt } from "@/hooks/use-poster-3d";
+import type { TitleProgressState } from "@/lib/watch-history";
 import { cn } from "@/lib/utils";
+import { WatchStatusOverlay } from "./WatchStatusOverlay";
 
 /**
  * Shared poster grid classes matching SoftWatch's MovieBrowser catalog grid
@@ -31,6 +33,7 @@ export interface UnifiedPosterCardProps {
   ctaLabel?: string | undefined;
   isActive?: boolean | undefined;
   priority?: boolean | undefined;
+  watchStatus?: Pick<TitleProgressState, "status" | "progressPercent"> | undefined;
   className?: string | undefined;
   onImageError?: (() => void) | undefined;
   /** Renders the interactive root element (Link or button). */
@@ -68,6 +71,7 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
   ctaLabel,
   isActive = false,
   priority = false,
+  watchStatus,
   className,
   onImageError,
   onClick,
@@ -220,6 +224,12 @@ export const UnifiedPosterCard = memo(function UnifiedPosterCard({
           </div>
         </div>
       </div>
+      {watchStatus && (
+        <WatchStatusOverlay
+          status={watchStatus.status}
+          progressPercent={watchStatus.progressPercent}
+        />
+      )}
     </>
   );
 

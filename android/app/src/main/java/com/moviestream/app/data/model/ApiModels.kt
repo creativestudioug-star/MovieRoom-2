@@ -264,7 +264,31 @@ data class WatchHistoryEntryDto(
     val subtitle: String? = null,
     @SerializedName("poster_url") val posterUrl: String = "",
     @SerializedName("backdrop_url") val backdropUrl: String = "",
-    val slug: String? = null
+    val slug: String? = null,
+    val itemKey: String? = null,
+    val sourceItemKey: String? = null,
+    val mediaType: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val episodeTitle: String? = null,
+    val remainingLabel: String? = null,
+    val progressPercent: Int? = null,
+    val resumePositionSeconds: Int? = null,
+    val isNextEpisodeOffer: Boolean = false,
+    val finished: Boolean = false,
+    val ariaLabel: String? = null
+)
+
+data class ContinueWatchingResponse(
+    val ok: Boolean = false,
+    val items: List<WatchHistoryEntryDto> = emptyList()
+)
+
+data class ContinueWatchingActionRequest(
+    val action: String,
+    val itemKey: String? = null,
+    val scope: String? = null,
+    val updatedAtMs: Long? = null
 )
 
 data class WatchlistEntryDto(

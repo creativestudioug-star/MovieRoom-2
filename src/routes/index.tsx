@@ -5,6 +5,7 @@ import { Mic2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Hero } from "@/components/ms/Hero";
 import { MovieRow } from "@/components/ms/MovieRow";
+import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
 import { RecentlyWatchedRow } from "@/components/ms/RecentlyWatchedRow";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
@@ -214,6 +215,7 @@ function TranslatedHomeView() {
       />
       {!HIDE_ALL_PUBLIC_CATALOG && (
         <div className="relative z-10 mt-2 space-y-6 sm:-mt-10 sm:space-y-8 md:-mt-16">
+          <ContinueWatchingRow catalog="translated" />
           {categoryRows.length > 0 && (
             <section className="mx-auto max-w-[1600px] px-4 md:px-8" aria-label="Browse by category">
               <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">

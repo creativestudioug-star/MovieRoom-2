@@ -14,6 +14,13 @@ import { DownloadButton } from "@/components/ms/Premium";
 import { supabase } from "@/integrations/supabase/client";
 import { FREE_PREVIEW_SECONDS } from "@/lib/subscription-rules";
 import type { PreviewBeatAction } from "@/components/ms/VideoPlayer";
+import type { WatchHistorySessionMeta } from "@/hooks/use-mini-player";
+import { saveWatchProgress } from "@/hooks/use-watch-history";
+import {
+  formatTimestamp,
+  isCompletedProgress,
+  MIN_WATCH_HISTORY_SECONDS,
+} from "@/lib/watch-history";
 import { cn } from "@/lib/utils";
 
 const BUNNY_ALLOWED_ORIGINS = new Set([
@@ -73,6 +80,7 @@ export type BunnyStreamPlayerProps = {
   backTo?: string | undefined;
   downloadTarget?: { movieId: string } | { episodeId: string } | undefined;
   headerActions?: ReactNode;
+  watchHistoryMeta?: WatchHistorySessionMeta | undefined;
 };
 
 export function BunnyStreamPlayer({
@@ -87,6 +95,7 @@ export function BunnyStreamPlayer({
   backTo = "/",
   downloadTarget,
   headerActions,
+  watchHistoryMeta,
 }: BunnyStreamPlayerProps) {
   const router = useRouter();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -99,6 +108,11 @@ export function BunnyStreamPlayer({
   const hasSeekedInitialRef = useRef(false);
   const accessTokenRef = useRef<string | null>(null);
   const isPlayingRef = useRef(false);
+  const activeWatchedSecondsRef = useRef(startAt >= MIN_WATCH_HISTORY_SECONDS ? MIN_WATCH_HISTORY_SECONDS : 0);
+  const lastActiveTickMsRef = useRef<number | null>(null);
+  const watchHistoryMetaRef = useRef(watchHistoryMeta);
+  watchHistoryMetaRef.current = watchHistoryMeta;
+  const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
 
   const validUrl = isAllowedBunnyEmbedUrl(embedUrl);
 
@@ -136,19 +150,92 @@ export function BunnyStreamPlayer({
     }
   }, []);
 
+  const flushActiveWatchDelta = useCallback(() => {
+    const last = lastActiveTickMsRef.current;
+    if (last === null) return;
+    const now = Date.now();
+    const deltaSec = (now - last) / 1000;
+    if (deltaSec > 0 && deltaSec <= 15) {
+      activeWatchedSecondsRef.current += deltaSec;
+    }
+    lastActiveTickMsRef.current = now;
+  }, []);
+
   const persistProgress = useCallback(
-    (force = false) => {
-      if (!onProgress) return;
-      const pos = Math.floor(positionRef.current);
-      const dur = Math.floor(durationRef.current);
-      if (pos <= 0 && !force) return;
+    (force = false, keepalive = false, finishedOverride = false) => {
+      if (isPlayingRef.current) flushActiveWatchDelta();
+      const pos = Math.max(0, Math.floor(positionRef.current));
+      const dur = Math.max(0, Math.floor(durationRef.current));
+      if (dur <= 0 && !finishedOverride) return;
       const now = Date.now();
       if (!force && now - lastSavedAtRef.current < 10_000) return;
+
+      const meta = watchHistoryMetaRef.current;
+      const isFinished =
+        finishedOverride ||
+        isCompletedProgress(pos, dur, { creditsStartSeconds: meta?.creditsStartSeconds });
+      const watchedSec = Math.floor(activeWatchedSecondsRef.current);
+      if (!isFinished && watchedSec < MIN_WATCH_HISTORY_SECONDS) return;
+
       lastSavedAtRef.current = now;
-      onProgress(pos, dur);
+      onProgress?.(pos, dur);
+      if (meta) {
+        saveWatchProgress(
+          {
+            ...meta,
+            positionSeconds: pos,
+            durationSeconds: dur,
+            watchedSeconds: watchedSec,
+            finished: isFinished,
+            lastWatchedAt: new Date(now).toISOString(),
+            ...(isFinished ? { finishedAt: new Date(now).toISOString() } : {}),
+          },
+          { keepalive, token: accessTokenRef.current },
+        );
+      }
     },
-    [onProgress],
+    [flushActiveWatchDelta, onProgress],
   );
+
+  // Brief "Resuming from MM:SS" notice with Start over button
+  useEffect(() => {
+    if (startAt >= 10) {
+      setResumeBannerSec(Math.floor(startAt));
+      const t = window.setTimeout(() => setResumeBannerSec(null), 9_000);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [startAt]);
+
+  // Keep Supabase token cached for keepalive watch history saves
+  useEffect(() => {
+    let active = true;
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (active) accessTokenRef.current = data.session?.access_token ?? null;
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Flush progress on tab hide / page unload even outside preview mode
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        persistProgress(true, true);
+      }
+    };
+    const onPageHide = () => persistProgress(true, true);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [persistProgress]);
 
   const lockPreview = useCallback(() => {
     setLocked(true);
@@ -265,7 +352,10 @@ export function BunnyStreamPlayer({
         setEnded(false);
         setPlaying(true);
         isPlayingRef.current = true;
+        lastActiveTickMsRef.current = Date.now();
       } else if (evt === "pause") {
+        flushActiveWatchDelta();
+        lastActiveTickMsRef.current = null;
         setPlaying(false);
         isPlayingRef.current = false;
         persistProgress(true);
@@ -279,16 +369,22 @@ export function BunnyStreamPlayer({
           if (typeof value.duration === "number" && Number.isFinite(value.duration) && value.duration > 0) {
             durationRef.current = value.duration;
           }
+          if (isPlayingRef.current) {
+            if (lastActiveTickMsRef.current === null) lastActiveTickMsRef.current = Date.now();
+            else flushActiveWatchDelta();
+          }
           persistProgress(false);
         }
       } else if (evt === "ended") {
+        flushActiveWatchDelta();
+        lastActiveTickMsRef.current = null;
         setPlaying(false);
         isPlayingRef.current = false;
         setEnded(true);
         if (durationRef.current > 0) {
           positionRef.current = durationRef.current;
         }
-        persistProgress(true);
+        persistProgress(true, true, true);
       } else if (evt === "error") {
         setLoading(false);
         setPlaying(false);
@@ -299,7 +395,7 @@ export function BunnyStreamPlayer({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, [locked, persistProgress, sendPlayerCommand, startAt, validUrl]);
+  }, [flushActiveWatchDelta, locked, persistProgress, sendPlayerCommand, startAt, validUrl]);
 
   // Server-enforced free-preview timer & heartbeat: count strictly while playing
   const shouldCountPreview = Boolean(preview && !locked && playing);
@@ -631,6 +727,30 @@ export function BunnyStreamPlayer({
                 Dismiss
               </button>
             </div>
+          </div>
+        )}
+        {/* Brief resume notification with Start over button */}
+        {resumeBannerSec !== null && !errorMsg && !locked && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute bottom-16 left-4 z-20 flex items-center gap-3 rounded-lg border border-white/15 bg-black/85 px-3.5 py-2 text-xs text-white shadow-xl backdrop-blur-md sm:left-6 sm:text-sm"
+          >
+            <span className="tabular-nums text-white/90">
+              Resuming from {formatTimestamp(resumeBannerSec)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                positionRef.current = 0;
+                sendPlayerCommand("setCurrentTime", 0);
+                setResumeBannerSec(null);
+                persistProgress(true);
+              }}
+              className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-primary/90 active:scale-95"
+            >
+              Start over
+            </button>
           </div>
         )}
       </div>

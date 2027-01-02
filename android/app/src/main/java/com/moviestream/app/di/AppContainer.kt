@@ -58,7 +58,7 @@ class AppContainer(private val application: Application) {
     val repository: MovieStreamRepository by repositoryLazy
 
     private val downloadRepositoryLazy = lazy {
-        DownloadRepository(application, tokenStore)
+        DownloadRepository(application, tokenStore, deviceIdentityProvider)
     }
     val downloadRepository: DownloadRepository by downloadRepositoryLazy
 

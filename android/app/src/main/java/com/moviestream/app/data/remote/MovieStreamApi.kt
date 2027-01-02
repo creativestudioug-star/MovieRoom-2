@@ -7,6 +7,8 @@ import com.moviestream.app.data.model.AppUpdateResponse
 import com.moviestream.app.data.model.AuthRequest
 import com.moviestream.app.data.model.AuthResponse
 import com.moviestream.app.data.model.CatalogResponse
+import com.moviestream.app.data.model.ContinueWatchingActionRequest
+import com.moviestream.app.data.model.ContinueWatchingResponse
 import com.moviestream.app.data.model.DownloadAuthResponse
 import com.moviestream.app.data.model.HealthResponse
 import com.moviestream.app.data.model.MovieDetailResponse
@@ -76,6 +78,17 @@ interface MovieStreamApi {
 
     @POST("api/mobile/account")
     suspend fun accountAction(@Body request: AccountActionRequest): Response<AccountActionResponse>
+
+    @GET("api/mobile/continue-watching")
+    suspend fun getContinueWatching(
+        @Query("type") type: String = "all",
+        @Query("limit") limit: Int = 20
+    ): Response<ContinueWatchingResponse>
+
+    @POST("api/mobile/continue-watching")
+    suspend fun continueWatchingAction(
+        @Body request: ContinueWatchingActionRequest
+    ): Response<ContinueWatchingResponse>
 
     @GET("api/mobile/stream")
     suspend fun getViewingAccess(): Response<ViewingAccessStatusDto>

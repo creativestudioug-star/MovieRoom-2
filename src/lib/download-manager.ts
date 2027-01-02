@@ -53,8 +53,23 @@ export type RefreshDownloadUrlFn = (target: DownloadTargetRef) => Promise<Refres
 
 export const DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks balance throughput & mobile resilience
 const MAX_UNKNOWN_SIZE_BUFFER_BYTES = 250 * 1024 * 1024; // Refuse buffering unbounded unknown-length files in browser memory/IDB
+const MAX_BLOB_FALLBACK_BYTES_LOW_MEM = 512 * 1024 * 1024; // 512 MB fallback limit on <=2 GB devices without OPFS
+const MAX_BLOB_FALLBACK_BYTES_DEFAULT = 1536 * 1024 * 1024; // 1.5 GB fallback limit when OPFS is unavailable
 const MAX_AUTO_RETRIES = 3;
 const AUTO_RETRY_BACKOFFS_MS = [2000, 5000, 10000] as const;
+
+export function getMaxBlobFallbackBytes(deviceMemoryGb?: number): number {
+  const mem =
+    typeof deviceMemoryGb === "number" && Number.isFinite(deviceMemoryGb)
+      ? deviceMemoryGb
+      : typeof navigator !== "undefined"
+        ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+        : undefined;
+  if (typeof mem === "number" && mem <= 2) {
+    return MAX_BLOB_FALLBACK_BYTES_LOW_MEM;
+  }
+  return MAX_BLOB_FALLBACK_BYTES_DEFAULT;
+}
 
 const IDB_NAME = "moviestream-downloads-v1";
 const IDB_VERSION = 1;
@@ -202,11 +217,13 @@ export function triggerBrowserSave(url: string, filename: string): void {
 // IndexedDB Storage Adapter (with clean memory fallback for SSR / restricted envs)
 // ---------------------------------------------------------------------------
 
+type ChunkStoredData = Blob | ArrayBuffer;
+
 interface ChunkEntry {
   key: string;
   downloadId: string;
   index: number;
-  data: ArrayBuffer;
+  data: ChunkStoredData;
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -281,21 +298,143 @@ async function idbPutChunk(entry: ChunkEntry): Promise<void> {
   });
 }
 
-async function idbReadAllChunks(downloadId: string): Promise<ArrayBuffer[]> {
+async function idbGetChunk(downloadId: string, index: number): Promise<Blob | null> {
+  const db = await openDownloadDb();
+  if (!db) return null;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_CHUNKS, "readonly");
+    const store = tx.objectStore(STORE_CHUNKS);
+    const req = store.get(`${downloadId}:${index}`);
+    req.onsuccess = () => {
+      const entry = req.result as ChunkEntry | undefined;
+      if (!entry?.data) {
+        resolve(null);
+        return;
+      }
+      if (typeof Blob !== "undefined" && entry.data instanceof Blob) {
+        resolve(entry.data);
+      } else if (entry.data instanceof ArrayBuffer) {
+        resolve(new Blob([entry.data]));
+      } else {
+        resolve(null);
+      }
+    };
+    req.onerror = () => reject(req.error ?? new Error("Failed to read download chunk"));
+  });
+}
+
+async function idbListChunkKeysSorted(downloadId: string): Promise<string[]> {
   const db = await openDownloadDb();
   if (!db) return [];
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_CHUNKS, "readonly");
     const index = tx.objectStore(STORE_CHUNKS).index("byDownloadId");
-    const req = index.getAll(downloadId);
+    const req = index.getAllKeys(IDBKeyRange.only(downloadId));
     req.onsuccess = () => {
-      const items = (Array.isArray(req.result) ? (req.result as ChunkEntry[]) : []).sort(
-        (a, b) => a.index - b.index,
-      );
-      resolve(items.map((x) => x.data));
+      const keys = (Array.isArray(req.result) ? req.result : [])
+        .map((k) => String(k))
+        .sort((a, b) => {
+          const ai = Number(a.split(":").pop() ?? "0");
+          const bi = Number(b.split(":").pop() ?? "0");
+          return ai - bi;
+        });
+      resolve(keys);
     };
-    req.onerror = () => reject(req.error ?? new Error("Failed to read download chunks"));
+    req.onerror = () => reject(req.error ?? new Error("Failed to list download chunks"));
   });
+}
+
+async function idbGetChunkByKey(key: string): Promise<Blob | null> {
+  const db = await openDownloadDb();
+  if (!db) return null;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_CHUNKS, "readonly");
+    const req = tx.objectStore(STORE_CHUNKS).get(key);
+    req.onsuccess = () => {
+      const entry = req.result as ChunkEntry | undefined;
+      if (!entry?.data) {
+        resolve(null);
+        return;
+      }
+      if (typeof Blob !== "undefined" && entry.data instanceof Blob) {
+        resolve(entry.data);
+      } else if (entry.data instanceof ArrayBuffer) {
+        resolve(new Blob([entry.data]));
+      } else {
+        resolve(null);
+      }
+    };
+    req.onerror = () => reject(req.error ?? new Error("Failed to read download chunk"));
+  });
+}
+
+async function writeChunksToOpfs(
+  rec: DownloadRecord,
+  chunkKeys: string[],
+): Promise<{ file: File; cleanup: () => Promise<void> } | null> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.storage ||
+    typeof navigator.storage.getDirectory !== "function"
+  ) {
+    return null;
+  }
+  const safeTempName = `ms-dl-${rec.id.replace(/[^a-zA-Z0-9_-]/g, "_")}-${Date.now()}.tmp`;
+  let root: FileSystemDirectoryHandle | null = null;
+  try {
+    root = await navigator.storage.getDirectory();
+    const handle = await root.getFileHandle(safeTempName, { create: true });
+    if (typeof handle.createWritable !== "function") {
+      await root.removeEntry(safeTempName).catch(() => {});
+      return null;
+    }
+    const writable = await handle.createWritable();
+    try {
+      for (const key of chunkKeys) {
+        const chunkBlob = await idbGetChunkByKey(key);
+        if (!chunkBlob) continue;
+        await writable.write(chunkBlob);
+      }
+      await writable.close();
+    } catch (writeErr) {
+      await writable.abort().catch(() => {});
+      await root.removeEntry(safeTempName).catch(() => {});
+      throw writeErr;
+    }
+    const file = await handle.getFile();
+    return {
+      file: new File([file], rec.filename, { type: rec.contentType || "video/mp4" }),
+      cleanup: async () => {
+        if (root) {
+          await root.removeEntry(safeTempName).catch(() => {});
+        }
+      },
+    };
+  } catch {
+    if (root) {
+      await root.removeEntry(safeTempName).catch(() => {});
+    }
+    return null;
+  }
+}
+
+async function idbReadChunkBlobs(downloadId: string, chunkCount: number): Promise<Blob[]> {
+  const keys = await idbListChunkKeysSorted(downloadId);
+  if (keys.length > 0) {
+    const blobs: Blob[] = [];
+    for (const key of keys) {
+      const b = await idbGetChunkByKey(key);
+      if (b) blobs.push(b);
+    }
+    return blobs;
+  }
+  // Fallback for mocks/older stores without getAllKeys index support
+  const blobs: Blob[] = [];
+  for (let i = 0; i < chunkCount; i++) {
+    const b = await idbGetChunk(downloadId, i);
+    if (b) blobs.push(b);
+  }
+  return blobs;
 }
 
 async function idbDeleteChunks(downloadId: string): Promise<void> {
@@ -769,15 +908,19 @@ class ResumableDownloadManager {
 
         const flushChunk = async () => {
           if (pendingBytes <= 0 || getControlReason(control) === "cancel") return;
-          const merged = concatUint8Arrays(pendingParts, pendingBytes);
+          const chunkParts = pendingParts;
           pendingParts = [];
           const flushedSize = pendingBytes;
           pendingBytes = 0;
+          const chunkPayload: ChunkStoredData =
+            typeof Blob !== "undefined"
+              ? new Blob(chunkParts as BlobPart[], { type: responseCt })
+              : concatUint8Arrays(chunkParts, flushedSize);
           await idbPutChunk({
             key: `${id}:${chunkIndex}`,
             downloadId: id,
             index: chunkIndex,
-            data: merged,
+            data: chunkPayload,
           });
           chunkIndex += 1;
           baseBytes += flushedSize;
@@ -990,27 +1133,74 @@ class ResumableDownloadManager {
       });
       return;
     }
-    const buffers = await idbReadAllChunks(rec.id);
-    if (buffers.length === 0) {
+
+    const chunkKeys = await idbListChunkKeysSorted(rec.id);
+    if (chunkKeys.length === 0 && rec.chunkCount <= 0) {
       this.updateRecord(rec.id, {
         status: "failed",
         lastError: "Download data was lost before saving. Please retry.",
       });
       return;
     }
-    if (typeof Blob !== "undefined" && typeof URL !== "undefined") {
-      const blob = new Blob(buffers, { type: rec.contentType || "video/mp4" });
-      const objectUrl = URL.createObjectURL(blob);
-      triggerBrowserSave(objectUrl, rec.filename);
-      setTimeout(() => {
-        try {
-          URL.revokeObjectURL(objectUrl);
-        } catch {
-          // Ignore revoke error
-        }
-      }, 60_000);
+
+    // 1. Preferred path: stream chunks one-by-one straight to disk via Origin Private File System (OPFS)
+    let savedToDisk = false;
+    let opfsCleanup: (() => Promise<void>) | null = null;
+    if (chunkKeys.length > 0 && typeof URL !== "undefined") {
+      const opfsFile = await writeChunksToOpfs(rec, chunkKeys);
+      if (opfsFile) {
+        const objectUrl = URL.createObjectURL(opfsFile.file);
+        triggerBrowserSave(objectUrl, rec.filename);
+        opfsCleanup = opfsFile.cleanup;
+        savedToDisk = true;
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore revoke error
+          }
+          if (opfsCleanup) void opfsCleanup();
+        }, 60_000);
+      }
     }
-    // Free temporary IndexedDB chunk storage once file is saved to device
+
+    // 2. Fallback path: assemble directly from stored chunk Blobs (without reading ArrayBuffers into RAM)
+    if (!savedToDisk) {
+      const maxFallbackBytes = getMaxBlobFallbackBytes();
+      if (rec.downloadedBytes > maxFallbackBytes) {
+        await idbDeleteChunks(rec.id);
+        this.updateRecord(rec.id, {
+          status: "failed",
+          lastError:
+            "This file is too large to assemble safely on this device without disk streaming. Please use direct browser download instead.",
+        });
+        return;
+      }
+
+      const chunkBlobs = await idbReadChunkBlobs(rec.id, rec.chunkCount);
+      if (chunkBlobs.length === 0) {
+        this.updateRecord(rec.id, {
+          status: "failed",
+          lastError: "Download data was lost before saving. Please retry.",
+        });
+        return;
+      }
+
+      if (typeof Blob !== "undefined" && typeof URL !== "undefined") {
+        const blob = new Blob(chunkBlobs, { type: rec.contentType || "video/mp4" });
+        const objectUrl = URL.createObjectURL(blob);
+        triggerBrowserSave(objectUrl, rec.filename);
+        setTimeout(() => {
+          try {
+            URL.revokeObjectURL(objectUrl);
+          } catch {
+            // Ignore revoke error
+          }
+        }, 60_000);
+      }
+    }
+
+    // Free temporary IndexedDB chunk storage once file is handed off to save
     await idbDeleteChunks(rec.id);
     this.updateRecord(rec.id, {
       status: "completed",

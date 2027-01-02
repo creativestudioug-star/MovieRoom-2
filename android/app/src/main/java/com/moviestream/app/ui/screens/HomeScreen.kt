@@ -875,66 +875,103 @@ private fun ContinueWatchingRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(items, key = { it.id }) { item ->
-                val progress = if (item.durationSeconds > 0) {
-                    (item.progressSeconds.toFloat() / item.durationSeconds.toFloat()).coerceIn(0f, 1f)
-                } else 0.15f
+            items(items, key = { it.itemKey ?: it.id }) { item ->
+                val progress = if (item.isNextEpisodeOffer) {
+                    0f
+                } else if (item.durationSeconds > 0) {
+                    (item.progressSeconds.toFloat() / item.durationSeconds.toFloat()).coerceIn(0.04f, 0.99f)
+                } else if (item.progressPercent != null) {
+                    (item.progressPercent / 100f).coerceIn(0f, 1f)
+                } else 0.08f
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                val epCode = if (item.seasonNumber != null && item.episodeNumber != null) {
+                    "S${item.seasonNumber} E${item.episodeNumber}"
+                } else null
+                val metaLine = buildString {
+                    if (epCode != null) {
+                        append(epCode)
+                        if (!item.episodeTitle.isNullOrBlank()) append(" · ${item.episodeTitle}")
+                    } else if (!item.subtitle.isNullOrBlank()) {
+                        append(item.subtitle)
+                    } else if (item.progressSeconds > 0) {
+                        append("Resume at ${Validators.formatTimeMs(item.progressSeconds * 1000L)}")
+                    }
+                }
+                val timeLeftLabel = item.remainingLabel?.takeIf { it.isNotBlank() }
+                    ?: if (item.isNextEpisodeOffer) "Up next" else null
+
+                Column(
                     modifier = Modifier
-                        .width(276.dp)
+                        .width(232.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(MsBgSecondary)
                         .border(1.dp, MsBorder, RoundedCornerShape(12.dp))
                         .clickable { onClick(item) }
-                        .padding(10.dp)
                 ) {
-                    AsyncImage(
-                        model = item.backdropUrl.ifBlank { item.posterUrl },
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
-                            .width(92.dp)
-                            .aspectRatio(16f / 10f)
-                            .clip(RoundedCornerShape(8.dp))
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
                             .background(MsCardBg)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MsTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    ) {
+                        AsyncImage(
+                            model = item.backdropUrl.ifBlank { item.posterUrl },
+                            contentDescription = item.ariaLabel ?: "Resume ${item.title}",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Text(
-                            text = item.subtitle?.takeIf { it.isNotBlank() }
-                                ?: "Resume at ${Validators.formatTimeMs(item.progressSeconds * 1000L)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MsTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Icon(
+                            imageVector = Icons.Outlined.PlayCircle,
+                            contentDescription = null,
+                            tint = MsTextPrimary.copy(alpha = 0.92f),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(38.dp)
                         )
-                        Spacer(Modifier.height(8.dp))
                         LinearProgressIndicator(
                             progress = { progress },
                             color = MsRed,
-                            trackColor = MsBorder,
+                            trackColor = MsBgPrimary.copy(alpha = 0.65f),
                             modifier = Modifier
+                                .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
                                 .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Outlined.PlayCircle,
-                        contentDescription = "Resume",
-                        tint = MsRed,
-                        modifier = Modifier.size(30.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MsTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (metaLine.isNotBlank()) {
+                                Text(
+                                    text = metaLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MsTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (timeLeftLabel != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = timeLeftLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MsTextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }

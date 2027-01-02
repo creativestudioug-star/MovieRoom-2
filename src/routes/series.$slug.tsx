@@ -1,7 +1,7 @@
 import { createFileRoute, Link, notFound } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Globe, Loader2, Mic, Play, Star } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Globe, Loader2, Mic, Play, Star } from "lucide-react";
 import { getSeriesPreview, seriesQuery } from "@/lib/catalog";
 import {
   applyCdnImageFallback,
@@ -13,6 +13,12 @@ import { warmEpisodeStream } from "@/lib/stream-warm";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { useWatchGuard } from "@/hooks/use-watch-guard";
+import { useWatchHistory } from "@/hooks/use-watch-history";
+import {
+  computeProgressPercent,
+  isCompletedProgress,
+  resolveTitleProgressState,
+} from "@/lib/watch-history";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ms/PageHeader";
 import { BackButton } from "@/components/ms/BackButton";
@@ -105,8 +111,41 @@ function SeriesDetails() {
     },
   });
 
+  const { items: watchHistoryItems } = useWatchHistory({ catalog: "translated" });
+  const currentEpisodeRef = useRef<HTMLDivElement | null>(null);
+  const catalogEpisodes = useMemo(
+    () =>
+      (s?.episodes ?? []).map((e) => ({
+        episodeId: e.id,
+        seasonNumber: e.season_number,
+        episodeNumber: e.episode_number,
+        title: e.title,
+        watchUrl: `/watch/episode/${encodeURIComponent(e.id)}`,
+        thumbnailUrl: e.thumbnail_url ?? null,
+      })),
+    [s?.episodes],
+  );
+  const seriesProgress = useMemo(
+    () =>
+      resolveTitleProgressState(watchHistoryItems, {
+        seriesSlug: s?.slug ?? slug,
+        seriesKey: s?.slug ? `series:${s.slug}` : null,
+        mediaType: "series",
+        catalogEpisodes,
+      }),
+    [watchHistoryItems, s?.slug, slug, catalogEpisodes],
+  );
+
   const lastWatched = history[0] ? s?.episodes.find((e) => e.id === history[0]!.episode_id) : undefined;
-  const primaryEpisode = lastWatched ?? s?.episodes[0];
+  const progressTargetEp = seriesProgress.episodeId
+    ? s?.episodes.find((e) => e.id === seriesProgress.episodeId)
+    : undefined;
+  const primaryEpisode = progressTargetEp ?? lastWatched ?? s?.episodes[0];
+
+  useEffect(() => {
+    if (!currentEpisodeRef.current) return;
+    currentEpisodeRef.current.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [primaryEpisode?.id, selectedSeason]);
 
   const { isAuthenticated, checkingKey, openWatch } = useWatchGuard();
 
@@ -234,7 +273,11 @@ function SeriesDetails() {
                 ) : (
                   <>
                     <Play className="fill-current" />{" "}
-                    {lastWatched ? "Resume" : "Play"} S{primaryEpisode.season_number} E{primaryEpisode.episode_number}
+                    {seriesProgress.status === "watched"
+                      ? "Watch again"
+                      : seriesProgress.status === "in_progress"
+                        ? seriesProgress.actionLabel
+                        : `Play S${primaryEpisode.season_number} E${primaryEpisode.episode_number}`}
                   </>
                 )}
               </Button>
@@ -271,18 +314,30 @@ function SeriesDetails() {
         <div className="space-y-3">
           {visibleEpisodes.map((e) => {
             const prog = progressMap.get(e.id);
-            const pct =
-              prog && prog.duration_seconds > 0
-                ? Math.min(100, Math.round((prog.position_seconds / prog.duration_seconds) * 100))
-                : 0;
+            const localItem = watchHistoryItems.find((i) => i.contentId === e.id || i.episodeId === e.id);
+            const posSec = localItem?.positionSeconds ?? prog?.position_seconds ?? 0;
+            const durSec = localItem?.durationSeconds ?? prog?.duration_seconds ?? 0;
+            const isFinished = isCompletedProgress(posSec, durSec, {
+              finished: localItem?.finished,
+              creditsStartSeconds: localItem?.creditsStartSeconds,
+            });
+            const pct = isFinished ? 100 : computeProgressPercent(posSec, durSec);
+            const isCurrent = primaryEpisode?.id === e.id && seriesProgress.status === "in_progress";
             return (
               <div
                 key={e.id}
-                className="group flex items-start gap-2 rounded-xl bg-surface p-3 transition-colors hover:bg-accent sm:items-center sm:gap-4"
+                ref={isCurrent ? currentEpisodeRef : undefined}
+                data-current-episode={isCurrent ? "true" : undefined}
+                className={`group flex items-start gap-2 rounded-xl p-3 transition-colors sm:items-center sm:gap-4 ${
+                  isCurrent
+                    ? "bg-primary/10 ring-1 ring-primary/60 hover:bg-primary/15"
+                    : "bg-surface hover:bg-accent"
+                }`}
               >
                 <Link
                   to="/watch/episode/$id"
                   params={{ id: e.id }}
+                  search={isFinished ? { start: 0 } : {}}
                   draggable={false}
                   preload={isAuthenticated ? "intent" : false}
                   onPointerEnter={() => {
@@ -326,17 +381,36 @@ function SeriesDetails() {
                       className="ms-poster-media pointer-events-none size-full select-none object-cover"
                     />
                     <Play className="pointer-events-none absolute inset-0 m-auto size-10 rounded-full bg-background/60 p-2 opacity-0 transition-opacity group-hover:opacity-100" />
-                    {pct > 0 && (
+                    {isFinished ? (
+                      <span
+                        aria-label="Watched"
+                        className="pointer-events-none absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded bg-primary/95 px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground shadow"
+                      >
+                        <Check className="size-3 stroke-[3]" />
+                        Watched
+                      </span>
+                    ) : pct > 0 ? (
                       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-foreground/20">
-                        <div className="h-full bg-primary" style={{ width: `${pct}%` }} />
+                        <div className="h-full bg-primary" style={{ width: `${Math.max(4, pct)}%` }} />
                       </div>
-                    )}
+                    ) : null}
                   </Poster3DShowcase>
                   <div className="min-w-0 flex-1 py-0.5 sm:py-1">
-                    <p className="text-xs text-muted-foreground">
-                      Season {e.season_number} · Episode {e.episode_number}
-                      {e.duration_minutes > 0 ? ` · ${e.duration_minutes}m` : ""}
-                      {pct > 0 ? ` · ${pct}% watched` : ""}
+                    <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+                      <span>
+                        Season {e.season_number} · Episode {e.episode_number}
+                      </span>
+                      {e.duration_minutes > 0 ? <span>· {e.duration_minutes}m</span> : null}
+                      {isCurrent && (
+                        <span className="font-semibold text-primary">· Up next</span>
+                      )}
+                      {isFinished ? (
+                        <span className="inline-flex items-center gap-0.5 font-semibold text-primary">
+                          · <Check className="size-3" /> Watched
+                        </span>
+                      ) : pct > 0 ? (
+                        <span>· {pct}% watched</span>
+                      ) : null}
                     </p>
                     <h3 className="line-clamp-2 font-display text-xl sm:text-2xl">{e.title}</h3>
                     <p className="line-clamp-2 text-xs text-muted-foreground sm:text-sm">{e.description}</p>

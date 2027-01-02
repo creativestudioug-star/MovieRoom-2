@@ -38,7 +38,7 @@ BEGIN
   WHERE d.user_id = p_user_id
     AND d.status = 'active';
 
-  IF FOUND AND v_existing.id IS NOT NULL THEN
+  IF v_existing.id IS NOT NULL THEN
     IF v_existing.status = 'blocked' AND (v_existing.blocked_until IS NULL OR v_existing.blocked_until > v_now) THEN
       RETURN QUERY SELECT 'blocked'::text, v_existing.id, v_active_count, v_existing.blocked_until;
       RETURN;

@@ -312,6 +312,10 @@ export const Route = createFileRoute("/api/mobile/account")({
         if (body.action === "save-progress") {
           const progress = Math.max(0, Math.floor(body.progressSeconds ?? 0));
           const duration = Math.max(0, Math.floor(body.durationSeconds ?? 0));
+          const isFinished = duration > 0 && progress >= duration * 0.95;
+          if (progress < 60 && !isFinished) {
+            return mobileJson({ ok: true, skipped: true }, 200, request);
+          }
           const now = new Date().toISOString();
 
           const base = supabaseAdmin

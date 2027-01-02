@@ -6,6 +6,8 @@ CREATE TABLE IF NOT EXISTS public.sync_locks (
   expires_at timestamptz NOT NULL
 );
 
+ALTER TABLE public.sync_locks ENABLE ROW LEVEL SECURITY;
+
 REVOKE ALL ON TABLE public.sync_locks FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.sync_locks TO service_role;
 

@@ -141,14 +141,15 @@ const beatInput = z
   .strict();
 
 function computeResumeSeconds(
-  row: { position_seconds?: number | null; duration_seconds?: number | null } | null | undefined,
+  row: { position_seconds?: number | null; duration_seconds?: number | null; finished?: boolean | null } | null | undefined,
 ): number {
   if (!row || typeof row.position_seconds !== "number" || row.position_seconds <= 0) return 0;
+  if (row.finished) return 0;
   if (row.duration_seconds && row.duration_seconds > 0) {
     if (row.position_seconds >= row.duration_seconds * 0.95) return 0;
     if (row.position_seconds > row.duration_seconds - 30) return 0;
   }
-  return Math.floor(row.position_seconds);
+  return Math.max(0, Math.floor(row.position_seconds) - 5);
 }
 
 /**

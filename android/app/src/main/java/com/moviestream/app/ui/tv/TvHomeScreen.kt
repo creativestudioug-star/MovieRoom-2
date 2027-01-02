@@ -606,10 +606,31 @@ private fun TvContinueWatchingRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.focusRestorer()
         ) {
-            items(items, key = { "tvc_${it.id}_${it.movieId}_${it.episodeId}" }, contentType = { "continue_card" }) { entry ->
-                val progress = if (entry.durationSeconds > 0) {
-                    (entry.progressSeconds.toFloat() / entry.durationSeconds.toFloat()).coerceIn(0f, 1f)
-                } else 0.15f
+            items(items, key = { "tvc_${it.itemKey ?: it.id}_${it.movieId}_${it.episodeId}" }, contentType = { "continue_card" }) { entry ->
+                val progress = if (entry.isNextEpisodeOffer) {
+                    0f
+                } else if (entry.durationSeconds > 0) {
+                    (entry.progressSeconds.toFloat() / entry.durationSeconds.toFloat()).coerceIn(0.04f, 0.99f)
+                } else if (entry.progressPercent != null) {
+                    (entry.progressPercent / 100f).coerceIn(0f, 1f)
+                } else 0.08f
+                val epCode = if (entry.seasonNumber != null && entry.episodeNumber != null) {
+                    "S${entry.seasonNumber} E${entry.episodeNumber}"
+                } else null
+                val metaText = buildString {
+                    if (epCode != null) {
+                        append(epCode)
+                        if (!entry.episodeTitle.isNullOrBlank()) append(" · ${entry.episodeTitle}")
+                    } else if (!entry.subtitle.isNullOrBlank()) {
+                        append(entry.subtitle)
+                    }
+                    val left = entry.remainingLabel?.takeIf { it.isNotBlank() }
+                        ?: if (entry.isNextEpisodeOffer) "Up next" else null
+                    if (left != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(left)
+                    }
+                }
                 val thumbUrl = entry.backdropUrl.ifBlank { entry.posterUrl }
                 val thumbRequest = remember(thumbUrl, thumbW, thumbH) {
                     ImageRequest.Builder(context)
@@ -642,7 +663,7 @@ private fun TvContinueWatchingRow(
                     ) {
                         AsyncImage(
                             model = thumbRequest,
-                            contentDescription = entry.title,
+                            contentDescription = entry.ariaLabel ?: "Resume ${entry.title}",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -654,7 +675,7 @@ private fun TvContinueWatchingRow(
                                 .clip(TvContinuePlayBadgeShape)
                                 .background(MsRed.copy(alpha = 0.9f))
                         ) {
-                            Icon(Icons.Filled.PlayArrow, contentDescription = "Resume", tint = MsTextPrimary)
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = MsTextPrimary)
                         }
                         LinearProgressIndicator(
                             progress = { progress },
@@ -675,9 +696,9 @@ private fun TvContinueWatchingRow(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!entry.subtitle.isNullOrBlank()) {
+                        if (metaText.isNotBlank()) {
                             Text(
-                                text = entry.subtitle,
+                                text = metaText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MsTextSecondary,
                                 maxLines = 1,

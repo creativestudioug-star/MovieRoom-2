@@ -12,7 +12,7 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 import { invalidateAuthCacheForUser } from "@/integrations/supabase/auth-middleware";
-import { getPublicSiteOrigin } from "@/lib/env.server";
+import { resolveTrustedEmailSiteOrigin } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import {
   GENERIC_LOGIN_FAILURE_MESSAGE,
@@ -498,8 +498,8 @@ export async function handleWebAuthRequest(
     const consentedAt = new Date().toISOString();
     const whatsappOptIn = body.whatsappOptIn !== false;
     const acceptedTerms = body.acceptedTerms !== false;
-    const origin = getPublicSiteOrigin(request);
-    const emailRedirectTo = `${origin}/auth`;
+    const emailOrigin = resolveTrustedEmailSiteOrigin(request);
+    const emailRedirectTo = emailOrigin ? `${emailOrigin}/auth` : "";
 
     if (deps?.registerAccount) {
       const reg = await deps.registerAccount({
@@ -609,7 +609,7 @@ export async function handleWebAuthRequest(
           email,
           password: body.password,
           options: {
-            emailRedirectTo,
+            ...(emailRedirectTo ? { emailRedirectTo } : {}),
             data: {
               full_name: fullName,
               phone,
@@ -758,17 +758,19 @@ export async function handleWebAuthRequest(
     });
 
     if (email && email.includes("@")) {
-      const origin = getPublicSiteOrigin(request);
-      const redirectTo = `${origin}/reset-password`;
-      if (deps?.requestPasswordReset) {
-        await deps.requestPasswordReset(email, redirectTo).catch(() => {});
-      } else {
-        const sb = await createServerAuthClient();
-        if (!sb) {
-          const { executeLocalAuth } = await import("@/integrations/supabase/local-store.server");
-          executeLocalAuth("resetPasswordForEmail", { email });
+      const origin = resolveTrustedEmailSiteOrigin(request);
+      if (origin) {
+        const redirectTo = `${origin}/reset-password`;
+        if (deps?.requestPasswordReset) {
+          await deps.requestPasswordReset(email, redirectTo).catch(() => {});
         } else {
-          await sb.auth.resetPasswordForEmail(email, { redirectTo }).catch(() => {});
+          const sb = await createServerAuthClient();
+          if (!sb) {
+            const { executeLocalAuth } = await import("@/integrations/supabase/local-store.server");
+            executeLocalAuth("resetPasswordForEmail", { email });
+          } else {
+            await sb.auth.resetPasswordForEmail(email, { redirectTo }).catch(() => {});
+          }
         }
       }
     }
@@ -789,20 +791,22 @@ export async function handleWebAuthRequest(
     });
     if (!rl.allowed) return rl.response;
 
-    const origin = getPublicSiteOrigin(request);
-    const redirectTo = `${origin}/auth`;
-    if (deps?.resendVerificationEmail) {
-      await deps.resendVerificationEmail(email, redirectTo).catch(() => {});
-    } else {
-      const sb = await createServerAuthClient();
-      if (sb) {
-        await sb.auth
-          .resend({
-            type: "signup",
-            email,
-            options: { emailRedirectTo: redirectTo },
-          })
-          .catch(() => {});
+    const origin = resolveTrustedEmailSiteOrigin(request);
+    if (origin) {
+      const redirectTo = `${origin}/auth`;
+      if (deps?.resendVerificationEmail) {
+        await deps.resendVerificationEmail(email, redirectTo).catch(() => {});
+      } else {
+        const sb = await createServerAuthClient();
+        if (sb) {
+          await sb.auth
+            .resend({
+              type: "signup",
+              email,
+              options: { emailRedirectTo: redirectTo },
+            })
+            .catch(() => {});
+        }
       }
     }
 

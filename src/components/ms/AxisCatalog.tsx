@@ -15,6 +15,7 @@ import {
   UnifiedPosterCard,
 } from "@/components/ms/PosterCardFrame";
 import { markPlayClickStart, warmAxisStream } from "@/lib/stream-warm";
+import { useWatchProgressForTitle } from "@/hooks/use-watch-history";
 import type { AxisSubject } from "@/lib/yocinema-axis.functions";
 import { cn } from "@/lib/utils";
 
@@ -203,6 +204,10 @@ export const AxisSubjectCard = memo(function AxisSubjectCard({
   priority?: boolean;
 }) {
   const year = extractAxisYear(item.releaseDate);
+  const watchStatus = useWatchProgressForTitle({
+    detailPath: item.detailPath,
+    mediaType: item.type === "tv" ? "series" : "movie",
+  });
   const ratingNum = Number(item.imdbRating);
   const firstGenre = item.genre.split(",")[0]?.trim() || null;
   const metaText = [item.country || null, firstGenre].filter(Boolean).join(" · ") || null;
@@ -230,6 +235,7 @@ export const AxisSubjectCard = memo(function AxisSubjectCard({
       secondaryMeta={secondaryMeta || null}
       ctaLabel={item.type === "tv" ? "Watch Series" : "Watch Now"}
       priority={priority}
+      watchStatus={watchStatus}
       className={className}
       renderWrapper={({ className: cardClassName, tiltHandlers, children }) => (
         <Link

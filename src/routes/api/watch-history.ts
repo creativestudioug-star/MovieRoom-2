@@ -2,7 +2,10 @@ import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { parseStrictJsonBody } from "@/lib/validation.server";
 import {
+  clearUserWatchHistory,
   listUserWatchHistory,
+  markUserWatchHistoryFinished,
+  unhideUserWatchHistoryItem,
   updateUserWatchHistoryRemoval,
   upsertUserWatchHistoryItems,
 } from "@/lib/watch-history.server";
@@ -25,6 +28,7 @@ const WatchHistoryItemSchema = z
     mediaType: z.enum(["movie", "episode"]),
     catalog: z.enum(["translated", "non_translated"]).default("translated"),
     contentId: z.string().trim().max(120).nullable().optional(),
+    episodeId: z.string().trim().max(120).nullable().optional(),
     slug: z.string().trim().max(180).nullable().optional(),
     detailPath: z.string().trim().max(220).nullable().optional(),
     seriesKey: z.string().trim().max(220).nullable().optional(),
@@ -41,8 +45,14 @@ const WatchHistoryItemSchema = z
     nextEpisode: NextEpisodeSchema.nullable().optional(),
     positionSeconds: z.number().min(0).max(864_000),
     durationSeconds: z.number().min(0).max(864_000),
+    watchedSeconds: z.number().min(0).max(864_000).optional(),
+    creditsStartSeconds: z.number().min(0).max(864_000).nullable().optional(),
+    finished: z.boolean().optional(),
+    finishedAt: z.string().trim().max(64).nullable().optional(),
+    lastWatchedAt: z.string().trim().max(64).nullable().optional(),
     updatedAtMs: z.number().int().min(1).max(4_102_444_800_000),
     removedFromContinue: z.boolean().optional(),
+    hiddenFromRow: z.boolean().optional(),
     removedFromHistory: z.boolean().optional(),
   })
   .strict();
@@ -66,6 +76,25 @@ const WatchHistoryPostBodySchema = z.discriminatedUnion("action", [
       itemKey: z.string().trim().min(1).max(220),
       scope: z.enum(["continue", "history"]),
       updatedAtMs: z.number().int().min(1).max(4_102_444_800_000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("unhide"),
+      itemKey: z.string().trim().min(1).max(220),
+      updatedAtMs: z.number().int().min(1).max(4_102_444_800_000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("mark-watched"),
+      itemKey: z.string().trim().min(1).max(220),
+      updatedAtMs: z.number().int().min(1).max(4_102_444_800_000).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      action: z.literal("clear-all"),
     })
     .strict(),
 ]);
@@ -138,6 +167,26 @@ export const Route = createFileRoute("/api/watch-history")({
             body.scope,
             body.updatedAtMs ?? Date.now(),
           );
+          return jsonResponse({ ok: true, items }, 200);
+        }
+        if (body.action === "unhide") {
+          const items = await unhideUserWatchHistoryItem(
+            userId,
+            body.itemKey,
+            body.updatedAtMs ?? Date.now(),
+          );
+          return jsonResponse({ ok: true, items }, 200);
+        }
+        if (body.action === "mark-watched") {
+          const items = await markUserWatchHistoryFinished(
+            userId,
+            body.itemKey,
+            body.updatedAtMs ?? Date.now(),
+          );
+          return jsonResponse({ ok: true, items }, 200);
+        }
+        if (body.action === "clear-all") {
+          const items = await clearUserWatchHistory(userId);
           return jsonResponse({ ok: true, items }, 200);
         }
 

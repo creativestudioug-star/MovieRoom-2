@@ -1,9 +1,11 @@
 // Shared watch-history domain logic, types, and resilient browser localStorage + offline sync store.
 // Pure functions here are framework-agnostic and unit-tested.
 
-export const MIN_WATCH_HISTORY_SECONDS = 30;
+export const MIN_WATCH_HISTORY_SECONDS = 60;
 export const COMPLETION_THRESHOLD_RATIO = 0.95;
+export const RESUME_REWIND_SECONDS = 5;
 export const MAX_LOCAL_HISTORY_ITEMS = 250;
+export const DEFAULT_CONTINUE_WATCHING_LIMIT = 20;
 
 export type WatchMediaType = "movie" | "episode";
 export type WatchCatalogKind = "translated" | "non_translated";
@@ -17,12 +19,22 @@ export type NextEpisodeMeta = {
   thumbnailUrl?: string | null;
 };
 
+export type SeriesEpisodeRef = {
+  episodeId?: string | null;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  watchUrl: string;
+  thumbnailUrl?: string | null;
+};
+
 export type WatchHistoryItem = {
   /** Stable unique identifier per movie or individual episode (e.g. "movie:slug", "episode:uuid", "axis_movie:path", "axis_ep:path:s1e2"). */
   itemKey: string;
   mediaType: WatchMediaType;
   catalog: WatchCatalogKind;
   contentId?: string | null;
+  episodeId?: string | null;
   slug?: string | null;
   detailPath?: string | null;
   /** Stable series grouping key for TV shows (e.g. "series:slug" or "axis_series:detailPath"). */
@@ -37,14 +49,26 @@ export type WatchHistoryItem = {
   detailUrl: string;
   seasonNumber?: number | null;
   episodeNumber?: number | null;
-  /** Next episode metadata (same season or S(n+1)E1) so Continue Watching automatically offers it at >= 95%. */
+  /** Next episode metadata (same season or S(n+1)E1) so Continue Watching automatically offers it at >= 95% or credits. */
   nextEpisode?: NextEpisodeMeta | null;
   positionSeconds: number;
   durationSeconds: number;
+  /** Accumulated active playback time in seconds (excludes paused time). */
+  watchedSeconds?: number | undefined;
+  /** Optional timestamp (seconds) when end credits begin; reaching it marks the title finished even below 95%. */
+  creditsStartSeconds?: number | null | undefined;
+  /** Explicit finished flag (set when >= 95%, credits reached, ended, or user marks as watched). */
+  finished?: boolean | undefined;
+  /** ISO timestamp when the title or episode was marked finished. */
+  finishedAt?: string | null | undefined;
+  /** ISO timestamp of the most recent playback activity. */
+  lastWatchedAt?: string | null | undefined;
   /** Epoch ms from client/server clock; strictly monotonic so older progress never overwrites newer progress. */
   updatedAtMs: number;
-  /** True when user explicitly removed this item from Continue Watching (still retained in Recently Watched unless removedFromHistory is true). */
+  /** True when user explicitly hid this item from Continue Watching (without marking it watched). */
   removedFromContinue?: boolean;
+  /** Alias for removedFromContinue for database/API parity. */
+  hiddenFromRow?: boolean;
   /** True when user explicitly removed this item from Recently Watched / all history. */
   removedFromHistory?: boolean;
 };
@@ -52,15 +76,39 @@ export type WatchHistoryItem = {
 export type ContinueWatchingEntry = WatchHistoryItem & {
   progressPercent: number;
   remainingSeconds: number;
-  /** True when the previous episode hit >= 95% and this card offers the next episode (same season or next season S(n+1)E1). */
+  remainingLabel: string;
+  resumePositionSeconds: number;
+  /** True when the previous episode finished (or new episodes arrived) and this card offers an unwatched episode at 0:00. */
   isNextEpisodeOffer: boolean;
-  /** The underlying itemKey to target when the user clicks "Remove" on this Continue Watching card. */
+  /** True when a previously finished series returned because new episodes were added. */
+  isNewEpisodeReturn?: boolean;
+  /** The underlying itemKey to target when the user clicks "Remove from row" or "Mark as watched". */
   sourceItemKey: string;
+  /** Screen-reader accessible label, e.g. "Resume Title, season 2 episode 5, 23 minutes left". */
+  ariaLabel: string;
 };
 
 export type RecentlyWatchedEntry = WatchHistoryItem & {
   progressPercent: number;
   completed: boolean;
+};
+
+export type TitleProgressState = {
+  status: "none" | "in_progress" | "watched";
+  progressPercent: number;
+  positionSeconds: number;
+  durationSeconds: number;
+  remainingSeconds: number;
+  remainingLabel: string | null;
+  resumePositionSeconds: number;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  episodeTitle: string | null;
+  episodeId: string | null;
+  watchUrl: string | null;
+  actionLabel: string;
+  isNextEpisodeOffer: boolean;
+  finishedAt: string | null;
 };
 
 const LEGACY_LOCAL_HISTORY_STORAGE_KEY = "ms:watch-history:v2";
@@ -142,30 +190,99 @@ export function computeProgressPercent(positionSeconds: number, durationSeconds:
   return Math.round(computeProgressRatio(positionSeconds, durationSeconds) * 100);
 }
 
-export function isCompletedProgress(positionSeconds: number, durationSeconds: number): boolean {
+export function isCompletedProgress(
+  positionSeconds: number,
+  durationSeconds: number,
+  opts?: { finished?: boolean | undefined; creditsStartSeconds?: number | null | undefined },
+): boolean {
+  if (opts?.finished) return true;
+  if (
+    typeof opts?.creditsStartSeconds === "number" &&
+    Number.isFinite(opts.creditsStartSeconds) &&
+    opts.creditsStartSeconds > 0 &&
+    Number.isFinite(positionSeconds) &&
+    positionSeconds >= opts.creditsStartSeconds
+  ) {
+    return true;
+  }
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return false;
   return computeProgressRatio(positionSeconds, durationSeconds) >= COMPLETION_THRESHOLD_RATIO;
 }
 
-export function isEligibleForHistory(positionSeconds: number, durationSeconds: number): boolean {
+/**
+ * Returns true when an item qualifies to be recorded in Watch History / Continue Watching.
+ * Requires at least 60 seconds watched (using active `watchedSeconds` when tracked so paused time
+ * and seeking straight past 60s do not count). Explicit `finished: true` (e.g. user clicked
+ * "Mark as watched") always qualifies.
+ */
+export function isEligibleForHistory(
+  positionSeconds: number,
+  durationSeconds: number,
+  opts?: { watchedSeconds?: number | undefined; finished?: boolean | undefined },
+): boolean {
+  if (opts?.finished) return true;
+  if (typeof opts?.watchedSeconds === "number" && Number.isFinite(opts.watchedSeconds)) {
+    return opts.watchedSeconds >= MIN_WATCH_HISTORY_SECONDS;
+  }
   if (!Number.isFinite(positionSeconds) || positionSeconds < MIN_WATCH_HISTORY_SECONDS) {
     return false;
   }
-  // If duration is known and tiny, still require >= 30s per specification
   void durationSeconds;
   return true;
 }
 
+/**
+ * Computes the resume start timestamp:
+ * - Returns 0 when finished (`>= 95%`, `finished === true`, credits reached, or <= 30s left).
+ * - Otherwise rewinds ~5 seconds so viewers catch context seamlessly.
+ */
+export function computeResumePositionSeconds(
+  positionSeconds: number,
+  durationSeconds: number,
+  opts?: { finished?: boolean | undefined; creditsStartSeconds?: number | null | undefined },
+): number {
+  if (!Number.isFinite(positionSeconds) || positionSeconds <= 0) return 0;
+  if (isCompletedProgress(positionSeconds, durationSeconds, opts)) return 0;
+  if (durationSeconds > 0 && positionSeconds > durationSeconds - 30) return 0;
+  const rewound = Math.max(0, Math.floor(positionSeconds) - RESUME_REWIND_SECONDS);
+  return rewound;
+}
+
+export function formatTimestamp(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${minutes}:${String(secs).padStart(2, "0")}`;
+}
+
 export function formatRemainingTime(remainingSeconds: number): string {
   const sec = Math.max(0, Math.floor(remainingSeconds));
-  if (sec < 60) return "< 1m left";
+  if (sec < 60) return "< 1 min left";
   const totalMinutes = Math.ceil(sec / 60);
   const hours = Math.floor(totalMinutes / 60);
   const minutes = totalMinutes % 60;
   if (hours > 0) {
-    return minutes > 0 ? `${hours}h ${minutes}m left` : `${hours}h left`;
+    return minutes > 0 ? `${hours} hr ${minutes} min left` : `${hours} hr left`;
   }
-  return `${totalMinutes}m left`;
+  return `${totalMinutes} min left`;
+}
+
+export function formatRemainingTimeSpoken(remainingSeconds: number): string {
+  const sec = Math.max(0, Math.floor(remainingSeconds));
+  if (sec < 60) return "less than 1 minute left";
+  const totalMinutes = Math.ceil(sec / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours > 0) {
+    const hWord = hours === 1 ? "hour" : "hours";
+    const mWord = minutes === 1 ? "minute" : "minutes";
+    return minutes > 0 ? `${hours} ${hWord} ${minutes} ${mWord} left` : `${hours} ${hWord} left`;
+  }
+  return `${totalMinutes} ${totalMinutes === 1 ? "minute" : "minutes"} left`;
 }
 
 export function formatEpisodeCode(
@@ -173,12 +290,34 @@ export function formatEpisodeCode(
   episodeNumber?: number | null,
 ): string | null {
   if (typeof seasonNumber === "number" && seasonNumber >= 1 && typeof episodeNumber === "number" && episodeNumber >= 1) {
-    return `S${seasonNumber} · E${episodeNumber}`;
+    return `S${seasonNumber} E${episodeNumber}`;
   }
   if (typeof episodeNumber === "number" && episodeNumber >= 1) {
     return `E${episodeNumber}`;
   }
   return null;
+}
+
+export function buildContinueAriaLabel(entry: {
+  title: string;
+  seriesTitle?: string | null;
+  mediaType: WatchMediaType;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  remainingSeconds: number;
+  isNextEpisodeOffer: boolean;
+}): string {
+  const name = entry.mediaType === "episode" ? entry.seriesTitle || entry.title : entry.title;
+  const epSpoken =
+    entry.mediaType === "episode" && entry.seasonNumber && entry.episodeNumber
+      ? `, season ${entry.seasonNumber} episode ${entry.episodeNumber}`
+      : "";
+  if (entry.isNextEpisodeOffer) {
+    return `Play next episode of ${name}${epSpoken}`;
+  }
+  const timeSpoken =
+    entry.remainingSeconds > 0 ? `, ${formatRemainingTimeSpoken(entry.remainingSeconds)}` : "";
+  return `Resume ${name}${epSpoken}${timeSpoken}`;
 }
 
 export function buildMovieItemKey(slugOrId: string): string {
@@ -230,11 +369,39 @@ export function normalizeWatchHistoryItem(raw: WatchHistoryItem): WatchHistoryIt
     }
   }
 
+  const watchedSeconds =
+    typeof raw.watchedSeconds === "number" && Number.isFinite(raw.watchedSeconds) && raw.watchedSeconds >= 0
+      ? clampNonNegativeSeconds(raw.watchedSeconds)
+      : undefined;
+  const creditsStartSeconds =
+    typeof raw.creditsStartSeconds === "number" && Number.isFinite(raw.creditsStartSeconds) && raw.creditsStartSeconds > 0
+      ? clampNonNegativeSeconds(raw.creditsStartSeconds)
+      : null;
+  const finished = isCompletedProgress(positionSeconds, durationSeconds, {
+    finished: Boolean(raw.finished),
+    creditsStartSeconds,
+  });
+  const finishedAt = finished
+    ? (typeof raw.finishedAt === "string" && raw.finishedAt.trim()
+        ? raw.finishedAt.trim().slice(0, 64)
+        : new Date(updatedAtMs).toISOString())
+    : null;
+  const lastWatchedAt =
+    typeof raw.lastWatchedAt === "string" && raw.lastWatchedAt.trim()
+      ? raw.lastWatchedAt.trim().slice(0, 64)
+      : new Date(updatedAtMs).toISOString();
+  const hidden = Boolean(raw.removedFromContinue || raw.hiddenFromRow);
+
   return {
     itemKey,
     mediaType,
     catalog,
     contentId: raw.contentId ? String(raw.contentId).trim().slice(0, 120) : null,
+    episodeId: raw.episodeId
+      ? String(raw.episodeId).trim().slice(0, 120)
+      : mediaType === "episode" && raw.contentId
+        ? String(raw.contentId).trim().slice(0, 120)
+        : null,
     slug: raw.slug ? String(raw.slug).trim().slice(0, 180) : null,
     detailPath: raw.detailPath ? String(raw.detailPath).trim().slice(0, 220) : null,
     seriesKey: raw.seriesKey ? String(raw.seriesKey).trim().slice(0, 220) : null,
@@ -257,8 +424,14 @@ export function normalizeWatchHistoryItem(raw: WatchHistoryItem): WatchHistoryIt
     nextEpisode,
     positionSeconds,
     durationSeconds,
+    ...(watchedSeconds !== undefined ? { watchedSeconds } : {}),
+    ...(creditsStartSeconds !== null ? { creditsStartSeconds } : {}),
+    finished,
+    finishedAt,
+    lastWatchedAt,
     updatedAtMs,
-    removedFromContinue: Boolean(raw.removedFromContinue),
+    removedFromContinue: hidden,
+    hiddenFromRow: hidden,
     removedFromHistory: Boolean(raw.removedFromHistory),
   };
 }
@@ -283,30 +456,35 @@ export function mergeWatchHistoryItems(
       return;
     }
     if (normalized.updatedAtMs > existing.updatedAtMs) {
+      const mergedWatched = Math.max(existing.watchedSeconds ?? 0, normalized.watchedSeconds ?? 0);
       // Preserve richer metadata (poster/nextEpisode/seriesTitle) if the newer partial ping lacked it
       byKey.set(normalized.itemKey, {
         ...normalized,
-        posterUrl: normalized.posterUrl ?? existing.posterUrl,
-        thumbnailUrl: normalized.thumbnailUrl ?? existing.thumbnailUrl,
-        nextEpisode: normalized.nextEpisode !== undefined ? normalized.nextEpisode : existing.nextEpisode,
-        seriesTitle: normalized.seriesTitle ?? existing.seriesTitle,
-        seriesSlug: normalized.seriesSlug ?? existing.seriesSlug,
-        seriesKey: normalized.seriesKey ?? existing.seriesKey,
-        episodeTitle: normalized.episodeTitle ?? existing.episodeTitle,
+        posterUrl: normalized.posterUrl ?? existing.posterUrl ?? null,
+        thumbnailUrl: normalized.thumbnailUrl ?? existing.thumbnailUrl ?? null,
+        nextEpisode: normalized.nextEpisode !== undefined ? normalized.nextEpisode : (existing.nextEpisode ?? null),
+        seriesTitle: normalized.seriesTitle ?? existing.seriesTitle ?? null,
+        seriesSlug: normalized.seriesSlug ?? existing.seriesSlug ?? null,
+        seriesKey: normalized.seriesKey ?? existing.seriesKey ?? null,
+        episodeTitle: normalized.episodeTitle ?? existing.episodeTitle ?? null,
+        episodeId: normalized.episodeId ?? existing.episodeId ?? null,
+        ...(mergedWatched > 0 ? { watchedSeconds: mergedWatched } : {}),
       });
       return;
     }
     if (normalized.updatedAtMs === existing.updatedAtMs) {
       const pickIncoming =
         normalized.positionSeconds > existing.positionSeconds ||
+        Boolean(normalized.finished && !existing.finished) ||
         Boolean(normalized.removedFromHistory && !existing.removedFromHistory) ||
         Boolean(normalized.removedFromContinue && !existing.removedFromContinue);
       if (pickIncoming) {
         byKey.set(normalized.itemKey, {
           ...existing,
           ...normalized,
-          posterUrl: normalized.posterUrl ?? existing.posterUrl,
-          thumbnailUrl: normalized.thumbnailUrl ?? existing.thumbnailUrl,
+          posterUrl: normalized.posterUrl ?? existing.posterUrl ?? null,
+          thumbnailUrl: normalized.thumbnailUrl ?? existing.thumbnailUrl ?? null,
+          episodeId: normalized.episodeId ?? existing.episodeId ?? null,
         });
       }
     }
@@ -328,45 +506,130 @@ function getEffectiveSeriesGroupKey(item: WatchHistoryItem): string {
 }
 
 /**
+ * Finds the first unwatched episode in a sorted episode catalog list (rule 9: when new episodes
+ * are added to a previously finished series, it returns to Continue Watching at the first unwatched episode).
+ */
+export function findFirstUnwatchedEpisode(
+  catalogEpisodes: readonly SeriesEpisodeRef[],
+  watchedItemsForSeries: readonly WatchHistoryItem[],
+): SeriesEpisodeRef | null {
+  if (catalogEpisodes.length === 0) return null;
+  const sorted = [...catalogEpisodes].sort(
+    (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber,
+  );
+  const completedKeys = new Set<string>();
+  const completedIds = new Set<string>();
+  for (const w of watchedItemsForSeries) {
+    const done = isCompletedProgress(w.positionSeconds, w.durationSeconds, {
+      finished: w.finished,
+      creditsStartSeconds: w.creditsStartSeconds,
+    });
+    if (!done) continue;
+    if (w.seasonNumber && w.episodeNumber) {
+      completedKeys.add(`s${w.seasonNumber}e${w.episodeNumber}`);
+    }
+    if (w.episodeId) completedIds.add(w.episodeId);
+    if (w.contentId) completedIds.add(w.contentId);
+  }
+  for (const ep of sorted) {
+    if (ep.episodeId && completedIds.has(ep.episodeId)) continue;
+    if (completedKeys.has(`s${ep.seasonNumber}e${ep.episodeNumber}`)) continue;
+    return ep;
+  }
+  return null;
+}
+
+/**
  * Computes the Continue Watching list following all movie & TV series rules:
- * - Only items watched for >= 30 seconds.
+ * - Only items watched for >= 60 seconds active playback (or explicitly marked finished).
  * - Newest activity first.
- * - Movies: excluded once >= 95% completed (or removed).
+ * - Movies: excluded once >= 95% completed, credits reached, `finished === true`, or hidden from row.
  * - TV series: strictly ONE card per series based on the latest activity episode:
- *   - If latest episode < 95%: resume that exact episode & timestamp.
- *   - If latest episode >= 95% and `nextEpisode` exists (same season or S(n+1)E1): offer the next episode.
- *   - If latest episode >= 95% and NO `nextEpisode` exists (final episode completed): omit series from Continue Watching.
+ *   - If latest episode is not finished: resume that exact episode (~5s rewind).
+ *   - If latest episode IS finished and a next episode exists (from `nextEpisode` OR `seriesCatalogMap`
+ *     with newly added episodes): offer the next / first unwatched episode at 0:00 across seasons.
+ *   - If latest episode IS finished and NO unwatched episode exists: omit series & treat as Watched.
  */
 export function computeContinueWatching(
   items: readonly WatchHistoryItem[],
-  options?: { catalog?: WatchCatalogKind | "all"; limit?: number },
+  options?: {
+    catalog?: WatchCatalogKind | "all";
+    mediaType?: WatchMediaType | "all";
+    limit?: number;
+    seriesCatalogMap?: ReadonlyMap<string, readonly SeriesEpisodeRef[]> | Record<string, readonly SeriesEpisodeRef[]>;
+  },
 ): ContinueWatchingEntry[] {
   const catalogFilter = options?.catalog ?? "all";
-  const limit = options?.limit ?? 20;
+  const mediaTypeFilter = options?.mediaType ?? "all";
+  const limit = options?.limit ?? DEFAULT_CONTINUE_WATCHING_LIMIT;
+
+  const getSeriesCatalog = (groupKey: string): readonly SeriesEpisodeRef[] | undefined => {
+    const map = options?.seriesCatalogMap;
+    if (!map) return undefined;
+    if (map instanceof Map) return map.get(groupKey);
+    return (map as Record<string, readonly SeriesEpisodeRef[]>)[groupKey];
+  };
 
   const sorted = [...items]
     .filter((item) => catalogFilter === "all" || item.catalog === catalogFilter)
+    .filter((item) => mediaTypeFilter === "all" || item.mediaType === mediaTypeFilter)
     .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+  const bySeries = new Map<string, WatchHistoryItem[]>();
+  for (const item of sorted) {
+    if (item.mediaType !== "episode" || item.removedFromHistory) continue;
+    const gk = getEffectiveSeriesGroupKey(item);
+    const list = bySeries.get(gk);
+    if (list) list.push(item);
+    else bySeries.set(gk, [item]);
+  }
 
   const results: ContinueWatchingEntry[] = [];
   const seenSeries = new Set<string>();
 
   for (const item of sorted) {
     if (item.mediaType === "movie") {
-      if (item.removedFromHistory || item.removedFromContinue) continue;
-      if (!isEligibleForHistory(item.positionSeconds, item.durationSeconds)) continue;
-      if (isCompletedProgress(item.positionSeconds, item.durationSeconds)) continue;
+      if (item.removedFromHistory || item.removedFromContinue || item.hiddenFromRow) continue;
+      if (
+        !isEligibleForHistory(item.positionSeconds, item.durationSeconds, {
+          watchedSeconds: item.watchedSeconds,
+          finished: item.finished,
+        })
+      ) {
+        continue;
+      }
+      if (
+        isCompletedProgress(item.positionSeconds, item.durationSeconds, {
+          finished: item.finished,
+          creditsStartSeconds: item.creditsStartSeconds,
+        })
+      ) {
+        continue;
+      }
 
       const progressPercent = computeProgressPercent(item.positionSeconds, item.durationSeconds);
       const remainingSeconds =
         item.durationSeconds > 0 ? Math.max(0, item.durationSeconds - item.positionSeconds) : 0;
+      const resumePositionSeconds = computeResumePositionSeconds(
+        item.positionSeconds,
+        item.durationSeconds,
+        { finished: item.finished, creditsStartSeconds: item.creditsStartSeconds },
+      );
 
       results.push({
         ...item,
         progressPercent,
         remainingSeconds,
+        remainingLabel: remainingSeconds > 0 ? formatRemainingTime(remainingSeconds) : "",
+        resumePositionSeconds,
         isNextEpisodeOffer: false,
         sourceItemKey: item.itemKey,
+        ariaLabel: buildContinueAriaLabel({
+          title: item.title,
+          mediaType: "movie",
+          remainingSeconds,
+          isNextEpisodeOffer: false,
+        }),
       });
       continue;
     }
@@ -375,55 +638,107 @@ export function computeContinueWatching(
     const groupKey = getEffectiveSeriesGroupKey(item);
     if (seenSeries.has(groupKey)) continue;
 
-    // Only consider episodes with >= 30s playback (or explicitly removed after >= 30s)
-    if (!isEligibleForHistory(item.positionSeconds, item.durationSeconds)) {
+    if (
+      !isEligibleForHistory(item.positionSeconds, item.durationSeconds, {
+        watchedSeconds: item.watchedSeconds,
+        finished: item.finished,
+      })
+    ) {
       continue;
     }
 
-    // Mark this series as resolved by its most recent eligible episode activity
     seenSeries.add(groupKey);
 
-    if (item.removedFromHistory || item.removedFromContinue) {
+    if (item.removedFromHistory || item.removedFromContinue || item.hiddenFromRow) {
       continue;
     }
 
-    const completed = isCompletedProgress(item.positionSeconds, item.durationSeconds);
+    const completed = isCompletedProgress(item.positionSeconds, item.durationSeconds, {
+      finished: item.finished,
+      creditsStartSeconds: item.creditsStartSeconds,
+    });
     if (!completed) {
       const progressPercent = computeProgressPercent(item.positionSeconds, item.durationSeconds);
       const remainingSeconds =
         item.durationSeconds > 0 ? Math.max(0, item.durationSeconds - item.positionSeconds) : 0;
+      const resumePositionSeconds = computeResumePositionSeconds(
+        item.positionSeconds,
+        item.durationSeconds,
+        { finished: item.finished, creditsStartSeconds: item.creditsStartSeconds },
+      );
       results.push({
         ...item,
         progressPercent,
         remainingSeconds,
+        remainingLabel: remainingSeconds > 0 ? formatRemainingTime(remainingSeconds) : "",
+        resumePositionSeconds,
         isNextEpisodeOffer: false,
         sourceItemKey: item.itemKey,
+        ariaLabel: buildContinueAriaLabel({
+          title: item.title,
+          seriesTitle: item.seriesTitle ?? null,
+          mediaType: "episode",
+          seasonNumber: item.seasonNumber ?? null,
+          episodeNumber: item.episodeNumber ?? null,
+          remainingSeconds,
+          isNextEpisodeOffer: false,
+        }),
       });
       continue;
     }
 
-    // Episode reached >= 95%: automatically offer the next episode (including S(n+1)E1),
-    // or remove series from Continue Watching if final episode is completed.
-    if (item.nextEpisode) {
-      const next = item.nextEpisode;
+    // Episode finished: prefer explicit nextEpisode if unwatched, or fall back to full series catalog
+    // so newly added episodes automatically revive a previously finished series (rule 9).
+    const seriesWatched = bySeries.get(groupKey) ?? [item];
+    const catalogEps = getSeriesCatalog(groupKey);
+    const firstUnwatched = catalogEps ? findFirstUnwatchedEpisode(catalogEps, seriesWatched) : null;
+
+    const offer: NextEpisodeMeta | null = firstUnwatched
+      ? {
+          watchUrl: firstUnwatched.watchUrl,
+          title: firstUnwatched.title,
+          seasonNumber: firstUnwatched.seasonNumber,
+          episodeNumber: firstUnwatched.episodeNumber,
+          episodeId: firstUnwatched.episodeId ?? null,
+          thumbnailUrl: firstUnwatched.thumbnailUrl ?? null,
+        }
+      : item.nextEpisode ?? null;
+
+    if (offer) {
+      const isNewEpisodeReturn = Boolean(!item.nextEpisode && firstUnwatched);
       results.push({
         ...item,
-        itemKey: next.episodeId
-          ? buildEpisodeItemKey(next.episodeId)
+        itemKey: offer.episodeId
+          ? buildEpisodeItemKey(offer.episodeId)
           : item.detailPath
-            ? buildAxisEpisodeItemKey(item.detailPath, next.seasonNumber, next.episodeNumber)
+            ? buildAxisEpisodeItemKey(item.detailPath, offer.seasonNumber, offer.episodeNumber)
             : `${item.itemKey}:next`,
-        watchUrl: next.watchUrl,
-        seasonNumber: next.seasonNumber,
-        episodeNumber: next.episodeNumber,
-        episodeTitle: next.title,
-        thumbnailUrl: next.thumbnailUrl || item.thumbnailUrl || item.posterUrl,
+        episodeId: offer.episodeId ?? null,
+        watchUrl: offer.watchUrl,
+        seasonNumber: offer.seasonNumber,
+        episodeNumber: offer.episodeNumber,
+        episodeTitle: offer.title,
+        thumbnailUrl: offer.thumbnailUrl || item.thumbnailUrl || item.posterUrl || null,
         positionSeconds: 0,
         durationSeconds: 0,
         progressPercent: 0,
         remainingSeconds: 0,
+        remainingLabel: isNewEpisodeReturn ? "New episode" : "Up next",
+        resumePositionSeconds: 0,
+        finished: false,
+        finishedAt: null,
         isNextEpisodeOffer: true,
+        isNewEpisodeReturn,
         sourceItemKey: item.itemKey,
+        ariaLabel: buildContinueAriaLabel({
+          title: item.title,
+          seriesTitle: item.seriesTitle ?? null,
+          mediaType: "episode",
+          seasonNumber: offer.seasonNumber,
+          episodeNumber: offer.episodeNumber,
+          remainingSeconds: 0,
+          isNextEpisodeOffer: true,
+        }),
       });
     }
   }
@@ -433,17 +748,17 @@ export function computeContinueWatching(
 
 /**
  * Computes the Recently Watched list:
- * - Includes movies and individual episodes watched for >= 30 seconds.
- * - Includes completed movies and completed episodes (>= 95%).
+ * - Includes movies and individual episodes watched for >= 60 seconds (or marked finished).
+ * - Includes completed movies and completed episodes (>= 95%, credits reached, or finished).
  * - Newest activity first, deduplicated by `itemKey`.
- * - Separate from Continue Watching (removing from Continue Watching does NOT remove from Recently Watched unless explicitly removed from history).
+ * - Separate from Continue Watching (hiding from Continue Watching does NOT remove from Watch History).
  */
 export function computeRecentlyWatched(
   items: readonly WatchHistoryItem[],
   options?: { catalog?: WatchCatalogKind | "all"; limit?: number },
 ): RecentlyWatchedEntry[] {
   const catalogFilter = options?.catalog ?? "all";
-  const limit = options?.limit ?? 24;
+  const limit = options?.limit ?? 50;
 
   const seenKeys = new Set<string>();
   const out: RecentlyWatchedEntry[] = [];
@@ -452,20 +767,229 @@ export function computeRecentlyWatched(
   for (const item of sorted) {
     if (catalogFilter !== "all" && item.catalog !== catalogFilter) continue;
     if (item.removedFromHistory) continue;
-    if (!isEligibleForHistory(item.positionSeconds, item.durationSeconds)) continue;
+    if (
+      !isEligibleForHistory(item.positionSeconds, item.durationSeconds, {
+        watchedSeconds: item.watchedSeconds,
+        finished: item.finished,
+      })
+    ) {
+      continue;
+    }
     if (seenKeys.has(item.itemKey)) continue;
     seenKeys.add(item.itemKey);
 
     out.push({
       ...item,
       progressPercent: computeProgressPercent(item.positionSeconds, item.durationSeconds),
-      completed: isCompletedProgress(item.positionSeconds, item.durationSeconds),
+      completed: isCompletedProgress(item.positionSeconds, item.durationSeconds, {
+        finished: item.finished,
+        creditsStartSeconds: item.creditsStartSeconds,
+      }),
     });
 
     if (out.length >= limit) break;
   }
 
   return out;
+}
+
+const EMPTY_PROGRESS_STATE: TitleProgressState = {
+  status: "none",
+  progressPercent: 0,
+  positionSeconds: 0,
+  durationSeconds: 0,
+  remainingSeconds: 0,
+  remainingLabel: null,
+  resumePositionSeconds: 0,
+  seasonNumber: null,
+  episodeNumber: null,
+  episodeTitle: null,
+  episodeId: null,
+  watchUrl: null,
+  actionLabel: "Watch Now",
+  isNextEpisodeOffer: false,
+  finishedAt: null,
+};
+
+/**
+ * Resolves watched / in-progress status for a movie, series, or episode from history items.
+ * For series, if any episode is unfinished or has a next episode (including newly added episodes),
+ * status is `in_progress` with `"Resume S2 E5"`. If all episodes are finished, status is `watched`
+ * with `"Watch again"`.
+ */
+export function resolveTitleProgressState(
+  items: readonly WatchHistoryItem[],
+  lookup: {
+    itemKey?: string | null;
+    contentId?: string | null;
+    slug?: string | null;
+    detailPath?: string | null;
+    seriesSlug?: string | null;
+    seriesKey?: string | null;
+    mediaType?: "movie" | "series" | "episode";
+    catalogEpisodes?: readonly SeriesEpisodeRef[];
+  },
+): TitleProgressState {
+  const matches = items.filter((item) => {
+    if (item.removedFromHistory) return false;
+    if (lookup.itemKey && item.itemKey === lookup.itemKey) return true;
+    if (lookup.mediaType === "series") {
+      if (lookup.seriesKey && item.seriesKey === lookup.seriesKey) return true;
+      if (lookup.seriesSlug && item.seriesSlug === lookup.seriesSlug) return true;
+      if (lookup.detailPath && item.detailPath === lookup.detailPath && item.mediaType === "episode") return true;
+      return false;
+    }
+    if (lookup.contentId && (item.contentId === lookup.contentId || item.episodeId === lookup.contentId)) return true;
+    if (lookup.slug && item.slug === lookup.slug) return true;
+    if (lookup.detailPath && item.detailPath === lookup.detailPath && item.mediaType === "movie") return true;
+    return false;
+  });
+
+  if (matches.length === 0) return EMPTY_PROGRESS_STATE;
+
+  const eligible = matches.filter((m) =>
+    isEligibleForHistory(m.positionSeconds, m.durationSeconds, {
+      watchedSeconds: m.watchedSeconds,
+      finished: m.finished,
+    }),
+  );
+  if (eligible.length === 0) return EMPTY_PROGRESS_STATE;
+
+  const sorted = [...eligible].sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  const latest = sorted[0]!;
+
+  if (lookup.mediaType === "series" || (latest.mediaType === "episode" && !lookup.itemKey && !lookup.contentId)) {
+    const done = isCompletedProgress(latest.positionSeconds, latest.durationSeconds, {
+      finished: latest.finished,
+      creditsStartSeconds: latest.creditsStartSeconds,
+    });
+    if (!done) {
+      const pct = computeProgressPercent(latest.positionSeconds, latest.durationSeconds);
+      const rem = latest.durationSeconds > 0 ? Math.max(0, latest.durationSeconds - latest.positionSeconds) : 0;
+      const code = formatEpisodeCode(latest.seasonNumber, latest.episodeNumber);
+      return {
+        status: "in_progress",
+        progressPercent: pct,
+        positionSeconds: latest.positionSeconds,
+        durationSeconds: latest.durationSeconds,
+        remainingSeconds: rem,
+        remainingLabel: rem > 0 ? formatRemainingTime(rem) : null,
+        resumePositionSeconds: computeResumePositionSeconds(latest.positionSeconds, latest.durationSeconds, {
+          finished: latest.finished,
+          creditsStartSeconds: latest.creditsStartSeconds,
+        }),
+        seasonNumber: latest.seasonNumber ?? null,
+        episodeNumber: latest.episodeNumber ?? null,
+        episodeTitle: latest.episodeTitle ?? null,
+        episodeId: latest.episodeId ?? latest.contentId ?? null,
+        watchUrl: latest.watchUrl,
+        actionLabel: code ? `Resume ${code}` : "Resume",
+        isNextEpisodeOffer: false,
+        finishedAt: null,
+      };
+    }
+
+    const firstUnwatched = lookup.catalogEpisodes
+      ? findFirstUnwatchedEpisode(lookup.catalogEpisodes, sorted)
+      : null;
+    const nextOffer: NextEpisodeMeta | null = firstUnwatched
+      ? {
+          watchUrl: firstUnwatched.watchUrl,
+          title: firstUnwatched.title,
+          seasonNumber: firstUnwatched.seasonNumber,
+          episodeNumber: firstUnwatched.episodeNumber,
+          episodeId: firstUnwatched.episodeId ?? null,
+          thumbnailUrl: firstUnwatched.thumbnailUrl ?? null,
+        }
+      : latest.nextEpisode ?? null;
+
+    if (nextOffer) {
+      const code = formatEpisodeCode(nextOffer.seasonNumber, nextOffer.episodeNumber);
+      return {
+        status: "in_progress",
+        progressPercent: 0,
+        positionSeconds: 0,
+        durationSeconds: 0,
+        remainingSeconds: 0,
+        remainingLabel: firstUnwatched && !latest.nextEpisode ? "New episode" : "Up next",
+        resumePositionSeconds: 0,
+        seasonNumber: nextOffer.seasonNumber,
+        episodeNumber: nextOffer.episodeNumber,
+        episodeTitle: nextOffer.title,
+        episodeId: nextOffer.episodeId ?? null,
+        watchUrl: nextOffer.watchUrl,
+        actionLabel: code ? `Play ${code}` : "Next episode",
+        isNextEpisodeOffer: true,
+        finishedAt: null,
+      };
+    }
+
+    return {
+      status: "watched",
+      progressPercent: 100,
+      positionSeconds: 0,
+      durationSeconds: latest.durationSeconds,
+      remainingSeconds: 0,
+      remainingLabel: null,
+      resumePositionSeconds: 0,
+      seasonNumber: latest.seasonNumber ?? null,
+      episodeNumber: latest.episodeNumber ?? null,
+      episodeTitle: latest.episodeTitle ?? null,
+      episodeId: latest.episodeId ?? latest.contentId ?? null,
+      watchUrl: buildStartFromBeginningUrl(latest.watchUrl),
+      actionLabel: "Watch again",
+      isNextEpisodeOffer: false,
+      finishedAt: latest.finishedAt ?? new Date(latest.updatedAtMs).toISOString(),
+    };
+  }
+
+  const completed = isCompletedProgress(latest.positionSeconds, latest.durationSeconds, {
+    finished: latest.finished,
+    creditsStartSeconds: latest.creditsStartSeconds,
+  });
+  if (completed) {
+    return {
+      status: "watched",
+      progressPercent: 100,
+      positionSeconds: 0,
+      durationSeconds: latest.durationSeconds,
+      remainingSeconds: 0,
+      remainingLabel: null,
+      resumePositionSeconds: 0,
+      seasonNumber: latest.seasonNumber ?? null,
+      episodeNumber: latest.episodeNumber ?? null,
+      episodeTitle: latest.episodeTitle ?? null,
+      episodeId: latest.episodeId ?? null,
+      watchUrl: buildStartFromBeginningUrl(latest.watchUrl),
+      actionLabel: "Watch again",
+      isNextEpisodeOffer: false,
+      finishedAt: latest.finishedAt ?? new Date(latest.updatedAtMs).toISOString(),
+    };
+  }
+
+  const progressPercent = computeProgressPercent(latest.positionSeconds, latest.durationSeconds);
+  const remainingSeconds =
+    latest.durationSeconds > 0 ? Math.max(0, latest.durationSeconds - latest.positionSeconds) : 0;
+  return {
+    status: "in_progress",
+    progressPercent,
+    positionSeconds: latest.positionSeconds,
+    durationSeconds: latest.durationSeconds,
+    remainingSeconds,
+    remainingLabel: remainingSeconds > 0 ? formatRemainingTime(remainingSeconds) : null,
+    resumePositionSeconds: computeResumePositionSeconds(latest.positionSeconds, latest.durationSeconds, {
+      finished: latest.finished,
+      creditsStartSeconds: latest.creditsStartSeconds,
+    }),
+    seasonNumber: latest.seasonNumber ?? null,
+    episodeNumber: latest.episodeNumber ?? null,
+    episodeTitle: latest.episodeTitle ?? null,
+    episodeId: latest.episodeId ?? null,
+    watchUrl: latest.watchUrl,
+    actionLabel: "Resume",
+    isNextEpisodeOffer: false,
+    finishedAt: null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -676,9 +1200,53 @@ export function removeLocalWatchHistoryItem(
     ...existing,
     updatedAtMs: Math.max(now, existing.updatedAtMs + 1),
     removedFromContinue: true,
+    hiddenFromRow: true,
     removedFromHistory: scope === "history" ? true : Boolean(existing.removedFromHistory),
   };
 
+  const merged = mergeWatchHistoryItems(current, [updated]);
+  writeLocalWatchHistory(merged);
+  markWatchHistoryKeysDirty([updated.itemKey]);
+  return updated;
+}
+
+export function unhideLocalWatchHistoryItem(itemKey: string): WatchHistoryItem | null {
+  const now = Date.now();
+  const current = readLocalWatchHistory();
+  const existing = current.find((i) => i.itemKey === itemKey);
+  if (!existing) return null;
+
+  const updated: WatchHistoryItem = {
+    ...existing,
+    updatedAtMs: Math.max(now, existing.updatedAtMs + 1),
+    removedFromContinue: false,
+    hiddenFromRow: false,
+    removedFromHistory: false,
+  };
+
+  const merged = mergeWatchHistoryItems(current, [updated]);
+  writeLocalWatchHistory(merged);
+  markWatchHistoryKeysDirty([updated.itemKey]);
+  return updated;
+}
+
+export function markLocalWatchHistoryFinished(itemKey: string): WatchHistoryItem | null {
+  const now = Date.now();
+  const current = readLocalWatchHistory();
+  const existing = current.find((i) => i.itemKey === itemKey);
+  if (!existing) return null;
+  const iso = new Date(Math.max(now, existing.updatedAtMs + 1)).toISOString();
+  const updated: WatchHistoryItem = {
+    ...existing,
+    positionSeconds: existing.durationSeconds > 0 ? existing.durationSeconds : Math.max(existing.positionSeconds, MIN_WATCH_HISTORY_SECONDS),
+    watchedSeconds: Math.max(existing.watchedSeconds ?? 0, MIN_WATCH_HISTORY_SECONDS),
+    finished: true,
+    finishedAt: iso,
+    lastWatchedAt: iso,
+    updatedAtMs: Math.max(now, existing.updatedAtMs + 1),
+    removedFromContinue: false,
+    hiddenFromRow: false,
+  };
   const merged = mergeWatchHistoryItems(current, [updated]);
   writeLocalWatchHistory(merged);
   markWatchHistoryKeysDirty([updated.itemKey]);
@@ -694,8 +1262,12 @@ export function resetLocalMovieProgress(itemKey: string): WatchHistoryItem | nul
   const updated: WatchHistoryItem = {
     ...existing,
     positionSeconds: 0,
+    watchedSeconds: 0,
+    finished: false,
+    finishedAt: null,
     updatedAtMs: Math.max(now, existing.updatedAtMs + 1),
     removedFromContinue: false,
+    hiddenFromRow: false,
     removedFromHistory: false,
   };
   const merged = mergeWatchHistoryItems(current, [updated]);
@@ -704,12 +1276,27 @@ export function resetLocalMovieProgress(itemKey: string): WatchHistoryItem | nul
   return updated;
 }
 
+export function clearAllLocalWatchHistoryItems(): void {
+  writeLocalWatchHistory([]);
+  clearDirtyWatchHistoryKeys();
+}
+
 export function getBestLocalResumeSeconds(itemKey: string): number | null {
   const existing = readLocalWatchHistory().find((i) => i.itemKey === itemKey);
   if (!existing || existing.removedFromHistory) return null;
+  if (
+    isCompletedProgress(existing.positionSeconds, existing.durationSeconds, {
+      finished: existing.finished,
+      creditsStartSeconds: existing.creditsStartSeconds,
+    })
+  ) {
+    return 0;
+  }
   if (existing.positionSeconds < 5) return null;
-  if (isCompletedProgress(existing.positionSeconds, existing.durationSeconds)) return 0;
-  return existing.positionSeconds;
+  return computeResumePositionSeconds(existing.positionSeconds, existing.durationSeconds, {
+    finished: existing.finished,
+    creditsStartSeconds: existing.creditsStartSeconds,
+  });
 }
 
 export function hasMergedGuestHistoryForUser(userId: string): boolean {

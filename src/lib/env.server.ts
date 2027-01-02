@@ -150,6 +150,65 @@ function normalizeOriginCandidate(raw: string | undefined): string | null {
   }
 }
 
+const BUILTIN_TRUSTED_SITE_DOMAINS = ["moviestream.uk", "moviestream.ug"] as const;
+
+function parseAllowedHostPatterns(env: Record<string, string | undefined>): string[] {
+  const patterns: string[] = [...BUILTIN_TRUSTED_SITE_DOMAINS];
+  const rawCors = getServerEnv("CORS_ALLOWED_ORIGINS", env);
+  if (rawCors) {
+    for (const part of rawCors.split(",")) {
+      const normalized = normalizeOriginCandidate(part);
+      if (!normalized) continue;
+      try {
+        patterns.push(new URL(normalized).hostname.toLowerCase());
+      } catch {
+        // ignore invalid origin entry
+      }
+    }
+  }
+  return patterns;
+}
+
+function isAllowedSiteHostname(hostname: string, env: Record<string, string | undefined>): boolean {
+  const host = hostname.toLowerCase();
+  const allowed = parseAllowedHostPatterns(env);
+  return allowed.some((domain) => host === domain || host.endsWith(`.${domain}`));
+}
+
+function extractRequestOriginCandidate(request: Request): string | null {
+  try {
+    const forwardedHost = request.headers
+      .get("x-forwarded-host")
+      ?.split(",")[0]
+      ?.trim()
+      ?.replace(/^https?:\/\//i, "");
+    const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
+    const rawHost = forwardedHost || hostHeader;
+    if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
+      const hostOnly = rawHost.split(":")[0] ?? rawHost;
+      const rawProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+      const proto = isLocalHostname(hostOnly)
+        ? rawProto === "https"
+          ? "https"
+          : "http"
+        : "https";
+      const normalizedHost =
+        proto === "https" && rawHost.endsWith(":80") ? hostOnly : rawHost;
+      const candidate = normalizeOriginCandidate(`${proto}://${normalizedHost}`);
+      if (candidate && !isLocalHostname(new URL(candidate).hostname)) {
+        return candidate;
+      }
+    }
+    const reqOrigin = normalizeOriginCandidate(request.url);
+    if (reqOrigin && !isLocalHostname(new URL(reqOrigin).hostname)) {
+      return reqOrigin;
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
 /**
  * Resolves the canonical public origin for webhooks (MarzPay), auth email redirects,
  * and absolute mobile API asset URLs across local dev, AI Studio, Vercel, and Cloudflare.
@@ -169,36 +228,12 @@ export function getPublicSiteOrigin(
 
   const isProd = env["NODE_ENV"] === "production";
 
-  if (request && !isProd) {
-    try {
-      const forwardedHost = request.headers
-        .get("x-forwarded-host")
-        ?.split(",")[0]
-        ?.trim()
-        ?.replace(/^https?:\/\//i, "");
-      const hostHeader = request.headers.get("host")?.split(",")[0]?.trim();
-      const rawHost = forwardedHost || hostHeader;
-      if (rawHost && /^[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawHost)) {
-        const hostOnly = rawHost.split(":")[0] ?? rawHost;
-        const rawProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
-        const proto = isLocalHostname(hostOnly)
-          ? rawProto === "https"
-            ? "https"
-            : "http"
-          : "https";
-        const normalizedHost =
-          proto === "https" && rawHost.endsWith(":80") ? hostOnly : rawHost;
-        const candidate = normalizeOriginCandidate(`${proto}://${normalizedHost}`);
-        if (candidate && !isLocalHostname(new URL(candidate).hostname)) {
-          return candidate;
-        }
+  if (request) {
+    const candidate = extractRequestOriginCandidate(request);
+    if (candidate) {
+      if (!isProd || isAllowedSiteHostname(new URL(candidate).hostname, env)) {
+        return candidate;
       }
-      const reqOrigin = normalizeOriginCandidate(request.url);
-      if (reqOrigin && !isLocalHostname(new URL(reqOrigin).hostname)) {
-        return reqOrigin;
-      }
-    } catch {
-      // fall through
     }
   }
 
@@ -216,6 +251,33 @@ export function getPublicSiteOrigin(
   }
 
   return "http://localhost:3000";
+}
+
+/**
+ * Resolves a trusted public origin suitable for outbound email links (password reset,
+ * email verification, admin MFA recovery). Never returns a broken localhost URL in production:
+ * logs an error and returns `null` when neither `PUBLIC_SITE_URL`, Vercel host env vars,
+ * nor an allow-listed request host are available.
+ */
+export function resolveTrustedEmailSiteOrigin(
+  request?: Request,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const origin = getPublicSiteOrigin(request, env);
+  if (env["NODE_ENV"] === "production") {
+    try {
+      if (isLocalHostname(new URL(origin).hostname)) {
+        console.error(
+          "[auth-email] Cannot build outbound email link because PUBLIC_SITE_URL is not configured and the request host is not in the allowed site origins list.",
+        );
+        return null;
+      }
+    } catch {
+      console.error("[auth-email] Invalid site origin resolved; skipping outbound email link.");
+      return null;
+    }
+  }
+  return origin;
 }
 
 export const EXPECTED_ENV_VARS = [

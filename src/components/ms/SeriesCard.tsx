@@ -13,6 +13,8 @@ import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
 import { useCfImageResizingEnabled } from "./CdnConfigContext";
 import { useDataSaver } from "@/lib/data-saver";
+import { useWatchProgressForTitle } from "@/hooks/use-watch-history";
+import { WatchStatusOverlay } from "./WatchStatusOverlay";
 
 export const SeriesCard = memo(function SeriesCard({
   series,
@@ -41,6 +43,11 @@ export const SeriesCard = memo(function SeriesCard({
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cfEnvEnabled = useCfImageResizingEnabled();
   const { active: dataSaverActive } = useDataSaver();
+  const watchStatus = useWatchProgressForTitle({
+    seriesSlug: series.slug,
+    seriesKey: `series:${series.slug}`,
+    mediaType: "series",
+  });
   const [idx, setIdx] = useState(0);
   const [retryCount, setRetryCount] = useState(0);
   const [cfBypassed, setCfBypassed] = useState(false);
@@ -210,6 +217,10 @@ export const SeriesCard = memo(function SeriesCard({
             </div>
           </div>
         </div>
+        <WatchStatusOverlay
+          status={watchStatus.status}
+          progressPercent={watchStatus.progressPercent}
+        />
       </Link>
     </div>
   );

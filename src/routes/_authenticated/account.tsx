@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-r
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { ArrowRight, CalendarClock, CreditCard, Film, Gift, Globe2, Heart, History, Languages, LogOut, MonitorSmartphone, RefreshCw, Settings, Ticket, User } from "lucide-react";
+import { ArrowRight, CalendarClock, Check, CreditCard, Film, Gift, Globe2, Heart, History, Languages, LogOut, MonitorSmartphone, RefreshCw, Settings, Ticket, Trash2, User } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   HIDE_ALL_PUBLIC_CATALOG,
@@ -33,7 +33,8 @@ import {
   type ContentPreference,
 } from "@/lib/content-preference";
 import { withAuthTimeout } from "@/lib/auth-guard";
-import { clearUserLocalWatchHistory } from "@/lib/watch-history";
+import { useWatchHistory } from "@/hooks/use-watch-history";
+import { clearUserLocalWatchHistory, formatEpisodeCode } from "@/lib/watch-history";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -641,23 +642,7 @@ function Account() {
         </TabsContent>
 
         <TabsContent value="history">
-          {(history.data ?? []).length === 0 ? <Empty text="No watch history yet." /> : (
-            <ul className="divide-y divide-border rounded-xl border border-border">
-              {history.data!.map((h) => {
-                const label = h.movies
-                  ? (h.movies as { title: string }).title
-                  : h.episodes
-                    ? `${h.episodes.series?.title ?? "Series"} — S${h.episodes.season_number} E${h.episodes.episode_number} ${h.episodes.title}`
-                    : "Removed title";
-                return (
-                  <li key={h.id} className="flex flex-col gap-1 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4">
-                    <span className="min-w-0 font-medium">{label}</span>
-                    <span className="shrink-0 text-xs text-muted-foreground sm:text-sm">{formatDateTime(h.updated_at)}</span>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
+          <WatchHistoryTabPanel />
         </TabsContent>
 
         <TabsContent value="payments">
@@ -786,3 +771,106 @@ function Account() {
 function Empty({ text }: { text: string }) {
   return <p className="rounded-xl border border-dashed border-border p-10 text-center text-muted-foreground">{text}</p>;
 }
+
+function WatchHistoryTabPanel() {
+  const { recentlyWatched, removeFromHistory, clearAllHistory } = useWatchHistory({ catalog: "all" });
+  const [clearOpen, setClearOpen] = useState(false);
+
+  if (recentlyWatched.length === 0) {
+    return <Empty text="No watch history yet." />;
+  }
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm text-muted-foreground">
+          {recentlyWatched.length} {recentlyWatched.length === 1 ? "title" : "titles"}
+        </p>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setClearOpen(true)}
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+        >
+          <Trash2 className="mr-1.5 size-3.5" />
+          Clear all
+        </Button>
+      </div>
+
+      <ul className="divide-y divide-border rounded-xl border border-border bg-surface/40">
+        {recentlyWatched.map((item) => {
+          const epCode = formatEpisodeCode(item.seasonNumber, item.episodeNumber);
+          const displayTitle =
+            item.mediaType === "episode"
+              ? `${item.seriesTitle || item.title}${epCode ? ` — ${epCode}` : ""}${item.episodeTitle ? ` · ${item.episodeTitle}` : ""}`
+              : item.title;
+          const dateLabel = formatDateTime(item.lastWatchedAt || new Date(item.updatedAtMs).toISOString());
+          return (
+            <li
+              key={item.itemKey}
+              className="flex flex-col gap-2 p-3.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:p-4"
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <Link
+                  to={item.detailUrl as never}
+                  className="block truncate font-medium text-foreground transition-colors hover:text-primary"
+                >
+                  {displayTitle}
+                </Link>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <span>{dateLabel}</span>
+                  {item.completed ? (
+                    <span className="inline-flex items-center gap-1 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary">
+                      <Check className="size-3 stroke-[3]" /> Watched
+                    </span>
+                  ) : item.progressPercent > 0 ? (
+                    <span className="tabular-nums">{item.progressPercent}% watched</span>
+                  ) : null}
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Remove ${displayTitle} from watch history`}
+                onClick={() => {
+                  void removeFromHistory(item.itemKey);
+                  toast.success("Removed from watch history");
+                }}
+                className="self-end text-muted-foreground hover:text-destructive sm:self-center"
+              >
+                <Trash2 className="mr-1.5 size-3.5" />
+                Remove
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+
+      <AlertDialog open={clearOpen} onOpenChange={setClearOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear all watch history?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This removes every watched movie and episode from your history and Continue Watching row across your devices.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setClearOpen(false);
+                void clearAllHistory();
+                toast.success("Watch history cleared");
+              }}
+            >
+              Clear all
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
+

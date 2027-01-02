@@ -9,6 +9,16 @@ function key(file: File) {
   return `${Date.now()}-${crypto.randomUUID()}.${ext}`;
 }
 
+function formatAdminStorageError(err: { message?: string | undefined; statusCode?: string | number | undefined }): Error {
+  const msg = err.message ?? "Upload failed";
+  if (/row-level security|permission denied|not authorized|unauthorized/i.test(msg)) {
+    return new Error(
+      "Upload requires an active Admin 2FA session. Enable or verify your authenticator app in the Admin sidebar, then try again.",
+    );
+  }
+  return new Error(msg);
+}
+
 /** Upload artwork with immutable CDN caching and return a long-lived URL usable in <img>. */
 export async function uploadArtwork(file: File) {
   const path = key(file);
@@ -17,7 +27,7 @@ export async function uploadArtwork(file: File) {
     cacheControl: IMMUTABLE_STORAGE_CACHE_CONTROL,
     upsert: false,
   });
-  if (error) throw error;
+  if (error) throw formatAdminStorageError(error);
   const { data, error: e2 } = await supabase.storage.from("artwork").createSignedUrl(path, 60 * 60 * 24 * 365 * 10);
   if (e2 || !data) throw e2 ?? new Error("Could not create image URL");
   return data.signedUrl;
@@ -47,7 +57,7 @@ export async function uploadVideo(file: File, onProgress?: (pct: number) => void
     cacheControl: IMMUTABLE_STORAGE_CACHE_CONTROL,
     upsert: false,
   });
-  if (error) throw error;
+  if (error) throw formatAdminStorageError(error);
   onProgress?.(100);
   return path;
 }

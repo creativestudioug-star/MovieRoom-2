@@ -30,8 +30,31 @@ import {
   writeAxisSnapshot,
 } from "@/lib/axis-client-cache";
 import { useAuth } from "@/hooks/use-auth";
+import { useWatchProgressForTitle } from "@/hooks/use-watch-history";
+import { WatchStatusOverlay } from "@/components/ms/WatchStatusOverlay";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+
+function SuggestionStatus({
+  contentId,
+  slug,
+  detailPath,
+  seriesSlug,
+  mediaType,
+}: {
+  contentId?: string | null;
+  slug?: string | null;
+  detailPath?: string | null;
+  seriesSlug?: string | null;
+  mediaType: "movie" | "series";
+}) {
+  const status = useWatchProgressForTitle({ contentId, slug, detailPath, seriesSlug, mediaType });
+  if (status.status === "none") return null;
+  if (status.status === "watched") {
+    return <WatchStatusOverlay status="watched" progressPercent={100} compact />;
+  }
+  return <WatchStatusOverlay status="in_progress" progressPercent={status.progressPercent} compact className="mt-1 max-w-[140px]" />;
+}
 
 function extractAxisYear(releaseDate?: string): string {
   if (!releaseDate) return "";
@@ -242,8 +265,12 @@ export function GlobalSearchBar({
     staleTime: 1000 * 60 * 5,
     gcTime: 1000 * 60 * 20,
     refetchOnWindowFocus: false,
-    initialData: cachedQuickSearch?.data,
-    initialDataUpdatedAt: cachedQuickSearch?.updatedAt,
+    ...(cachedQuickSearch
+      ? {
+          initialData: cachedQuickSearch.data,
+          initialDataUpdatedAt: cachedQuickSearch.updatedAt,
+        }
+      : {}),
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       if (signal.aborted) {
@@ -362,6 +389,10 @@ export function GlobalSearchBar({
                       {item.country && <span>{item.country}</span>}
                       {item.genre && <span className="truncate">{item.genre}</span>}
                     </div>
+                    <SuggestionStatus
+                      detailPath={item.detailPath}
+                      mediaType={item.type === "tv" ? "series" : "movie"}
+                    />
                   </div>
                 </Link>
               );
@@ -477,6 +508,12 @@ export function GlobalSearchBar({
                       <span>{item.episode_count} eps</span>
                     ) : null}
                   </div>
+                  <SuggestionStatus
+                    contentId={item.kind === "movie" ? item.id : null}
+                    slug={item.kind === "movie" ? item.slug : null}
+                    seriesSlug={item.kind === "series" ? item.slug : null}
+                    mediaType={item.kind === "series" ? "series" : "movie"}
+                  />
                 </div>
               </Link>
             ))}

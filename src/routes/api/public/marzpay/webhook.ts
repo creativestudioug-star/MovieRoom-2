@@ -191,8 +191,8 @@ export const Route = createFileRoute("/api/public/marzpay/webhook")({
           });
         }
 
-        // Backfill missing provider_uuid if the initial DB write after marzCollect was interrupted
-        if (!payment.provider_uuid && validUuid) {
+        // Backfill missing provider_uuid only when the webhook signature is fully verified
+        if (sigCheck.verified && !payment.provider_uuid && validUuid) {
           await supabaseAdmin
             .from("payments")
             .update({ provider_uuid: validUuid, updated_at: new Date().toISOString() })

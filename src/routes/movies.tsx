@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { MovieBrowser, type BrowseFilters } from "@/components/ms/MovieBrowser";
+import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
@@ -66,6 +67,9 @@ function MoviesPage() {
         title="Movies"
         subtitle="The full translated movie library. Search or filter by genre, category, VJ, and year."
       />
+      <div className="mx-auto max-w-[1600px] pt-4">
+        <ContinueWatchingRow mediaType="movie" title="Continue Watching Movies" />
+      </div>
       <MovieBrowser
         filters={filters}
         defaultType="movie"

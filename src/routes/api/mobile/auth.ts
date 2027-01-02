@@ -9,7 +9,7 @@ import {
   resolveMobileBearerUser,
 } from "@/lib/mobile-auth.server";
 import { invalidateAuthCacheForUser } from "@/integrations/supabase/auth-middleware";
-import { getPublicSiteOrigin } from "@/lib/env.server";
+import { resolveTrustedEmailSiteOrigin } from "@/lib/env.server";
 import { buildStrictCorsHeaders } from "@/lib/http-security.server";
 import { getClientIpAddress } from "@/lib/rate-limit.server";
 import {
@@ -567,7 +567,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
             return mobileJson({ error: "Password must be at least 8 characters" }, 400, request);
           }
 
-          const origin = getPublicSiteOrigin(request);
+          const emailOrigin = resolveTrustedEmailSiteOrigin(request);
           const nowIso = new Date().toISOString();
           const whatsappOptIn = body.whatsappOptIn !== false;
           const acceptedTerms = body.acceptedTerms !== false;
@@ -576,7 +576,7 @@ export const Route = createFileRoute("/api/mobile/auth")({
             email,
             password: body.password,
             options: {
-              emailRedirectTo: `${origin}/auth`,
+              ...(emailOrigin ? { emailRedirectTo: `${emailOrigin}/auth` } : {}),
               data: {
                 full_name: fullName,
                 phone,
@@ -784,26 +784,30 @@ export const Route = createFileRoute("/api/mobile/auth")({
             statusCode: 200,
           });
           if (email) {
-            const origin = getPublicSiteOrigin(request);
-            await sb.auth
-              .resetPasswordForEmail(email, {
-                redirectTo: `${origin}/reset-password`,
-              })
-              .catch(() => {});
+            const origin = resolveTrustedEmailSiteOrigin(request);
+            if (origin) {
+              await sb.auth
+                .resetPasswordForEmail(email, {
+                  redirectTo: `${origin}/reset-password`,
+                })
+                .catch(() => {});
+            }
           }
           return mobileJson({ ok: true, message: GENERIC_RESET_MESSAGE }, 200, request);
         }
 
         if (action === "resend-verification") {
           const email = normalizeEmailForSecurity(body.email);
-          const origin = getPublicSiteOrigin(request);
-          await sb.auth
-            .resend({
-              type: "signup",
-              email,
-              options: { emailRedirectTo: `${origin}/auth` },
-            })
-            .catch(() => {});
+          const origin = resolveTrustedEmailSiteOrigin(request);
+          if (origin) {
+            await sb.auth
+              .resend({
+                type: "signup",
+                email,
+                options: { emailRedirectTo: `${origin}/auth` },
+              })
+              .catch(() => {});
+          }
           return mobileJson({ ok: true, message: GENERIC_RESEND_MESSAGE }, 200, request);
         }
 

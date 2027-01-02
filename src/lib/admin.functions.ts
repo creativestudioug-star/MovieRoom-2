@@ -2444,12 +2444,18 @@ export const requestAdminMfaRecoveryFn = createServerFn({ method: "POST" })
       }
     }
 
+    const { resolveTrustedEmailSiteOrigin } = await import("./env.server");
     const cfg = resolveServerSupabaseConfig();
     if (!cfg.url || !cfg.publishableKey) {
       throw new Error("Email recovery is unavailable in this environment.");
     }
 
-    const origin = getPublicSiteOrigin(request);
+    const origin = resolveTrustedEmailSiteOrigin(request);
+    if (!origin) {
+      throw new Error(
+        "Email recovery link cannot be generated right now because PUBLIC_SITE_URL is not configured.",
+      );
+    }
     const emailRedirectTo = `${origin}/admin?mfa_recovery=1`;
 
     // Use implicit flow so clicking the recovery link works across any email client or browser tab

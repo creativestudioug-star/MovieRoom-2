@@ -37,7 +37,17 @@ const episodeDetailQuery = (id: string) =>
     queryFn: async () => fetchCatalogEpisodeById({ data: { id } }).catch(() => null),
   });
 
+type WatchEpisodeSearch = {
+  start?: number | undefined;
+};
+
 export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
+  validateSearch: (s: Record<string, unknown>): WatchEpisodeSearch => {
+    const startVal = Number(s["start"]);
+    return {
+      start: Number.isFinite(startVal) && startVal >= 0 ? Math.floor(startVal) : undefined,
+    };
+  },
   loader: ({ context, params }) => {
     preconnectKnownVideoCdn();
     void context.queryClient.prefetchQuery(episodeDetailQuery(params.id)).catch(() => null);
@@ -67,7 +77,9 @@ export const Route = createFileRoute("/_authenticated/watch/episode/$id")({
 
 function WatchEpisode() {
   const { id } = Route.useParams();
+  const search = Route.useSearch();
   const { userId } = Route.useRouteContext();
+  const forceStartFromBeginning = search.start === 0;
   const navigate = useNavigate();
   const fetchStream = useServerFn(getStream);
   const beat = useServerFn(previewHeartbeat);
@@ -270,7 +282,7 @@ function WatchEpisode() {
             seasonNumber: nextEp.season_number,
             episodeNumber: nextEp.episode_number,
             episodeId: nextEp.id,
-            thumbnailUrl: toCdnAssetUrl(nextEp.thumbnail_url || e?.series?.backdrop_url || e?.series?.poster_url) || null,
+            thumbnailUrl: toCdnAssetUrl(e?.series?.backdrop_url || e?.series?.poster_url) || null,
           }
         : null,
     }),
@@ -289,11 +301,12 @@ function WatchEpisode() {
   );
 
   const resolvedStartAt = useMemo(() => {
+    if (forceStartFromBeginning) return 0;
     const localResume = getResumePositionForKey(episodeItemKey);
     const serverResume = s?.ok ? s.resumePosition ?? 0 : 0;
     if (localResume !== null) return localResume;
     return serverResume;
-  }, [episodeItemKey, s]);
+  }, [forceStartFromBeginning, episodeItemKey, s]);
 
   useEffect(() => {
     if (!s?.ok || s.embedUrl) return;
@@ -322,6 +335,7 @@ function WatchEpisode() {
         : undefined,
       telemetryContext,
       watchHistoryMeta,
+      forceStartFromBeginning,
     });
   }, [
     s,
@@ -340,6 +354,7 @@ function WatchEpisode() {
     nextEp,
     telemetryContext,
     watchHistoryMeta,
+    forceStartFromBeginning,
   ]);
 
   if (isSameActivePlayer && !s?.embedUrl) {
@@ -406,7 +421,7 @@ function WatchEpisode() {
     return (
       <Paywall
         title={seriesTitle}
-        backdrop={e?.series?.backdrop_url ?? null}
+        backdrop={e?.series?.backdrop_url ?? ""}
         backTo={backTo}
         variant={s.reason === "promo-expired" ? "promo-expired" : "preview-ended"}
       />
@@ -414,18 +429,48 @@ function WatchEpisode() {
   }
 
   if (!s.ok) {
+    const isDeviceDenied = s.reason === "device-denied";
     const errMsg =
-      s.reason === "provider-error"
-        ? s.message || "The video stream server couldn't be reached right now."
+      s.reason === "provider-error" || isDeviceDenied
+        ? s.message ||
+          (isDeviceDenied
+            ? "This device is not authorized to stream. Please sign in again on this device."
+            : "The video stream server couldn't be reached right now.")
         : "This episode isn't available to stream yet.";
     return (
       <div className="mx-auto flex min-h-[70vh] max-w-md flex-col items-center justify-center px-6 text-center">
-        <p className="text-base font-medium text-foreground">Playback unavailable</p>
+        <p className="text-base font-medium text-foreground">
+          {isDeviceDenied ? "Device authorization required" : "Playback unavailable"}
+        </p>
         <p className="mt-1.5 text-sm text-muted-foreground">{errMsg}</p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
-          {s.reason === "provider-error" && (
+          {isDeviceDenied && (
             <Button
               variant="hero"
+              onClick={async () => {
+                savePendingAuthIntent({
+                  redirect: watchUrl,
+                  movieId: id,
+                  title: ep.data?.series?.title,
+                });
+                await supabase.auth.signOut({ scope: "local" }).catch(() => null);
+                void navigate({
+                  to: "/auth",
+                  search: buildAuthRedirectSearch({
+                    redirect: watchUrl,
+                    movieId: id,
+                    title: ep.data?.series?.title,
+                  }),
+                  replace: true,
+                });
+              }}
+            >
+              Sign in again
+            </Button>
+          )}
+          {(s.reason === "provider-error" || isDeviceDenied) && (
+            <Button
+              variant={isDeviceDenied ? "glass" : "hero"}
               disabled={stream.isFetching}
               onClick={() => setRefreshNonce((n) => n + 1)}
             >
@@ -460,6 +505,7 @@ function WatchEpisode() {
         backTo={backTo}
         downloadTarget={downloadTarget}
         preview={previewConfig}
+        watchHistoryMeta={watchHistoryMeta}
         next={nextEp ? { label: `S${nextEp.season_number} E${nextEp.episode_number} · ${nextEp.title}`, episodeId: nextEp.id } : undefined}
       />
     );

@@ -101,7 +101,14 @@ export function BulkImport({ genres, categories }: { genres: Named[]; categories
     for (const r of rows) {
       if (r.error || missingFile(r)) { set(r.line, { status: "skipped", note: r.error ?? `File "${r.video_file}" not selected` }); continue; }
       try { await importOne(r); ok++; }
-      catch (e) { console.error(e); set(r.line, { status: "failed", note: e instanceof Error ? e.message : "Import failed" }); }
+      catch (e) {
+        console.error(e);
+        const raw = e instanceof Error ? e.message : "Import failed";
+        const note = /row-level security|permission denied|42501/i.test(raw)
+          ? "Bulk import requires an active Admin 2FA session. Enable or verify your authenticator app in the Admin sidebar, then retry."
+          : raw;
+        set(r.line, { status: "failed", note });
+      }
     }
     setRunning(false);
     if (ok > 0) void invalidateCatalogClientAndServer(qc);

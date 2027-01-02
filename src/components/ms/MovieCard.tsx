@@ -14,6 +14,8 @@ import { usePosterTilt } from "@/hooks/use-poster-3d";
 import { cn } from "@/lib/utils";
 import { useCfImageResizingEnabled } from "./CdnConfigContext";
 import { useDataSaver } from "@/lib/data-saver";
+import { useWatchProgressForTitle } from "@/hooks/use-watch-history";
+import { WatchStatusOverlay } from "./WatchStatusOverlay";
 
 function appendRetryParam(url: string, attempt: number): string {
   if (attempt <= 0) return url;
@@ -34,6 +36,11 @@ export const MovieCard = memo(function MovieCard({
   const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cfEnvEnabled = useCfImageResizingEnabled();
   const { active: dataSaverActive } = useDataSaver();
+  const watchStatus = useWatchProgressForTitle({
+    contentId: movie.id,
+    slug: movie.slug,
+    mediaType: "movie",
+  });
 
   const candidates = useMemo(() => {
     const coverProxy = movie.yocinema_id
@@ -233,6 +240,10 @@ export const MovieCard = memo(function MovieCard({
             </div>
           </div>
         </div>
+        <WatchStatusOverlay
+          status={watchStatus.status}
+          progressPercent={watchStatus.progressPercent}
+        />
       </Link>
     </div>
   );

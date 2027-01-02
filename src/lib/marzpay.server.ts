@@ -148,7 +148,9 @@ export function verifyMarzPayWebhookSignature(
     headers.get("x-marzpay-event-id") ?? headers.get("x-webhook-id") ?? headers.get("idempotency-key");
 
   if (!explicitSecret) {
-    return { ok: false, reason: "Webhook secret is not configured on the server." };
+    // Signing is optional in MarzPay (dashboard whsec_... secret). Never trust the body directly,
+    // but allow the handler to trigger an authoritative MarzPay REST API status check.
+    return { ok: true, verified: false, eventKeyHint: eventIdHeader?.trim() || null };
   }
 
   if (!signatureHeader.trim()) {
@@ -156,29 +158,42 @@ export function verifyMarzPayWebhookSignature(
   }
 
   const parsedSig = parseMarzPaySignatureHeader(signatureHeader);
-  const effectiveTimestamp = timestampHeader.trim() || parsedSig.embeddedTimestamp || "";
-
-  if (!effectiveTimestamp) {
-    return { ok: false, reason: "Missing webhook timestamp header." };
-  }
-
-  const tsSec = Number.parseInt(effectiveTimestamp, 10);
-  const nowSec = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(tsSec) || String(tsSec) !== effectiveTimestamp || Math.abs(nowSec - tsSec) > WEBHOOK_TIMESTAMP_SKEW_SECONDS) {
-    return { ok: false, reason: "Webhook timestamp outside allowed replay window." };
-  }
-
   const candidates =
     parsedSig.v1Signatures.length > 0 ? parsedSig.v1Signatures : [parsedSig.rawCandidate];
+  const effectiveTimestamp = timestampHeader.trim() || parsedSig.embeddedTimestamp || "";
 
-  // Official MarzPay format: HMAC-SHA256(secret, `${timestamp}.${rawBody}`)
-  const signedPayload = `${effectiveTimestamp}.${rawBody}`;
-  const tsExpected = crypto
+  if (effectiveTimestamp) {
+    const tsSec = Number.parseInt(effectiveTimestamp, 10);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      !Number.isFinite(tsSec) ||
+      String(tsSec) !== effectiveTimestamp ||
+      Math.abs(nowSec - tsSec) > WEBHOOK_TIMESTAMP_SKEW_SECONDS
+    ) {
+      return { ok: false, reason: "Webhook timestamp outside allowed replay window." };
+    }
+
+    // Official MarzPay format: HMAC-SHA256(secret, `${timestamp}.${rawBody}`)
+    const signedPayload = `${effectiveTimestamp}.${rawBody}`;
+    const tsExpected = crypto
+      .createHmac("sha256", explicitSecret)
+      .update(signedPayload, "utf8")
+      .digest("hex");
+    if (candidates.some((cand) => safeHexOrBase64Equal(cand, tsExpected))) {
+      return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
+    }
+    return { ok: false, reason: "Invalid webhook signature." };
+  }
+
+  // Legacy direct-body signature without timestamp: HMAC-SHA256(secret, rawBody).
+  // Accept to avoid dropping legitimate webhooks, but return verified: false so the handler
+  // always re-verifies against the MarzPay REST API + payment_webhook_events dedupe before settling.
+  const bodyExpected = crypto
     .createHmac("sha256", explicitSecret)
-    .update(signedPayload, "utf8")
+    .update(rawBody, "utf8")
     .digest("hex");
-  if (candidates.some((cand) => safeHexOrBase64Equal(cand, tsExpected))) {
-    return { ok: true, verified: true, eventKeyHint: eventIdHeader?.trim() || null };
+  if (candidates.some((cand) => safeHexOrBase64Equal(cand, bodyExpected))) {
+    return { ok: true, verified: false, eventKeyHint: eventIdHeader?.trim() || null };
   }
 
   return { ok: false, reason: "Invalid webhook signature." };

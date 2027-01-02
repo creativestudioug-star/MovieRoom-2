@@ -16,8 +16,8 @@ import {
 import { markPlayClickStart, preconnectKnownVideoCdn } from "@/lib/stream-warm";
 
 export type WatchNavigationTarget =
-  | { kind: "movie"; movieId: string; slug: string; title?: string | undefined }
-  | { kind: "episode"; episodeId: string; title?: string | undefined };
+  | { kind: "movie"; movieId: string; slug: string; title?: string | undefined; startAtBeginning?: boolean | undefined }
+  | { kind: "episode"; episodeId: string; title?: string | undefined; startAtBeginning?: boolean | undefined };
 
 export function useWatchGuard() {
   const { user, status } = useAuth();
@@ -33,17 +33,26 @@ export function useWatchGuard() {
       preconnectKnownVideoCdn();
 
       const key = target.kind === "movie" ? `movie:${target.slug}` : `episode:${target.episodeId}`;
+      const startQs = target.startAtBeginning ? "?start=0" : "";
       const destination =
         target.kind === "movie"
-          ? `/watch/${encodeURIComponent(target.slug)}`
-          : `/watch/episode/${encodeURIComponent(target.episodeId)}`;
+          ? `/watch/${encodeURIComponent(target.slug)}${startQs}`
+          : `/watch/episode/${encodeURIComponent(target.episodeId)}${startQs}`;
       const mediaId = target.kind === "movie" ? target.movieId : target.episodeId;
 
       const goWatch = async () => {
         if (target.kind === "movie") {
-          await navigate({ to: "/watch/$slug", params: { slug: target.slug } });
+          await navigate({
+            to: "/watch/$slug",
+            params: { slug: target.slug },
+            search: target.startAtBeginning ? { start: 0 } : {},
+          });
         } else {
-          await navigate({ to: "/watch/episode/$id", params: { id: target.episodeId } });
+          await navigate({
+            to: "/watch/episode/$id",
+            params: { id: target.episodeId },
+            search: target.startAtBeginning ? { start: 0 } : {},
+          });
         }
       };
 

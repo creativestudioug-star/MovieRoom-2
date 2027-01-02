@@ -8,10 +8,21 @@ import path from "node:path";
 import postgres from "postgres";
 import { executeDatabaseSql, getResolvedDatabaseUrl } from "./db.server";
 import {
+  DEFAULT_CONTINUE_WATCHING_LIMIT,
+  MIN_WATCH_HISTORY_SECONDS,
+  computeContinueWatching,
+  isCompletedProgress,
   mergeWatchHistoryItems,
   normalizeWatchHistoryItem,
+  resolveTitleProgressState,
+  type ContinueWatchingEntry,
+  type SeriesEpisodeRef,
+  type TitleProgressState,
+  type WatchCatalogKind,
   type WatchHistoryItem,
+  type WatchMediaType,
 } from "./watch-history";
+import { isVisiblePublicCatalogRecord } from "./catalog";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 
 export const USER_WATCH_HISTORY_SETUP_SQL = `
@@ -21,6 +32,7 @@ CREATE TABLE IF NOT EXISTS public.user_watch_history (
   media_type text NOT NULL CHECK (media_type IN ('movie', 'episode')),
   catalog text NOT NULL DEFAULT 'translated' CHECK (catalog IN ('translated', 'non_translated')),
   content_id text NULL,
+  episode_id text NULL,
   slug text NULL,
   detail_path text NULL,
   series_key text NULL,
@@ -37,29 +49,31 @@ CREATE TABLE IF NOT EXISTS public.user_watch_history (
   next_episode jsonb NULL,
   position_seconds integer NOT NULL DEFAULT 0 CHECK (position_seconds >= 0),
   duration_seconds integer NOT NULL DEFAULT 0 CHECK (duration_seconds >= 0),
+  watched_seconds integer NOT NULL DEFAULT 0 CHECK (watched_seconds >= 0),
+  finished boolean NOT NULL DEFAULT false,
+  finished_at timestamptz NULL,
+  hidden_from_row boolean NOT NULL DEFAULT false,
+  last_watched_at timestamptz NOT NULL DEFAULT now(),
   updated_at_ms bigint NOT NULL DEFAULT 0,
   removed_from_continue boolean NOT NULL DEFAULT false,
   removed_from_history boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, item_key)
 );
+ALTER TABLE public.user_watch_history
+  ADD COLUMN IF NOT EXISTS episode_id text NULL,
+  ADD COLUMN IF NOT EXISTS watched_seconds integer NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS finished boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS finished_at timestamptz NULL,
+  ADD COLUMN IF NOT EXISTS hidden_from_row boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS last_watched_at timestamptz NOT NULL DEFAULT now();
 CREATE INDEX IF NOT EXISTS user_watch_history_user_updated_idx
   ON public.user_watch_history (user_id, updated_at_ms DESC);
+CREATE INDEX IF NOT EXISTS user_watch_history_continue_idx
+  ON public.user_watch_history (user_id, last_watched_at DESC, updated_at_ms DESC)
+  WHERE hidden_from_row = false AND removed_from_history = false;
 ALTER TABLE public.user_watch_history ENABLE ROW LEVEL SECURITY;
-DO $$
-BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_policies
-    WHERE schemaname = 'public'
-      AND tablename = 'user_watch_history'
-      AND policyname = 'user_watch_history_own_all'
-  ) THEN
-    CREATE POLICY user_watch_history_own_all ON public.user_watch_history
-      FOR ALL TO authenticated
-      USING (auth.uid() = user_id)
-      WITH CHECK (auth.uid() = user_id);
-  END IF;
-END $$;
+REVOKE ALL ON TABLE public.user_watch_history FROM PUBLIC, anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_watch_history TO authenticated, service_role;
 `;
 
@@ -165,6 +179,7 @@ type DbHistoryRow = {
   media_type: string;
   catalog: string;
   content_id: string | null;
+  episode_id?: string | null;
   slug: string | null;
   detail_path: string | null;
   series_key: string | null;
@@ -181,10 +196,22 @@ type DbHistoryRow = {
   next_episode: unknown;
   position_seconds: number;
   duration_seconds: number;
+  watched_seconds?: number | null;
+  finished?: boolean | null;
+  finished_at?: string | Date | null;
+  hidden_from_row?: boolean | null;
+  last_watched_at?: string | Date | null;
   updated_at_ms: string | number;
   removed_from_continue: boolean;
   removed_from_history: boolean;
 };
+
+function toIsoStringOrNull(val: unknown): string | null {
+  if (!val) return null;
+  if (val instanceof Date) return val.toISOString();
+  const s = String(val).trim();
+  return s || null;
+}
 
 function rowToItem(row: DbHistoryRow): WatchHistoryItem | null {
   let nextEp = row.next_episode;
@@ -195,11 +222,13 @@ function rowToItem(row: DbHistoryRow): WatchHistoryItem | null {
       nextEp = null;
     }
   }
+  const hidden = Boolean(row.removed_from_continue || row.hidden_from_row);
   return normalizeWatchHistoryItem({
     itemKey: row.item_key,
     mediaType: row.media_type === "episode" ? "episode" : "movie",
     catalog: row.catalog === "non_translated" ? "non_translated" : "translated",
     contentId: row.content_id,
+    episodeId: row.episode_id ?? null,
     slug: row.slug,
     detailPath: row.detail_path,
     seriesKey: row.series_key,
@@ -216,8 +245,13 @@ function rowToItem(row: DbHistoryRow): WatchHistoryItem | null {
     nextEpisode: (nextEp as WatchHistoryItem["nextEpisode"]) ?? null,
     positionSeconds: Number(row.position_seconds) || 0,
     durationSeconds: Number(row.duration_seconds) || 0,
+    ...(typeof row.watched_seconds === "number" ? { watchedSeconds: Number(row.watched_seconds) } : {}),
+    finished: Boolean(row.finished),
+    finishedAt: toIsoStringOrNull(row.finished_at),
+    lastWatchedAt: toIsoStringOrNull(row.last_watched_at),
     updatedAtMs: Number(row.updated_at_ms) || 0,
-    removedFromContinue: Boolean(row.removed_from_continue),
+    removedFromContinue: hidden,
+    hiddenFromRow: hidden,
     removedFromHistory: Boolean(row.removed_from_history),
   });
 }
@@ -267,12 +301,13 @@ export async function listUserWatchHistory(userId: string): Promise<WatchHistory
     try {
       const rows = await sql<DbHistoryRow[]>`
         SELECT
-          item_key, media_type, catalog, content_id, slug, detail_path,
+          item_key, media_type, catalog, content_id, episode_id, slug, detail_path,
           series_key, series_slug, series_title, title, episode_title,
           poster_url, thumbnail_url, watch_url, detail_url,
           season_number, episode_number, next_episode,
-          position_seconds, duration_seconds, updated_at_ms,
-          removed_from_continue, removed_from_history
+          position_seconds, duration_seconds, watched_seconds,
+          finished, finished_at, hidden_from_row, last_watched_at,
+          updated_at_ms, removed_from_continue, removed_from_history
         FROM public.user_watch_history
         WHERE user_id = ${userId}::uuid
         ORDER BY updated_at_ms DESC
@@ -304,21 +339,31 @@ export async function upsertUserWatchHistoryItems(
     try {
       for (const item of normalized) {
         const nextEpJson = item.nextEpisode ? JSON.stringify(item.nextEpisode) : null;
+        const hidden = Boolean(item.removedFromContinue || item.hiddenFromRow);
+        const done = isCompletedProgress(item.positionSeconds, item.durationSeconds, {
+          finished: item.finished,
+          creditsStartSeconds: item.creditsStartSeconds,
+        });
+        const watchedSec = Math.max(0, Math.floor(item.watchedSeconds ?? 0));
+        const lastWatchedIso = item.lastWatchedAt ?? new Date(item.updatedAtMs).toISOString();
+        const finishedIso = done ? (item.finishedAt ?? lastWatchedIso) : null;
         // Monotonic upsert: NEVER allow older updated_at_ms to overwrite newer progress
         await sql`
           INSERT INTO public.user_watch_history (
-            user_id, item_key, media_type, catalog, content_id, slug, detail_path,
+            user_id, item_key, media_type, catalog, content_id, episode_id, slug, detail_path,
             series_key, series_slug, series_title, title, episode_title,
             poster_url, thumbnail_url, watch_url, detail_url,
             season_number, episode_number, next_episode,
-            position_seconds, duration_seconds, updated_at_ms,
-            removed_from_continue, removed_from_history, updated_at
+            position_seconds, duration_seconds, watched_seconds,
+            finished, finished_at, hidden_from_row, last_watched_at,
+            updated_at_ms, removed_from_continue, removed_from_history, updated_at
           ) VALUES (
             ${userId}::uuid,
             ${item.itemKey},
             ${item.mediaType},
             ${item.catalog},
             ${item.contentId ?? null},
+            ${item.episodeId ?? null},
             ${item.slug ?? null},
             ${item.detailPath ?? null},
             ${item.seriesKey ?? null},
@@ -335,8 +380,13 @@ export async function upsertUserWatchHistoryItems(
             ${nextEpJson}::jsonb,
             ${item.positionSeconds},
             ${item.durationSeconds},
+            ${watchedSec},
+            ${done},
+            ${finishedIso}::timestamptz,
+            ${hidden},
+            ${lastWatchedIso}::timestamptz,
             ${item.updatedAtMs},
-            ${Boolean(item.removedFromContinue)},
+            ${hidden},
             ${Boolean(item.removedFromHistory)},
             now()
           )
@@ -344,6 +394,7 @@ export async function upsertUserWatchHistoryItems(
             media_type = EXCLUDED.media_type,
             catalog = EXCLUDED.catalog,
             content_id = COALESCE(EXCLUDED.content_id, public.user_watch_history.content_id),
+            episode_id = COALESCE(EXCLUDED.episode_id, public.user_watch_history.episode_id),
             slug = COALESCE(EXCLUDED.slug, public.user_watch_history.slug),
             detail_path = COALESCE(EXCLUDED.detail_path, public.user_watch_history.detail_path),
             series_key = COALESCE(EXCLUDED.series_key, public.user_watch_history.series_key),
@@ -360,6 +411,11 @@ export async function upsertUserWatchHistoryItems(
             next_episode = COALESCE(EXCLUDED.next_episode, public.user_watch_history.next_episode),
             position_seconds = EXCLUDED.position_seconds,
             duration_seconds = GREATEST(EXCLUDED.duration_seconds, public.user_watch_history.duration_seconds),
+            watched_seconds = GREATEST(EXCLUDED.watched_seconds, public.user_watch_history.watched_seconds),
+            finished = EXCLUDED.finished,
+            finished_at = CASE WHEN EXCLUDED.finished THEN COALESCE(EXCLUDED.finished_at, public.user_watch_history.finished_at, now()) ELSE NULL END,
+            hidden_from_row = EXCLUDED.hidden_from_row,
+            last_watched_at = EXCLUDED.last_watched_at,
             updated_at_ms = EXCLUDED.updated_at_ms,
             removed_from_continue = EXCLUDED.removed_from_continue,
             removed_from_history = EXCLUDED.removed_from_history,
@@ -408,6 +464,7 @@ export async function updateUserWatchHistoryRemoval(
         UPDATE public.user_watch_history
         SET
           removed_from_continue = true,
+          hidden_from_row = true,
           removed_from_history = CASE WHEN ${scope === "history"} THEN true ELSE removed_from_history END,
           updated_at_ms = GREATEST(updated_at_ms + 1, ${safeTs}),
           updated_at = now()
@@ -427,6 +484,7 @@ export async function updateUserWatchHistoryRemoval(
       ? {
           ...item,
           removedFromContinue: true,
+          hiddenFromRow: true,
           removedFromHistory: scope === "history" ? true : Boolean(item.removedFromHistory),
           updatedAtMs: Math.max(safeTs, item.updatedAtMs + 1),
         }
@@ -435,4 +493,340 @@ export async function updateUserWatchHistoryRemoval(
   fallback.set(userId, next);
   saveLocalFallbackMap(fallback);
   return next;
+}
+
+export async function unhideUserWatchHistoryItem(
+  userId: string,
+  itemKey: string,
+  updatedAtMs?: number,
+): Promise<WatchHistoryItem[]> {
+  const ready = await ensureWatchHistoryTable();
+  const sql = ready ? getSqlClient() : null;
+  const safeTs = Math.max(Date.now(), Math.floor(updatedAtMs || Date.now()));
+
+  if (sql && UUID_RE.test(userId)) {
+    try {
+      await sql`
+        UPDATE public.user_watch_history
+        SET
+          removed_from_continue = false,
+          hidden_from_row = false,
+          removed_from_history = false,
+          updated_at_ms = GREATEST(updated_at_ms + 1, ${safeTs}),
+          updated_at = now()
+        WHERE user_id = ${userId}::uuid
+          AND item_key = ${itemKey}
+      `;
+      return listUserWatchHistory(userId);
+    } catch {
+      // Fall through
+    }
+  }
+
+  const fallback = loadLocalFallbackMap();
+  const existing = fallback.get(userId) ?? [];
+  const next = existing.map((item) =>
+    item.itemKey === itemKey
+      ? {
+          ...item,
+          removedFromContinue: false,
+          hiddenFromRow: false,
+          removedFromHistory: false,
+          updatedAtMs: Math.max(safeTs, item.updatedAtMs + 1),
+        }
+      : item,
+  );
+  fallback.set(userId, next);
+  saveLocalFallbackMap(fallback);
+  return next;
+}
+
+export async function markUserWatchHistoryFinished(
+  userId: string,
+  itemKey: string,
+  updatedAtMs?: number,
+): Promise<WatchHistoryItem[]> {
+  const ready = await ensureWatchHistoryTable();
+  const sql = ready ? getSqlClient() : null;
+  const safeTs = Math.max(Date.now(), Math.floor(updatedAtMs || Date.now()));
+  const iso = new Date(safeTs).toISOString();
+
+  if (sql && UUID_RE.test(userId)) {
+    try {
+      await sql`
+        UPDATE public.user_watch_history
+        SET
+          position_seconds = CASE WHEN duration_seconds > 0 THEN duration_seconds ELSE GREATEST(position_seconds, ${MIN_WATCH_HISTORY_SECONDS}) END,
+          watched_seconds = GREATEST(watched_seconds, ${MIN_WATCH_HISTORY_SECONDS}),
+          finished = true,
+          finished_at = ${iso}::timestamptz,
+          last_watched_at = ${iso}::timestamptz,
+          hidden_from_row = false,
+          removed_from_continue = false,
+          updated_at_ms = GREATEST(updated_at_ms + 1, ${safeTs}),
+          updated_at = now()
+        WHERE user_id = ${userId}::uuid
+          AND item_key = ${itemKey}
+      `;
+      return listUserWatchHistory(userId);
+    } catch {
+      // Fall through
+    }
+  }
+
+  const fallback = loadLocalFallbackMap();
+  const existing = fallback.get(userId) ?? [];
+  const next = existing.map((item) =>
+    item.itemKey === itemKey
+      ? {
+          ...item,
+          positionSeconds:
+            item.durationSeconds > 0
+              ? item.durationSeconds
+              : Math.max(item.positionSeconds, MIN_WATCH_HISTORY_SECONDS),
+          watchedSeconds: Math.max(item.watchedSeconds ?? 0, MIN_WATCH_HISTORY_SECONDS),
+          finished: true,
+          finishedAt: iso,
+          lastWatchedAt: iso,
+          hiddenFromRow: false,
+          removedFromContinue: false,
+          updatedAtMs: Math.max(safeTs, item.updatedAtMs + 1),
+        }
+      : item,
+  );
+  fallback.set(userId, next);
+  saveLocalFallbackMap(fallback);
+  return next;
+}
+
+export async function clearUserWatchHistory(userId: string): Promise<WatchHistoryItem[]> {
+  if (!userId) return [];
+  const ready = await ensureWatchHistoryTable();
+  const sql = ready ? getSqlClient() : null;
+  if (sql && UUID_RE.test(userId)) {
+    try {
+      await sql`DELETE FROM public.user_watch_history WHERE user_id = ${userId}::uuid`;
+    } catch {
+      // Fall through
+    }
+  }
+  try {
+    await supabaseAdmin.from("watch_history").delete().eq("user_id", userId);
+  } catch {
+    // Non-fatal
+  }
+  const fallback = loadLocalFallbackMap();
+  fallback.set(userId, []);
+  saveLocalFallbackMap(fallback);
+  return [];
+}
+
+/**
+ * Pure filter & Continue Watching resolver that enforces:
+ * - No unpublished/hidden titles (movies & series checked against `published` / catalog visibility flags).
+ * - Content preference filtering (`translated` vs `non_translated`).
+ * - New-episode revival (rule 9) when `seriesCatalogMap` has episodes beyond the user's finished episode.
+ * - Zero video/playback links ever returned.
+ */
+export function buildSafeContinueWatchingList(
+  items: readonly WatchHistoryItem[],
+  options: {
+    catalog?: WatchCatalogKind | "all";
+    mediaType?: WatchMediaType | "all";
+    limit?: number;
+    unpublishedSlugs?: ReadonlySet<string>;
+    unpublishedIds?: ReadonlySet<string>;
+    seriesCatalogMap?: ReadonlyMap<string, readonly SeriesEpisodeRef[]>;
+  },
+): ContinueWatchingEntry[] {
+  const hiddenSlugs = options.unpublishedSlugs;
+  const hiddenIds = options.unpublishedIds;
+
+  const visibleItems = items.filter((item) => {
+    if (item.removedFromHistory) return false;
+    if (item.slug && hiddenSlugs?.has(item.slug)) return false;
+    if (item.seriesSlug && hiddenSlugs?.has(item.seriesSlug)) return false;
+    if (item.contentId && hiddenIds?.has(item.contentId)) return false;
+    return true;
+  });
+
+  const computed = computeContinueWatching(visibleItems, {
+    catalog: options.catalog ?? "all",
+    mediaType: options.mediaType ?? "all",
+    limit: options.limit ?? DEFAULT_CONTINUE_WATCHING_LIMIT,
+    ...(options.seriesCatalogMap ? { seriesCatalogMap: options.seriesCatalogMap } : {}),
+  });
+
+  // Explicit allowlist projection ensures zero video/playback URLs can ever leak
+  return computed.map((entry) => ({
+    itemKey: entry.itemKey,
+    mediaType: entry.mediaType,
+    catalog: entry.catalog,
+    contentId: entry.contentId ?? null,
+    episodeId: entry.episodeId ?? null,
+    slug: entry.slug ?? null,
+    detailPath: entry.detailPath ?? null,
+    seriesKey: entry.seriesKey ?? null,
+    seriesSlug: entry.seriesSlug ?? null,
+    seriesTitle: entry.seriesTitle ?? null,
+    title: entry.title,
+    episodeTitle: entry.episodeTitle ?? null,
+    posterUrl: entry.posterUrl ?? null,
+    thumbnailUrl: entry.thumbnailUrl ?? null,
+    watchUrl: entry.watchUrl,
+    detailUrl: entry.detailUrl,
+    seasonNumber: entry.seasonNumber ?? null,
+    episodeNumber: entry.episodeNumber ?? null,
+    nextEpisode: entry.nextEpisode ?? null,
+    positionSeconds: entry.positionSeconds,
+    durationSeconds: entry.durationSeconds,
+    ...(entry.watchedSeconds !== undefined ? { watchedSeconds: entry.watchedSeconds } : {}),
+    finished: Boolean(entry.finished),
+    finishedAt: entry.finishedAt ?? null,
+    lastWatchedAt: entry.lastWatchedAt ?? null,
+    updatedAtMs: entry.updatedAtMs,
+    removedFromContinue: Boolean(entry.removedFromContinue),
+    hiddenFromRow: Boolean(entry.hiddenFromRow),
+    removedFromHistory: Boolean(entry.removedFromHistory),
+    progressPercent: entry.progressPercent,
+    remainingSeconds: entry.remainingSeconds,
+    remainingLabel: entry.remainingLabel,
+    resumePositionSeconds: entry.resumePositionSeconds,
+    isNextEpisodeOffer: entry.isNextEpisodeOffer,
+    ...(entry.isNewEpisodeReturn ? { isNewEpisodeReturn: true } : {}),
+    sourceItemKey: entry.sourceItemKey,
+    ariaLabel: entry.ariaLabel,
+  }));
+}
+
+/**
+ * Single batched server loader returning ready-to-draw Continue Watching items
+ * with unpublished-title filtering, content-preference scoping, and new-episode detection.
+ * NEVER returns playback or video URLs.
+ */
+export async function getServerContinueWatching(
+  userId: string,
+  options?: {
+    catalog?: WatchCatalogKind | "all";
+    mediaType?: WatchMediaType | "all";
+    limit?: number;
+  },
+): Promise<ContinueWatchingEntry[]> {
+  if (!userId) return [];
+
+  const allItems = await listUserWatchHistory(userId);
+  if (allItems.length === 0) return [];
+
+  const movieSlugs = Array.from(
+    new Set(
+      allItems
+        .filter((i) => i.mediaType === "movie" && i.catalog === "translated" && i.slug)
+        .map((i) => i.slug!),
+    ),
+  );
+  const seriesSlugs = Array.from(
+    new Set(
+      allItems
+        .filter((i) => i.mediaType === "episode" && i.catalog === "translated" && i.seriesSlug)
+        .map((i) => i.seriesSlug!),
+    ),
+  );
+
+  const unpublishedSlugs = new Set<string>();
+  const unpublishedIds = new Set<string>();
+  const seriesCatalogMap = new Map<string, SeriesEpisodeRef[]>();
+
+  // Batched visibility & episode-freshness check (2 queries max total, never per-card)
+  const [moviesRes, seriesRes] = await Promise.all([
+    movieSlugs.length > 0
+      ? supabaseAdmin
+          .from("movies")
+          .select("id, slug, published, yocinema_id, munowatch_id, poster_url")
+          .in("slug", movieSlugs.slice(0, 100))
+      : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+    seriesSlugs.length > 0
+      ? supabaseAdmin
+          .from("series")
+          .select(
+            "id, slug, published, yocinema_id, munowatch_id, munowatch_series_code, poster_url, episodes(id, season_number, episode_number, title, thumbnail_url)",
+          )
+          .in("slug", seriesSlugs.slice(0, 60))
+      : Promise.resolve({ data: [] as Array<Record<string, unknown>> }),
+  ]);
+
+  for (const m of (moviesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const slug = String(m["slug"] ?? "");
+    const id = String(m["id"] ?? "");
+    if (!isVisiblePublicCatalogRecord(m)) {
+      if (slug) unpublishedSlugs.add(slug);
+      if (id) unpublishedIds.add(id);
+    }
+  }
+
+  for (const s of (seriesRes.data ?? []) as Array<Record<string, unknown>>) {
+    const slug = String(s["slug"] ?? "");
+    const id = String(s["id"] ?? "");
+    if (!isVisiblePublicCatalogRecord(s)) {
+      if (slug) unpublishedSlugs.add(slug);
+      if (id) unpublishedIds.add(id);
+      continue;
+    }
+    const eps = Array.isArray(s["episodes"]) ? (s["episodes"] as Array<Record<string, unknown>>) : [];
+    if (slug && eps.length > 0) {
+      seriesCatalogMap.set(
+        `series:${slug}`,
+        eps
+          .map((ep) => ({
+            episodeId: String(ep["id"] ?? ""),
+            seasonNumber: Math.max(1, Number(ep["season_number"] ?? 1)),
+            episodeNumber: Math.max(1, Number(ep["episode_number"] ?? 1)),
+            title: String(ep["title"] ?? `Episode ${ep["episode_number"] ?? 1}`),
+            watchUrl: `/watch/episode/${encodeURIComponent(String(ep["id"] ?? ""))}`,
+            thumbnailUrl: ep["thumbnail_url"] ? String(ep["thumbnail_url"]) : null,
+          }))
+          .filter((ep) => Boolean(ep.episodeId)),
+      );
+    }
+  }
+
+  return buildSafeContinueWatchingList(allItems, {
+    catalog: options?.catalog ?? "all",
+    mediaType: options?.mediaType ?? "all",
+    limit: options?.limit ?? DEFAULT_CONTINUE_WATCHING_LIMIT,
+    unpublishedSlugs,
+    unpublishedIds,
+    seriesCatalogMap,
+  });
+}
+
+export type TitleStatusRequest = {
+  key: string;
+  contentId?: string | null | undefined;
+  slug?: string | null | undefined;
+  detailPath?: string | null | undefined;
+  seriesSlug?: string | null | undefined;
+  mediaType?: "movie" | "series" | "episode" | undefined;
+};
+
+/**
+ * Batch lookup returning watched / in-progress state for a list of title identifiers in a single read.
+ * Never returns video links.
+ */
+export async function getServerBatchTitleProgress(
+  userId: string,
+  titles: readonly TitleStatusRequest[],
+): Promise<Record<string, TitleProgressState>> {
+  const out: Record<string, TitleProgressState> = {};
+  if (!userId || titles.length === 0) return out;
+  const items = await listUserWatchHistory(userId);
+  for (const t of titles.slice(0, 200)) {
+    out[t.key] = resolveTitleProgressState(items, {
+      contentId: t.contentId ?? null,
+      slug: t.slug ?? null,
+      detailPath: t.detailPath ?? null,
+      seriesSlug: t.seriesSlug ?? null,
+      mediaType: t.mediaType ?? "movie",
+    });
+  }
+  return out;
 }

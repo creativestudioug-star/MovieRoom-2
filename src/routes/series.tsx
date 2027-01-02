@@ -1,5 +1,6 @@
 import { createFileRoute, Outlet, useMatchRoute } from "@tanstack/react-router";
 import { MovieBrowser, type BrowseFilters } from "@/components/ms/MovieBrowser";
+import { ContinueWatchingRow } from "@/components/ms/ContinueWatchingRow";
 import { PageHeader } from "@/components/ms/PageHeader";
 import { fetchCatalogSearch } from "@/lib/catalog.functions";
 import { clean, parseBrowseSearch } from "@/lib/search-params";
@@ -72,6 +73,9 @@ function SeriesList() {
         title="Series"
         subtitle="Episodes you'll want to watch back-to-back. Search or filter translated series by genre, VJ, and year."
       />
+      <div className="mx-auto max-w-[1600px] pt-4">
+        <ContinueWatchingRow mediaType="episode" title="Continue Watching Series" />
+      </div>
       <MovieBrowser
         filters={filters}
         defaultType="series"

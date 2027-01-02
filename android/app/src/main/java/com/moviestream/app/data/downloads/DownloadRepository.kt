@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.core.content.ContextCompat
 import com.moviestream.app.BuildConfig
+import com.moviestream.app.data.local.DeviceIdentityProvider
 import com.moviestream.app.data.local.DownloadLocationMode
 import com.moviestream.app.data.local.TokenStore
 import com.moviestream.app.data.model.LocalDownloadItem
@@ -44,7 +45,8 @@ data class DownloadDestination(
  */
 class DownloadRepository(
     private val context: Context,
-    private val tokenStore: TokenStore
+    private val tokenStore: TokenStore,
+    private val deviceIdentityProvider: DeviceIdentityProvider? = null
 ) {
     private val appContext = context.applicationContext
     private val dm: DownloadManager? =
@@ -200,6 +202,9 @@ class DownloadRepository(
                 if (isOwnApiHost && !resolvedUrl.contains("ticket=")) {
                     tokenStore.accessToken?.let { token ->
                         addRequestHeader("Authorization", "Bearer $token")
+                    }
+                    deviceIdentityProvider?.getDeviceId()?.takeIf { it.isNotBlank() }?.let { deviceId ->
+                        addRequestHeader("X-Device-Id", deviceId)
                     }
                 }
             }

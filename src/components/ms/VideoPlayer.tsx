@@ -22,7 +22,11 @@ import {
   type WatchHistorySessionMeta,
 } from "@/hooks/use-mini-player";
 import { saveWatchProgress } from "@/hooks/use-watch-history";
-import { isCompletedProgress } from "@/lib/watch-history";
+import {
+  formatTimestamp,
+  isCompletedProgress,
+  MIN_WATCH_HISTORY_SECONDS,
+} from "@/lib/watch-history";
 import { supabase } from "@/integrations/supabase/client";
 import {
   captureAudioDecodeSnapshot,
@@ -324,6 +328,11 @@ export function VideoPlayer({
   const [previewLeft, setPreviewLeft] = useState<number | null>(preview ? Math.max(0, preview.remaining) : null);
   const reportedFailureKeysRef = useRef<Set<string>>(new Set());
   const slowBufferingTimerRef = useRef<number | undefined>(undefined);
+  // Active playback timer (strictly excludes paused time) to enforce the 60s watch-history rule.
+  const activeWatchedSecondsRef = useRef(0);
+  const lastActiveTickMsRef = useRef<number | null>(null);
+  const [resumeBannerSec, setResumeBannerSec] = useState<number | null>(null);
+  const resumeBannerShownForRef = useRef<string | null>(null);
 
   volumeRef.current = volume;
   mutedRef.current = muted;
@@ -653,6 +662,27 @@ export function VideoPlayer({
   const initialStartAtRef = useRef(clampedStartAt);
   initialStartAtRef.current = clampedStartAt;
   const maxWatchedRef = useRef(clampedStartAt);
+
+  // If resuming an already-qualified saved title (>= 10s), show brief "Resuming from MM:SS" note with Start over.
+  // Also pre-seed activeWatchedSecondsRef so continued watching saves every 10s immediately.
+  useEffect(() => {
+    const key = watchHistoryMeta?.itemKey ?? activeSrc;
+    if (clampedStartAt >= MIN_WATCH_HISTORY_SECONDS) {
+      activeWatchedSecondsRef.current = Math.max(
+        activeWatchedSecondsRef.current,
+        MIN_WATCH_HISTORY_SECONDS,
+      );
+    }
+    if (clampedStartAt >= 10 && !isLive && resumeBannerShownForRef.current !== key) {
+      resumeBannerShownForRef.current = key;
+      setResumeBannerSec(Math.floor(clampedStartAt));
+      const t = window.setTimeout(() => {
+        setResumeBannerSec(null);
+      }, 9_000);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [activeSrc, clampedStartAt, isLive, watchHistoryMeta?.itemKey]);
 
   const beatRef = useRef(preview?.beat);
   beatRef.current = preview?.beat;
@@ -1989,32 +2019,59 @@ export function VideoPlayer({
   watchHistoryMetaRef.current = watchHistoryMeta;
   const fsHistoryPushedRef = useRef(false);
 
+  const flushActiveWatchDelta = useCallback(() => {
+    const last = lastActiveTickMsRef.current;
+    if (last === null) return;
+    const now = Date.now();
+    const deltaSec = (now - last) / 1000;
+    if (deltaSec > 0 && deltaSec <= 15) {
+      activeWatchedSecondsRef.current += deltaSec;
+    }
+    lastActiveTickMsRef.current = now;
+  }, []);
+
   const save = useCallback(
-    (force = false, keepalive = false) => {
+    (force = false, keepalive = false, finishedOverride = false) => {
       if (isLive) return;
+      if (playing && !error && !locked && !ended) {
+        flushActiveWatchDelta();
+      }
       const v = video.current;
       const rawPos = v && Number.isFinite(v.currentTime) ? v.currentTime : lastKnownTimeRef.current;
       const rawDur = v && Number.isFinite(v.duration) && v.duration > 0 ? v.duration : duration;
       if (!Number.isFinite(rawDur) || rawDur <= 0) return;
       const now = Date.now();
       if (!force && now - lastSave.current < 10_000) return;
-      lastSave.current = now;
       const posSec = Math.max(0, Math.floor(rawPos));
       const durSec = Math.max(0, Math.floor(rawDur));
-      onProgress?.(posSec, durSec);
       const meta = watchHistoryMetaRef.current;
+      const isFinished =
+        finishedOverride ||
+        isCompletedProgress(posSec, durSec, {
+          creditsStartSeconds: meta?.creditsStartSeconds,
+        });
+      const watchedSec = Math.floor(activeWatchedSecondsRef.current);
+      // Do not record anything for less than 60 seconds of active watch time (unless finished)
+      if (!isFinished && watchedSec < MIN_WATCH_HISTORY_SECONDS) return;
+
+      lastSave.current = now;
+      onProgress?.(posSec, durSec);
       if (meta) {
         saveWatchProgress(
           {
             ...meta,
             positionSeconds: posSec,
             durationSeconds: durSec,
+            watchedSeconds: watchedSec,
+            finished: isFinished,
+            lastWatchedAt: new Date(now).toISOString(),
+            ...(isFinished ? { finishedAt: new Date(now).toISOString() } : {}),
           },
           { keepalive, token: accessTokenRef.current },
         );
       }
     },
-    [duration, isLive, onProgress],
+    [duration, ended, error, flushActiveWatchDelta, isLive, locked, onProgress, playing],
   );
 
   // Save playback progress immediately when the browser tab becomes hidden or page unloads
@@ -2694,6 +2751,7 @@ export function VideoPlayer({
             return;
           }
           lastPlayEventAtRef.current = Date.now();
+          lastActiveTickMsRef.current = Date.now();
           lastPauseWasUserRef.current = false;
           autoplayBlockedRef.current = false;
           setAutoplayBlocked(false);
@@ -2742,6 +2800,8 @@ export function VideoPlayer({
               return;
             }
           }
+          flushActiveWatchDelta();
+          lastActiveTickMsRef.current = null;
           setPlaying(false);
           setLoading(false);
           setShowUi(true);
@@ -2953,11 +3013,13 @@ export function VideoPlayer({
           }
         }}
         onEnded={() => {
+          flushActiveWatchDelta();
+          lastActiveTickMsRef.current = null;
           wantsToPlayRef.current = false;
           setEnded(true);
           setShowUi(true);
           flushPlaybackSummary();
-          save(true);
+          save(true, true, true);
           if (next?.episodeId) warmEpisodeStream(next.episodeId);
         }}
         onLoadedMetadata={(e) => {
@@ -3204,6 +3266,13 @@ export function VideoPlayer({
           if (!hlsRef.current && qualitySources && qualitySources.length > 1) {
             maybeStepUpExternalQuality(v);
           }
+          if (!v.paused && !v.ended && !error && !locked) {
+            if (lastActiveTickMsRef.current === null) {
+              lastActiveTickMsRef.current = Date.now();
+            } else {
+              flushActiveWatchDelta();
+            }
+          }
           save();
         }}
       >
@@ -3346,6 +3415,53 @@ export function VideoPlayer({
           >
             <Play className="size-5 fill-current" />
             Tap to play
+          </button>
+        </div>
+      )}
+
+      {/* Brief resume notification with one-tap Start over button */}
+      {!isMini && resumeBannerSec !== null && !error && !locked && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="resume-from-banner"
+          className="pointer-events-auto absolute bottom-24 left-4 z-20 flex items-center gap-3 rounded-lg border border-white/15 bg-black/85 px-3.5 py-2 text-xs text-white shadow-xl backdrop-blur-md sm:left-6 sm:text-sm"
+        >
+          <span className="tabular-nums text-white/90">
+            Resuming from {formatTimestamp(resumeBannerSec)}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const v = video.current;
+              if (v) {
+                try {
+                  v.currentTime = 0;
+                } catch {
+                  // Ignore seek before metadata
+                }
+              }
+              lastKnownTimeRef.current = 0;
+              setTime(0);
+              setEnded(false);
+              setResumeBannerSec(null);
+              save(true);
+            }}
+            className="rounded-md bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90 active:scale-95"
+          >
+            Start over
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss resume notice"
+            onClick={(e) => {
+              e.stopPropagation();
+              setResumeBannerSec(null);
+            }}
+            className="text-white/60 transition hover:text-white"
+          >
+            <X className="size-3.5" />
           </button>
         </div>
       )}

@@ -229,11 +229,22 @@ describe("MarzPay server integration", () => {
     });
     expect(verifyMarzPayWebhookSignature(rawBody, badHeaders, { MARZPAY_WEBHOOK_SECRET: secret }).ok).toBe(false);
 
-    // When MARZPAY_WEBHOOK_SECRET is unset (only MARZPAY_API_SECRET set), refuse the webhook
+    // Valid legacy raw-body HMAC without timestamp is accepted as unverified (forces MarzPay API re-check)
+    const legacySig = crypto.createHmac("sha256", secret).update(rawBody, "utf8").digest("hex");
+    const legacyRes = verifyMarzPayWebhookSignature(
+      rawBody,
+      new Headers({ "X-MarzPay-Signature": legacySig }),
+      { MARZPAY_WEBHOOK_SECRET: secret },
+    );
+    expect(legacyRes.ok).toBe(true);
+    if (legacyRes.ok) expect(legacyRes.verified).toBe(false);
+
+    // When MARZPAY_WEBHOOK_SECRET is unset (only MARZPAY_API_SECRET set), allow API status check without trusting body
     const unconfiguredRes = verifyMarzPayWebhookSignature(rawBody, headers, {
       MARZPAY_API_SECRET: "different-api-secret",
     });
-    expect(unconfiguredRes.ok).toBe(false);
+    expect(unconfiguredRes.ok).toBe(true);
+    if (unconfiguredRes.ok) expect(unconfiguredRes.verified).toBe(false);
   });
 
   it("parses direct callback, dashboard-wrapped webhook, and guards against empty success envelopes", async () => {
